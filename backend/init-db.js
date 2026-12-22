@@ -214,6 +214,7 @@ async function initDatabase() {
       dvr_ip        VARCHAR(50) DEFAULT '',
       portaria_type VARCHAR(10) DEFAULT '',
       partner       VARCHAR(100) DEFAULT '',
+      condo_id      INTEGER DEFAULT NULL,
       ignored       BOOLEAN DEFAULT FALSE,
       updated_at    TIMESTAMP DEFAULT NOW()
     );
@@ -251,6 +252,9 @@ async function initDatabase() {
         ["sip_ramal", "VARCHAR(20)"],
         ["duration_seconds", "INTEGER DEFAULT NULL"],
       ]);
+      await ensureSqliteColumns("digifort_dvr_partners", [
+        ["condo_id", "INTEGER DEFAULT NULL"],
+      ]);
     } else {
       await db.query(`
         ALTER TABLE users
@@ -284,6 +288,10 @@ async function initDatabase() {
         ADD COLUMN IF NOT EXISTS details VARCHAR(255) DEFAULT NULL,
         ADD COLUMN IF NOT EXISTS sip_ramal VARCHAR(20),
         ADD COLUMN IF NOT EXISTS duration_seconds INTEGER DEFAULT NULL;
+      `);
+      await db.query(`
+        ALTER TABLE digifort_dvr_partners
+        ADD COLUMN IF NOT EXISTS condo_id INTEGER DEFAULT NULL;
       `);
     }
   } catch (migErr) {

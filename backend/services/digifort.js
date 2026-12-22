@@ -292,39 +292,68 @@ async function saveDigifortMappings(db, items = []) {
     const dvrIp = extractCleanIp(raw?.dvr_ip) || (typeof raw?.dvr_ip === "string" ? raw.dvr_ip.trim().slice(0, 50) : "");
     const portariaType = raw?.portaria_type === "PR" || raw?.portaria_type === "PF" ? raw.portaria_type : "";
     const partner = typeof raw?.partner === "string" ? raw.partner.trim().replace(/\s+/g, " ").slice(0, 100) : "";
+    const parsedCondoId = raw?.condo_id != null && raw?.condo_id !== "" ? Number(raw.condo_id) : null;
+    const condoId = Number.isInteger(parsedCondoId) && parsedCondoId > 0 ? parsedCondoId : null;
     const ignored = Boolean(raw?.ignored);
 
     const existing = await db.query("SELECT dvr_key FROM digifort_dvr_partners WHERE dvr_key = $1", [dvrKey]);
     if (existing.rows.length > 0) {
       await db.query(
         `UPDATE digifort_dvr_partners
-         SET dvr_name = $1, dvr_ip = $2, portaria_type = $3, partner = $4, ignored = $5, updated_at = NOW()
-         WHERE dvr_key = $6`,
-        [dvrName || dvrKey, dvrIp, portariaType, partner, ignored, dvrKey]
+         SET dvr_name = $1, dvr_ip = $2, portaria_type = $3, partner = $4, condo_id = $5, ignored = $6, updated_at = NOW()
+         WHERE dvr_key = $7`,
+        [dvrName || dvrKey, dvrIp, portariaType, partner, condoId, ignored, dvrKey]
       );
     } else {
       await db.query(
-        `INSERT INTO digifort_dvr_partners (dvr_key, dvr_name, dvr_ip, portaria_type, partner, ignored, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, NOW())`,
-        [dvrKey, dvrName || dvrKey, dvrIp, portariaType, partner, ignored]
+        `INSERT INTO digifort_dvr_partners (dvr_key, dvr_name, dvr_ip, portaria_type, partner, condo_id, ignored, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())`,
+        [dvrKey, dvrName || dvrKey, dvrIp, portariaType, partner, condoId, ignored]
       );
     }
-    saved.push({ dvr_key: dvrKey, dvr_name: dvrName || dvrKey, dvr_ip: dvrIp, portaria_type: portariaType, partner, ignored });
+    saved.push({ dvr_key: dvrKey, dvr_name: dvrName || dvrKey, dvr_ip: dvrIp, portaria_type: portariaType, partner, condo_id: condoId, ignored });
   }
   return saved;
 }
 
-function suggestPartnerByCondoName(dvrName, condos = []) {
-  const normDvr = normalizeText(dvrName);
-  if (!normDvr) return "";
+function stripLocationPrefixes(raw) {
+  return normalizeText(raw)
+    .replace(/^(?:pr|pf)\s*[-–]\s*/i, "")
+    .replace(/\b(?:condominio|cond|residencial|res|edificio|ed|dvr\d*|nvr\d*)\b/gi, " ")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function matchCondoIdByName(dvrName, condos = []) {
+  const cleanDvr = stripLocationPrefixes(dvrName);
+  if (cleanDvr.length < 4) return null;
+
+  let bestId = null;
+  let bestScore = 0;
+
   for (const c of condos) {
-    const partner = String(c?.partner || "").trim();
-    const normCondo = normalizeText(c?.name);
-    if (partner && normCondo.length >= 4 && normDvr.includes(normCondo)) {
-      return partner;
+    const cleanCondo = stripLocationPrefixes(c?.name);
+    if (cleanCondo.length < 4) continue;
+    if (cleanDvr === cleanCondo) {
+      return c.id;
+    }
+    if (cleanDvr.includes(cleanCondo) || cleanCondo.includes(cleanDvr)) {
+      const score = Math.min(cleanDvr.length, cleanCondo.length);
+      if (score > bestScore) {
+        bestScore = score;
+        bestId = c.id;
+      }
     }
   }
-  return "";
+  return bestId;
+}
+
+function suggestPartnerByCondoName(dvrName, condos = []) {
+  const matchedId = matchCondoIdByName(dvrName, condos);
+  if (matchedId == null) return "";
+  const condo = condos.find((c) => c.id === matchedId);
+  return condo?.partner ? String(condo.partner).trim() : "";
 }
 
 function extractCameraIp(meta) {
@@ -438,6 +467,10 @@ function buildDigifortReportData({
     const connectionType = getConnectionType(dvrIp);
     const portariaType = raw.portariaType || mapping?.portaria_type || "";
     const mappedPartner = mapping ? String(mapping.partner || "").trim() : suggestPartnerByCondoName(raw.dvrName, condos);
+    const mappedCondoId = mapping && mapping.condo_id != null
+      ? Number(mapping.condo_id)
+      : matchCondoIdByName(raw.dvrName, condos);
+    const condoId = Number.isInteger(mappedCondoId) && mappedCondoId > 0 ? mappedCondoId : null;
     const ignored = Boolean(mapping?.ignored);
 
     if (ignored && !includeIgnored) continue;
@@ -477,6 +510,7 @@ function buildDigifortReportData({
       connectionType,
       portariaType,
       partner: mappedPartner,
+      condoId,
       mapped: Boolean(mapping),
       ignored,
       totalCameras: raw.totalCameras,
@@ -640,15 +674,140 @@ async function runDigifortCheck(db, options = {}) {
   };
 }
 
+/**
+ * Monta o Relatório Final Unificado por condomínio, mantendo em duas tabelas separadas:
+ * 1) Controle de Acesso (VPN, Faciais/SIP, Controladoras)
+ * 2) CFTV (DVRs/NVRs do Digifort + eventuais NVRs manuais cadastrados no condomínio)
+ */
+function assembleUnifiedFinalReport({
+  condosData = [],
+  digifortData = null,
+  digifortError = null,
+  onlyIssues = false,
+}) {
+  const digiDvrs = Array.isArray(digifortData?.dvrs)
+    ? digifortData.dvrs.filter((d) => !d.ignored)
+    : [];
+  const consumedKeys = new Set();
+
+  const condos = [];
+  for (const c of condosData) {
+    const allDevs = Array.isArray(c.devices) ? c.devices : [];
+    const accessDevices = allDevs.filter((d) => d.type !== "nvr");
+    const manualNvrs = allDevs.filter((d) => d.type === "nvr");
+
+    const linkedDigi = digiDvrs.filter((d) => d.condoId != null && Number(d.condoId) === Number(c.id));
+    linkedDigi.forEach((d) => consumedKeys.add(d.dvrKey));
+
+    const manualAsDvrs = manualNvrs.map((n) => ({
+      dvrKey: `manual_nvr_${n.id}`,
+      dvrName: n.name || "NVR / DVR",
+      dvrIp: n.ip || "",
+      connectionType: n.port && n.port !== "0" ? "ip" : "ip",
+      portariaType: "",
+      partner: c.partner || "",
+      condoId: c.id,
+      totalCameras: 0,
+      activeCameras: 0,
+      workingCameras: 0,
+      offlineCameras: 0,
+      disabledCameras: 0,
+      failingCameras: [],
+      pingOnline: n.status === "online",
+      pingLatency: n.latency != null ? n.latency : null,
+      status: n.status === "online" ? "ok" : "offline",
+      isManualNvr: true,
+    }));
+
+    const dvrs = [...linkedDigi, ...manualAsDvrs];
+    const accessTotal = accessDevices.length;
+    const accessOk = accessDevices.filter((d) => {
+      const sipOff = d.type === "facial" && d.sip_enabled && d.sip_registered === false;
+      return d.status === "online" && !sipOff;
+    }).length;
+    const accessIssues = accessTotal - accessOk;
+
+    const camerasTotal = linkedDigi.reduce((acc, d) => acc + (Number(d.activeCameras) || 0), 0);
+    const camerasOk = linkedDigi.reduce((acc, d) => acc + (Number(d.workingCameras) || 0), 0);
+    const camerasOffline = linkedDigi.reduce((acc, d) => acc + (Number(d.offlineCameras) || 0), 0);
+    const dvrIssues = dvrs.filter((d) => d.status === "offline" || d.status === "partial").length;
+
+    const hasIssues = accessIssues > 0 || dvrIssues > 0 || camerasOffline > 0;
+    if (onlyIssues && !hasIssues) continue;
+
+    const firstPortaria = linkedDigi.find((d) => d.portariaType === "PR" || d.portariaType === "PF")?.portariaType || "";
+
+    condos.push({
+      id: c.id,
+      name: c.name,
+      city: c.city || "",
+      partner: c.partner || "",
+      portariaType: firstPortaria,
+      accessDevices,
+      dvrs,
+      accessOk,
+      accessTotal,
+      accessIssues,
+      camerasOk,
+      camerasTotal,
+      camerasOffline,
+      dvrsCount: dvrs.length,
+      dvrIssues,
+      hasIssues,
+    });
+  }
+
+  const remainingDigi = digiDvrs.filter((d) => !consumedKeys.has(d.dvrKey));
+  const unmatchedDvrs = onlyIssues
+    ? remainingDigi.filter((d) => d.offlineCameras > 0 || d.pingOnline === false || d.status === "offline" || d.status === "partial")
+    : remainingDigi;
+
+  const accessTotal = condos.reduce((acc, c) => acc + c.accessTotal, 0);
+  const accessOk = condos.reduce((acc, c) => acc + c.accessOk, 0);
+  const accessIssues = condos.reduce((acc, c) => acc + c.accessIssues, 0);
+
+  const allIncludedDvrs = [
+    ...condos.flatMap((c) => c.dvrs),
+    ...unmatchedDvrs,
+  ];
+  const dvrsTotal = allIncludedDvrs.length;
+  const camerasTotal = allIncludedDvrs.reduce((acc, d) => acc + (Number(d.activeCameras) || 0), 0);
+  const camerasOk = allIncludedDvrs.reduce((acc, d) => acc + (Number(d.workingCameras) || 0), 0);
+  const camerasOffline = allIncludedDvrs.reduce((acc, d) => acc + (Number(d.offlineCameras) || 0), 0);
+  const dvrIssuesCount = allIncludedDvrs.filter((d) => d.status === "offline" || d.status === "partial").length;
+
+  return {
+    generatedAt: new Date().toISOString(),
+    digifortError: digifortError || null,
+    pingExecuted: Boolean(digifortData?.pingExecuted),
+    condos,
+    unmatchedDvrs,
+    summary: {
+      condosCount: condos.length,
+      accessOk,
+      accessTotal,
+      accessIssues,
+      dvrsTotal,
+      camerasOk,
+      camerasTotal,
+      camerasOffline,
+      dvrIssuesCount,
+      pendingCount: accessIssues + dvrIssuesCount,
+    },
+  };
+}
+
 module.exports = {
   UNASSIGNED_PARTNER_LABEL,
   isPingableHost,
   parseDvrInfoFromCameraName,
+  matchCondoIdByName,
   getDigifortConfig,
   saveDigifortConfig,
   fetchDigifortCamerasAndStatus,
   getDigifortMappings,
   saveDigifortMappings,
   buildDigifortReportData,
+  assembleUnifiedFinalReport,
   runDigifortCheck,
 };

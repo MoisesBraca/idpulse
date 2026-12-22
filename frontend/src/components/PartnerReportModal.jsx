@@ -42,6 +42,9 @@ export default function PartnerReportModal({
   const [partner, setPartner] = useState('');
   const [selectedIds, setSelectedIds] = useState(() => condos.map((c) => c.id));
   const [liveCheck, setLiveCheck] = useState(true);
+  const [includeDigifort, setIncludeDigifort] = useState(true);
+  const [showIp, setShowIp] = useState(false);
+  const [onlyIssues, setOnlyIssues] = useState(false);
   const [loadingPdf, setLoadingPdf] = useState(false);
   const [loadingWa, setLoadingWa] = useState(false);
   const [feedback, setFeedback] = useState(null);
@@ -136,21 +139,37 @@ export default function PartnerReportModal({
     setLoadingPdf(true);
     setFeedback(null);
     try {
-      const res = await api.get('/events/status-report-pdf', {
-        params: buildParams(),
-        responseType: 'blob',
-      });
+      const res = includeDigifort
+        ? await api.post(
+            '/digifort/final-report-pdf',
+            {
+              condoIds: effectiveSelectedIds,
+              partner: partner || undefined,
+              liveCheck,
+              includeDigifort: true,
+              pingDvrs: true,
+              showIp,
+              onlyIssues,
+              groupByPartner: !partner,
+            },
+            { responseType: 'blob' }
+          )
+        : await api.get('/events/status-report-pdf', {
+            params: buildParams(),
+            responseType: 'blob',
+          });
       const blob = new Blob([res.data], { type: 'application/pdf' });
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       const suffix = partner ? `_${partner.replace(/[^a-zA-Z0-9_-]/g, '_')}` : '';
-      a.download = `relatorio_equipamentos${suffix}_${new Date().toISOString().slice(0, 10)}.pdf`;
+      const prefix = includeDigifort ? 'relatorio_final_acesso_cftv' : 'relatorio_equipamentos';
+      a.download = `${prefix}${suffix}_${new Date().toISOString().slice(0, 10)}.pdf`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       window.URL.revokeObjectURL(url);
-      setFeedback({ type: 'ok', text: 'Relatório PDF gerado e baixado com sucesso!' });
+      setFeedback({ type: 'ok', text: includeDigifort ? 'Relatório Final (Acesso + CFTV) baixado com sucesso!' : 'Relatório PDF gerado e baixado com sucesso!' });
     } catch (err) {
       setFeedback({ type: 'error', text: err.response?.data?.error || 'Erro ao gerar o PDF.' });
     } finally {
@@ -229,6 +248,7 @@ export default function PartnerReportModal({
       (data?.dvrs || []).forEach((d) => {
         initialEdits[d.dvrKey] = {
           partner: d.partner || '',
+          condo_id: d.condoId != null ? String(d.condoId) : '',
           ignored: Boolean(d.ignored),
         };
         if (!d.ignored) initialSelected.push(d.dvrKey);
@@ -260,6 +280,7 @@ export default function PartnerReportModal({
           dvr_ip: d.dvrIp || '',
           portaria_type: d.portariaType || '',
           partner: ed.partner ?? d.partner ?? '',
+          condo_id: ed.condo_id !== undefined ? (ed.condo_id ? Number(ed.condo_id) : null) : (d.condoId ?? null),
           ignored: ed.ignored != null ? Boolean(ed.ignored) : Boolean(d.ignored),
         };
       });
@@ -269,9 +290,13 @@ export default function PartnerReportModal({
         if (!prev) return prev;
         const nextDvrs = prev.dvrs.map((d) => {
           const ed = digiEdits[d.dvrKey] || {};
+          const nextCondoId = ed.condo_id !== undefined
+            ? (ed.condo_id ? Number(ed.condo_id) : null)
+            : (d.condoId ?? null);
           return {
             ...d,
             partner: ed.partner ?? d.partner ?? '',
+            condoId: nextCondoId,
             ignored: ed.ignored != null ? Boolean(ed.ignored) : Boolean(d.ignored),
             mapped: true,
           };
@@ -653,10 +678,37 @@ export default function PartnerReportModal({
                   />
                   <span className="toggle-slider"></span>
                   <span className={`toggle-label ${liveCheck ? 'active' : ''}`}>
-                    Testar os aparelhos selecionados (NVRs/DVRs, Faciais e VPNs) ao vivo antes de gerar
+                    Testar os aparelhos selecionados (Faciais, Controladoras e VPNs) ao vivo antes de gerar
                   </span>
                 </label>
               </div>
+
+              <div className="form-group sip-toggle-container" style={{ marginTop: '0.1rem' }}>
+                <label className="custom-toggle">
+                  <input
+                    type="checkbox"
+                    checked={includeDigifort}
+                    onChange={(e) => setIncludeDigifort(e.target.checked)}
+                  />
+                  <span className="toggle-slider"></span>
+                  <span className={`toggle-label ${includeDigifort ? 'active' : ''}`}>
+                    Incluir DVRs e Câmeras do Digifort (Relatório Final Unificado — Acesso + CFTV separados por local)
+                  </span>
+                </label>
+              </div>
+
+              {includeDigifort && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1rem', fontSize: '0.78rem', color: 'var(--muted-light)', paddingLeft: '0.25rem' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={showIp} onChange={(e) => setShowIp(e.target.checked)} />
+                    Mostrar IP dos equipamentos de acesso
+                  </label>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={onlyIssues} onChange={(e) => setOnlyIssues(e.target.checked)} />
+                    Somente condomínios com pendências
+                  </label>
+                </div>
+              )}
             </div>
 
             <div className="modal-actions" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
@@ -677,7 +729,7 @@ export default function PartnerReportModal({
                 disabled={loadingPdf || loadingWa || effectiveSelectedIds.length === 0}
               >
                 {loadingPdf ? <RefreshCw size={14} className="spin" /> : <FileText size={14} />}
-                {loadingPdf ? 'Testando e gerando...' : 'Baixar PDF'}
+                {loadingPdf ? 'Testando e gerando...' : includeDigifort ? 'Baixar Relatório Final (PDF)' : 'Baixar PDF'}
               </button>
             </div>
           </>
@@ -887,29 +939,55 @@ export default function PartnerReportModal({
                           </span>
 
                           {role === 'admin' && (
-                            <select
-                              className="calls-select"
-                              style={{ fontSize: '0.75rem', padding: '0.22rem 0.4rem', minWidth: '145px' }}
-                              value={d.effIgnored ? '__ignore__' : (d.effPartner || '')}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setDigiEdits((prev) => ({
-                                  ...prev,
-                                  [d.dvrKey]: val === '__ignore__'
-                                    ? { partner: '', ignored: true }
-                                    : { partner: val, ignored: false },
-                                }));
-                                if (val === '__ignore__') {
-                                  setDigiSelectedKeys((prev) => prev.filter((k) => k !== d.dvrKey));
-                                }
-                              }}
-                            >
-                              <option value="">Próprio / Sem Parceiro</option>
-                              {partners.map((p) => (
-                                <option key={p.toLowerCase()} value={p}>{p}</option>
-                              ))}
-                              <option value="__ignore__">Ignorar no relatório</option>
-                            </select>
+                            <>
+                              <select
+                                className="calls-select"
+                                style={{ fontSize: '0.73rem', padding: '0.22rem 0.35rem', minWidth: '140px', maxWidth: '175px' }}
+                                title="Vincular este DVR a um condomínio do ID Pulse (para o Relatório Final Unificado)"
+                                value={digiEdits[d.dvrKey]?.condo_id ?? (d.condoId != null ? String(d.condoId) : '')}
+                                onChange={(e) => {
+                                  const nextCondoId = e.target.value;
+                                  setDigiEdits((prev) => ({
+                                    ...prev,
+                                    [d.dvrKey]: {
+                                      partner: prev[d.dvrKey]?.partner ?? d.partner ?? '',
+                                      ignored: prev[d.dvrKey]?.ignored ?? Boolean(d.ignored),
+                                      condo_id: nextCondoId,
+                                    },
+                                  }));
+                                }}
+                              >
+                                <option value="">Sem condomínio</option>
+                                {[...condos]
+                                  .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'))
+                                  .map((c) => (
+                                    <option key={c.id} value={String(c.id)}>{c.name}</option>
+                                  ))}
+                              </select>
+                              <select
+                                className="calls-select"
+                                style={{ fontSize: '0.73rem', padding: '0.22rem 0.35rem', minWidth: '135px' }}
+                                value={d.effIgnored ? '__ignore__' : (d.effPartner || '')}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setDigiEdits((prev) => ({
+                                    ...prev,
+                                    [d.dvrKey]: val === '__ignore__'
+                                      ? { partner: '', condo_id: prev[d.dvrKey]?.condo_id ?? '', ignored: true }
+                                      : { partner: val, condo_id: prev[d.dvrKey]?.condo_id ?? '', ignored: false },
+                                  }));
+                                  if (val === '__ignore__') {
+                                    setDigiSelectedKeys((prev) => prev.filter((k) => k !== d.dvrKey));
+                                  }
+                                }}
+                              >
+                                <option value="">Próprio / Sem Parceiro</option>
+                                {partners.map((p) => (
+                                  <option key={p.toLowerCase()} value={p}>{p}</option>
+                                ))}
+                                <option value="__ignore__">Ignorar no relatório</option>
+                              </select>
+                            </>
                           )}
                         </div>
                       </div>

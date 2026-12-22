@@ -6,9 +6,11 @@ const {
   UNASSIGNED_PARTNER_LABEL,
   isPingableHost,
   parseDvrInfoFromCameraName,
+  matchCondoIdByName,
   buildDigifortReportData,
+  assembleUnifiedFinalReport,
 } = require("../services/digifort");
-const { generateDigifortCftvPdf } = require("../services/pdfReport");
+const { generateDigifortCftvPdf, generateUnifiedFinalPdf } = require("../services/pdfReport");
 const { checkDevicesCallStatusNow } = require("../workers/callWorker");
 
 test("parseDvrInfoFromCameraName identifica prefixos PR/PF e agrupa DVR corretamente", () => {
@@ -253,6 +255,105 @@ test("generateDigifortCftvPdf gera PDF válido com seções por parceiro e sem e
   assert.equal(pages.length, 1);
   assert.equal(raw.includes("172.16.1.7"), false);
   assert.equal(raw.includes("1ZRH28058786W"), false);
+});
+
+test("matchCondoIdByName e assembleUnifiedFinalReport separam Acesso e CFTV por condomínio", () => {
+  const condos = [
+    { id: 1, name: "Residencial Quality", city: "Sorocaba", partner: "FoxProtege" },
+    { id: 2, name: "Condomínio Castanheiras", city: "Votorantim", partner: "FoxProtege" },
+  ];
+  assert.equal(matchCondoIdByName("PR - Quality DVR1", condos), 1);
+  assert.equal(matchCondoIdByName("PF - Castanheiras DVR", condos), 2);
+  assert.equal(matchCondoIdByName("PF - Inexistente XYZ", condos), null);
+
+  const condosData = [
+    {
+      ...condos[0],
+      devices: [
+        { id: 10, type: "vpn", name: "VPN Quality", ip: "10.8.0.14", port: "0", status: "online", latency: 14 },
+        { id: 11, type: "facial", name: "Facial Pedestre", ip: "192.168.10.21", port: "80", status: "online", latency: 22, sip_enabled: true, sip_registered: true, sip_ramal: "101" },
+      ],
+    },
+    {
+      ...condos[1],
+      devices: [
+        { id: 20, type: "facial", name: "Facial Social", ip: "192.168.30.12", port: "80", status: "online", latency: 30, sip_enabled: true, sip_registered: false, sip_ramal: "301" },
+      ],
+    },
+  ];
+  const digifortData = {
+    pingExecuted: true,
+    dvrs: [
+      { dvrKey: "pr - quality dvr1", dvrName: "PR - Quality DVR1", condoId: 1, portariaType: "PR", connectionType: "ip", pingOnline: true, pingLatency: 17, activeCameras: 10, workingCameras: 10, offlineCameras: 0, status: "ok", failingCameras: [], ignored: false },
+      { dvrKey: "pf - castanheiras dvr", dvrName: "PF - Castanheiras DVR", condoId: 2, portariaType: "PF", connectionType: "cloud", pingOnline: null, pingLatency: null, activeCameras: 6, workingCameras: 0, offlineCameras: 6, status: "offline", failingCameras: [{ shortLabel: "CAM 01", inactiveSeconds: 74000 }], ignored: false },
+      { dvrKey: "pf - avulso dvr", dvrName: "PF - Avulso DVR", condoId: null, portariaType: "PF", connectionType: "cloud", pingOnline: null, pingLatency: null, activeCameras: 4, workingCameras: 4, offlineCameras: 0, status: "ok", failingCameras: [], ignored: false },
+    ],
+  };
+
+  const full = assembleUnifiedFinalReport({ condosData, digifortData, onlyIssues: false });
+  assert.equal(full.condos.length, 2);
+  assert.equal(full.condos[0].accessDevices.length, 2);
+  assert.equal(full.condos[0].dvrs.length, 1);
+  assert.equal(full.condos[0].hasIssues, false);
+  assert.equal(full.condos[1].hasIssues, true);
+  assert.equal(full.unmatchedDvrs.length, 1);
+  assert.equal(full.summary.accessOk, 2);
+  assert.equal(full.summary.accessTotal, 3);
+  assert.equal(full.summary.camerasOk, 14);
+  assert.equal(full.summary.camerasTotal, 20);
+
+  const onlyFail = assembleUnifiedFinalReport({ condosData, digifortData, onlyIssues: true });
+  assert.equal(onlyFail.condos.length, 1);
+  assert.equal(onlyFail.condos[0].name, "Condomínio Castanheiras");
+  assert.equal(onlyFail.unmatchedDvrs.length, 0);
+});
+
+test("generateUnifiedFinalPdf gera PDF válido sem IP quando showIp=false", async () => {
+  const unifiedData = assembleUnifiedFinalReport({
+    condosData: [
+      {
+        id: 1,
+        name: "Residencial Quality",
+        city: "Sorocaba",
+        partner: "FoxProtege",
+        devices: [
+          { id: 10, type: "vpn", name: "MikroTik", ip: "10.8.0.14", port: "0", status: "online", latency: 14 },
+          { id: 11, type: "facial", name: "Facial Social", ip: "192.168.10.21", port: "80", status: "online", latency: 22, sip_enabled: true, sip_registered: true, sip_ramal: "101" },
+        ],
+      },
+    ],
+    digifortData: {
+      pingExecuted: true,
+      dvrs: [
+        { dvrKey: "pr - quality dvr1", dvrName: "PR - Quality DVR1", dvrIp: "1ZRH28058786W", condoId: 1, portariaType: "PR", connectionType: "cloud", pingOnline: null, pingLatency: null, activeCameras: 10, workingCameras: 10, offlineCameras: 0, status: "ok", failingCameras: [], ignored: false },
+      ],
+    },
+  });
+
+  const bufNoIp = await generateUnifiedFinalPdf({
+    unifiedData,
+    scopeLabel: "Parceiro: FoxProtege",
+    liveChecked: true,
+    showIp: false,
+    companyName: "Grupo FOX Protege",
+  });
+  assert.ok(Buffer.isBuffer(bufNoIp) && bufNoIp.length > 1000);
+  const rawNoIp = bufNoIp.toString("latin1");
+  assert.equal(rawNoIp.slice(0, 5), "%PDF-");
+  assert.equal(rawNoIp.includes("192.168.10.21"), false);
+  assert.equal(rawNoIp.includes("1ZRH28058786W"), false);
+  const pages = rawNoIp.match(/\/Type\s*\/Page\b(?!s)/g) || [];
+  assert.equal(pages.length, 1);
+
+  const bufWithIp = await generateUnifiedFinalPdf({
+    unifiedData,
+    scopeLabel: "Parceiro: FoxProtege",
+    liveChecked: true,
+    showIp: true,
+    companyName: "Grupo FOX Protege",
+  });
+  assert.ok(Buffer.isBuffer(bufWithIp) && bufWithIp.length > 1000);
+  assert.equal(bufWithIp.subarray(0, 5).toString("latin1"), "%PDF-");
 });
 
 test("checkDevicesCallStatusNow fecha chamada encerrada e preserva estado em queryFailed", async () => {

@@ -6,9 +6,11 @@ const {
   getDigifortConfig,
   saveDigifortConfig,
   saveDigifortMappings,
+  assembleUnifiedFinalReport,
   runDigifortCheck,
 } = require("../services/digifort");
-const { generateDigifortCftvPdf } = require("../services/pdfReport");
+const { generateDigifortCftvPdf, generateUnifiedFinalPdf } = require("../services/pdfReport");
+const { checkDevice } = require("../services/monitor");
 const { getAppSettings } = require("../services/appSettings");
 const { sendDigifortPdfToTelegram } = require("../services/telegram");
 
@@ -183,6 +185,132 @@ router.get("/report-pdf", authRequired("viewer"), async (req, res) => {
 
 router.post("/report-pdf", authRequired("viewer"), async (req, res) => {
   await handleReportPdf(req, res, req.body || {});
+});
+
+router.post("/final-report-pdf", authRequired("viewer"), async (req, res) => {
+  try {
+    const body = req.body || {};
+    const partnerFilter = typeof body.partner === "string" && body.partner.trim() ? body.partner.trim() : null;
+    const partnerFilters = parseListParam(body.partners);
+    const condoIdList = Array.isArray(body.condoIds)
+      ? body.condoIds.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0)
+      : [];
+    const condoIdSet = condoIdList.length > 0 ? new Set(condoIdList) : null;
+    const liveCheck = body.liveCheck !== false;
+    const includeDigifort = body.includeDigifort !== false;
+    const pingDvrs = body.pingDvrs !== false;
+    const showIp = Boolean(body.showIp);
+    const onlyIssues = Boolean(body.onlyIssues);
+    const groupByPartner = body.groupByPartner !== false;
+
+    let condos = (await db.query("SELECT * FROM condos ORDER BY name")).rows;
+    if (condoIdSet) {
+      condos = condos.filter((c) => condoIdSet.has(Number(c.id)));
+    } else if (partnerFilters.length > 0) {
+      const pSet = new Set(partnerFilters.map((p) => p.toLowerCase()));
+      const incNone = pSet.has("__none__");
+      condos = condos.filter((c) => {
+        const cp = String(c.partner || "").trim().toLowerCase();
+        return cp ? pSet.has(cp) : incNone;
+      });
+    } else if (partnerFilter) {
+      condos = condos.filter(
+        (c) => String(c.partner || "").trim().toLowerCase() === partnerFilter.toLowerCase()
+      );
+    }
+
+    const selectedCondoIds = new Set(condos.map((c) => Number(c.id)));
+    let devices = (await db.query("SELECT * FROM devices ORDER BY type, name")).rows
+      .filter((d) => selectedCondoIds.has(Number(d.condo_id)));
+
+    if (liveCheck && devices.length > 0) {
+      const condoNameById = new Map(condos.map((c) => [c.id, c.name]));
+      const updated = [];
+      let idx = 0;
+      const concurrency = 12;
+      const workers = Array.from({ length: Math.min(concurrency, devices.length) }, async () => {
+        while (idx < devices.length) {
+          const cur = idx++;
+          const dev = { ...devices[cur], condo_name: condoNameById.get(devices[cur].condo_id) || "" };
+          try {
+            const fresh = await checkDevice(db, dev);
+            updated[cur] = fresh || dev;
+          } catch {
+            updated[cur] = dev;
+          }
+        }
+      });
+      await Promise.all(workers);
+      devices = updated;
+    }
+
+    const orderWeight = { vpn: 0, voip: 1, facial: 2, centralizadora: 3, nvr: 4 };
+    const condosData = condos.map((c) => ({
+      id: c.id,
+      name: c.name,
+      city: c.city || "",
+      partner: c.partner || "",
+      devices: devices
+        .filter((d) => Number(d.condo_id) === Number(c.id))
+        .sort((a, b) => (orderWeight[a.type] ?? 9) - (orderWeight[b.type] ?? 9))
+        .map(({ senha: _ignored, ...safe }) => safe),
+    }));
+
+    let digifortData = null;
+    let digifortError = null;
+    if (includeDigifort) {
+      try {
+        digifortData = await runDigifortCheck(db, {
+          doPing: pingDvrs,
+          includeIgnored: false,
+          partnerFilter: partnerFilters.length > 0 ? null : partnerFilter,
+          partnerFilters: partnerFilters.length > 0 ? partnerFilters : null,
+        });
+      } catch (err) {
+        digifortError = err.message || "Falha ao consultar Digifort";
+      }
+    }
+
+    const unifiedData = assembleUnifiedFinalReport({
+      condosData,
+      digifortData,
+      digifortError,
+      onlyIssues,
+    });
+
+    const appCfg = await getAppSettings(db);
+    let scopeLabel = "Todos os condomínios";
+    if (partnerFilter) {
+      scopeLabel = `Parceiro: ${partnerFilter}`;
+    } else if (partnerFilters.length === 1) {
+      scopeLabel = partnerFilters[0] === "__none__" ? "Próprios / Sem Parceiro" : `Parceiro: ${partnerFilters[0]}`;
+    } else if (partnerFilters.length > 1) {
+      scopeLabel = `${partnerFilters.length} parceiros selecionados`;
+    } else if (condos.length === 1) {
+      scopeLabel = condos[0].name;
+    } else if (condoIdSet) {
+      scopeLabel = `${condos.length} condomínios`;
+    }
+
+    const pdfBuffer = await generateUnifiedFinalPdf({
+      unifiedData,
+      scopeLabel,
+      liveChecked: liveCheck,
+      showIp,
+      groupByPartner,
+      companyName: appCfg.companyName,
+      customLogoBase64: appCfg.companyLogoBase64,
+    });
+
+    const suffix = partnerFilter ? `_${partnerFilter.replace(/[^a-zA-Z0-9_-]/g, "_")}` : "";
+    const filename = `relatorio_final_acesso_cftv${suffix}_${new Date().toISOString().slice(0, 10)}.pdf`;
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.setHeader("Content-Type", "application/pdf");
+    res.send(pdfBuffer);
+  } catch (err) {
+    console.error("[Digifort] final-report-pdf erro:", err.message);
+    res.status(500).json({ error: err.message || "Erro ao gerar relatório final unificado" });
+  }
 });
 
 router.post("/telegram-now", authRequired("admin"), async (req, res) => {

@@ -855,4 +855,351 @@ async function generateDigifortCftvPdf({
   return renderDocToBuffer(doc);
 }
 
-module.exports = { generateCallsPdf, generateEventsPdf, generateCondosStatusPdf, generateDigifortCftvPdf };
+function formatDvrRowsForPdf(dvrs = []) {
+  return dvrs.map((d) => {
+    let connCell = "--";
+    if (d.pingOnline === true) {
+      connCell = { badge: true, text: `${d.pingLatency != null ? d.pingLatency : 1}ms`, bg: COLORS.greenBg, color: COLORS.green };
+    } else if (d.connectionType === "cloud") {
+      connCell = "Nuvem P2P";
+    } else if (d.pingOnline === false && d.workingCameras > 0) {
+      connCell = "ICMP bloq.";
+    } else if (d.pingOnline === false) {
+      connCell = { badge: true, text: "Sem ping", bg: COLORS.redBg, color: COLORS.red };
+    }
+
+    let statusBadge;
+    if (d.status === "ok") {
+      statusBadge = { badge: true, text: "OK", bg: COLORS.greenBg, color: COLORS.green };
+    } else if (d.status === "partial") {
+      statusBadge = { badge: true, text: "PARCIAL", bg: COLORS.amberBg, color: COLORS.amber };
+    } else if (d.status === "disabled") {
+      statusBadge = { badge: true, text: "INATIVO", bg: COLORS.zebra, color: COLORS.muted };
+    } else {
+      statusBadge = { badge: true, text: "OFFLINE", bg: COLORS.redBg, color: COLORS.red };
+    }
+
+    let details = "Todas OK";
+    if (d.isManualNvr) {
+      details = d.status === "ok" ? "NVR/DVR online" : "Sem resposta";
+    } else if (d.status === "disabled") {
+      details = `${d.disabledCameras} desativada(s)`;
+    } else if (d.status === "offline") {
+      const maxInact = Math.max(0, ...(d.failingCameras || []).map((c) => c.inactiveSeconds || 0));
+      const durTxt = maxInact >= 60 ? ` • ${formatDuration(maxInact)}` : "";
+      details = `Todas fora (${d.offlineCameras} câm${durTxt})`;
+    } else if (d.offlineCameras > 0) {
+      const list = (d.failingCameras || []).slice(0, 3).map((c) => c.shortLabel).join(", ");
+      const extra = d.failingCameras.length > 3 ? ` +${d.failingCameras.length - 3}` : "";
+      const maxInact = Math.max(0, ...(d.failingCameras || []).map((c) => c.inactiveSeconds || 0));
+      const durTxt = maxInact >= 60 ? ` (${formatDuration(maxInact)})` : "";
+      details = `${list}${extra}${durTxt}`;
+    }
+
+    return {
+      dvr: d.dvrName || "",
+      conn: connCell,
+      cams: d.isManualNvr ? "--" : `${d.workingCameras}/${d.activeCameras}`,
+      status: statusBadge,
+      details,
+    };
+  });
+}
+
+function drawCondoBanner(doc, condo) {
+  const x = 40;
+  const w = doc.page.width - 80;
+  const y = doc.y;
+  const h = 24;
+
+  doc.save();
+  doc.roundedRect(x, y, w, h, 4).fillAndStroke("#f1f5f9", COLORS.border);
+
+  let tx = x + 10;
+  if (condo.portariaType === "PR" || condo.portariaType === "PF") {
+    const isPr = condo.portariaType === "PR";
+    doc.roundedRect(tx, y + 5.5, 22, 13, 3).fill(isPr ? "#dbeafe" : "#e2e8f0");
+    doc
+      .fillColor(isPr ? "#1d4ed8" : "#334155")
+      .font("Helvetica-Bold")
+      .fontSize(7)
+      .text(condo.portariaType, tx, y + 8, { width: 22, height: 9, align: "center", lineBreak: false });
+    tx += 28;
+  }
+
+  const metaParts = [];
+  if (condo.city) metaParts.push(`(${condo.city})`);
+  if (condo.partner) metaParts.push(`• ${condo.partner}`);
+  const titleText = `${condo.name}${metaParts.length ? ` ${metaParts.join(" ")}` : ""}`;
+
+  doc
+    .fillColor(COLORS.navy)
+    .font("Helvetica-Bold")
+    .fontSize(9.2)
+    .text(titleText, tx, y + 7.5, { width: w - (tx - x) - 160, height: 12, lineBreak: false, ellipsis: true });
+
+  // Pills de resumo no lado direito (Acesso + CFTV)
+  const accAllOk = condo.accessIssues === 0;
+  const accLabel = `Acesso: ${condo.accessOk}/${condo.accessTotal}`;
+  doc.roundedRect(x + w - 154, y + 5.5, 68, 13, 3).fill(accAllOk ? COLORS.greenBg : COLORS.amberBg);
+  doc
+    .fillColor(accAllOk ? COLORS.green : COLORS.amber)
+    .font("Helvetica-Bold")
+    .fontSize(6.8)
+    .text(accLabel, x + w - 154, y + 8, { width: 68, height: 9, align: "center", lineBreak: false });
+
+  const hasCftv = condo.dvrsCount > 0;
+  const cftvAllOk = hasCftv && condo.dvrIssues === 0 && condo.camerasOffline === 0;
+  const cftvLabel = condo.camerasTotal > 0
+    ? `CFTV: ${condo.camerasOk}/${condo.camerasTotal} câm`
+    : (hasCftv ? `CFTV: ${condo.dvrsCount - condo.dvrIssues}/${condo.dvrsCount} DVR` : "CFTV: --");
+  doc.roundedRect(x + w - 82, y + 5.5, 74, 13, 3).fill(
+    !hasCftv ? COLORS.zebra : cftvAllOk ? COLORS.greenBg : (condo.camerasOk === 0 && condo.camerasTotal > 0 ? COLORS.redBg : COLORS.amberBg)
+  );
+  doc
+    .fillColor(!hasCftv ? COLORS.muted : cftvAllOk ? COLORS.green : (condo.camerasOk === 0 && condo.camerasTotal > 0 ? COLORS.red : COLORS.amber))
+    .font("Helvetica-Bold")
+    .fontSize(6.8)
+    .text(cftvLabel, x + w - 82, y + 8, { width: 74, height: 9, align: "center", lineBreak: false });
+
+  doc.restore();
+  doc.y = y + h + 7;
+}
+
+/**
+ * Relatório Final Unificado por Condomínio:
+ * Dentro de cada local, exibe duas tabelas separadas:
+ * 1. Controle de Acesso (VPN, Faciais/SIP e Controladoras)
+ * 2. CFTV (DVRs/NVRs e Câmeras do Digifort)
+ */
+async function generateUnifiedFinalPdf({
+  unifiedData,
+  scopeLabel = "Todos os condomínios",
+  liveChecked = false,
+  showIp = false,
+  groupByPartner = true,
+  companyName,
+  customLogoBase64,
+}) {
+  const doc = createDoc();
+  const data = unifiedData || { condos: [], unmatchedDvrs: [], summary: {} };
+  const s = data.summary || {};
+  const generatedLabel = new Date().toLocaleString("pt-BR");
+
+  drawHeader(doc, {
+    title: "RELATÓRIO FINAL — ACESSO E CFTV",
+    subtitle: liveChecked
+      ? "Testes ao vivo de Faciais/SIP/VPN e DVRs/Câmeras (Digifort)"
+      : "Resumo consolidado de Acesso e CFTV por condomínio",
+    periodLabel: generatedLabel,
+    scopeLabel,
+    companyName,
+    customLogoBase64,
+  });
+
+  drawKpiCards(doc, [
+    {
+      label: "CONDOMÍNIOS",
+      value: String(s.condosCount || 0),
+      sub: "No escopo",
+      color: COLORS.primary,
+    },
+    {
+      label: "ACESSO / FACIAIS",
+      value: `${s.accessOk || 0}/${s.accessTotal || 0}`,
+      sub: "VPN + Faciais + SIP",
+      color: COLORS.green,
+    },
+    {
+      label: "DVRs / CÂMERAS",
+      value: s.camerasTotal > 0 ? `${s.camerasOk || 0}/${s.camerasTotal || 0}` : String(s.dvrsTotal || 0),
+      sub: `${s.dvrsTotal || 0} DVR${s.dvrsTotal !== 1 ? "s" : ""}${s.camerasOffline > 0 ? ` • ${s.camerasOffline} c/ falha` : ""}`,
+      color: COLORS.amber,
+    },
+    {
+      label: "PENDÊNCIAS",
+      value: String(s.pendingCount || 0),
+      sub: (s.pendingCount || 0) > 0 ? "Requer atenção" : "Tudo operacional",
+      color: (s.pendingCount || 0) > 0 ? COLORS.red : COLORS.green,
+    },
+  ]);
+
+  if (data.digifortError) {
+    doc.save();
+    doc.roundedRect(40, doc.y, doc.page.width - 80, 22, 4).fillAndStroke(COLORS.amberBg, "#fcd34d");
+    doc
+      .fillColor(COLORS.amber)
+      .font("Helvetica-Bold")
+      .fontSize(7.5)
+      .text(`Aviso Digifort: ${data.digifortError}`, 48, doc.y + 7, {
+        width: doc.page.width - 96,
+        height: 11,
+        lineBreak: false,
+        ellipsis: true,
+      });
+    doc.restore();
+    doc.y += 30;
+  }
+
+  const typeLabels = {
+    vpn: "VPN / Link",
+    voip: "Servidor VoIP",
+    facial: "Facial",
+    centralizadora: "Controladora",
+    nvr: "NVR / DVR",
+  };
+
+  // Soma exata = 515px
+  const accessCols = showIp
+    ? [
+        { key: "type", label: "Tipo", width: 68 },
+        { key: "name", label: "Equipamento", width: 148, bold: true },
+        { key: "ip", label: "IP", width: 94, muted: true },
+        { key: "latency", label: "Latência", width: 55, align: "center" },
+        { key: "sip", label: "SIP", width: 78, align: "center" },
+        { key: "status", label: "Situação", width: 72, align: "center" },
+      ]
+    : [
+        { key: "type", label: "Tipo", width: 78 },
+        { key: "name", label: "Equipamento", width: 212, bold: true },
+        { key: "latency", label: "Latência", width: 65, align: "center" },
+        { key: "sip", label: "SIP", width: 85, align: "center" },
+        { key: "status", label: "Situação", width: 75, align: "center" },
+      ];
+
+  const cftvCols = [
+    { key: "dvr", label: "DVR / NVR", width: 170, bold: true },
+    { key: "conn", label: "Conexão", width: 78, align: "center" },
+    { key: "cams", label: "Câmeras", width: 56, align: "center" },
+    { key: "status", label: "Situação", width: 62, align: "center" },
+    { key: "details", label: "Detalhes / Falhas", width: 149 },
+  ];
+
+  const renderCondoSection = (condo) => {
+    if (doc.y > doc.page.height - 170) {
+      doc.addPage();
+      doc.y = 44;
+    }
+
+    drawCondoBanner(doc, condo);
+
+    // Bloco 1: Controle de Acesso
+    doc
+      .fillColor("#1d4ed8")
+      .font("Helvetica-Bold")
+      .fontSize(7.4)
+      .text("1. CONTROLE DE ACESSO — VPN, FACIAIS E CONTROLADORAS", 40, doc.y, {
+        width: doc.page.width - 80,
+        height: 11,
+        lineBreak: false,
+      });
+    doc.y += 12;
+
+    if ((condo.accessDevices || []).length === 0) {
+      doc
+        .fillColor(COLORS.muted)
+        .font("Helvetica")
+        .fontSize(7.8)
+        .text("Nenhum equipamento de acesso cadastrado neste condomínio.", 44, doc.y, { lineBreak: false });
+      doc.y += 14;
+    } else {
+      const accessRows = condo.accessDevices.map((d) => {
+        const isSipOff = d.type === "facial" && d.sip_enabled && d.sip_registered === false;
+        const isOk = d.status === "online" && !isSipOff;
+        const statusBadge = isOk
+          ? { badge: true, text: "OK", bg: COLORS.greenBg, color: COLORS.green }
+          : isSipOff
+            ? { badge: true, text: "SIP OFF", bg: COLORS.amberBg, color: COLORS.amber }
+            : { badge: true, text: "OFFLINE", bg: COLORS.redBg, color: COLORS.red };
+        const sipText = d.type === "facial" && d.sip_enabled
+          ? (d.sip_registered === true ? `OK [${d.sip_ramal || "-"}]` : `OFF [${d.sip_ramal || "-"}]`)
+          : "--";
+        const addrText = d.type === "vpn" || !d.port || d.port === "0" ? d.ip : `${d.ip}:${d.port}`;
+        return {
+          type: typeLabels[d.type] || d.type,
+          name: d.name || "",
+          ip: addrText,
+          latency: d.latency != null ? `${d.latency}ms` : "--",
+          sip: sipText,
+          status: statusBadge,
+        };
+      });
+      drawTable(doc, accessCols, accessRows);
+      doc.y += 8;
+    }
+
+    // Bloco 2: CFTV
+    if (doc.y > doc.page.height - 105) {
+      doc.addPage();
+      doc.y = 44;
+    }
+    doc
+      .fillColor("#b45309")
+      .font("Helvetica-Bold")
+      .fontSize(7.4)
+      .text("2. CFTV — DVRs / NVRs E CÂMERAS (DIGIFORT)", 40, doc.y, {
+        width: doc.page.width - 80,
+        height: 11,
+        lineBreak: false,
+      });
+    doc.y += 12;
+
+    if ((condo.dvrs || []).length === 0) {
+      doc
+        .fillColor(COLORS.muted)
+        .font("Helvetica")
+        .fontSize(7.8)
+        .text("Nenhum DVR/NVR vinculado a este condomínio.", 44, doc.y, { lineBreak: false });
+      doc.y += 14;
+    } else {
+      drawTable(doc, cftvCols, formatDvrRowsForPdf(condo.dvrs));
+    }
+
+    doc.y += 14;
+  };
+
+  const condos = Array.isArray(data.condos) ? data.condos : [];
+  if (condos.length === 0 && (!data.unmatchedDvrs || data.unmatchedDvrs.length === 0)) {
+    drawSectionTitle(doc, "Nenhum condomínio ou DVR encontrado para os filtros selecionados");
+  } else {
+    const distinctPartners = new Set(condos.map((c) => (c.partner || "").trim().toLowerCase()));
+    if (groupByPartner && distinctPartners.size > 1) {
+      const groupMap = new Map();
+      for (const c of condos) {
+        const cleanP = (c.partner || "").trim();
+        const key = cleanP ? cleanP.toLowerCase() : "__none__";
+        const label = cleanP ? `Parceiro: ${cleanP}` : "Próprios / Sem Parceiro";
+        if (!groupMap.has(key)) groupMap.set(key, { key, label, isUnassigned: !cleanP, list: [] });
+        groupMap.get(key).list.push(c);
+      }
+      const groups = Array.from(groupMap.values()).sort((a, b) => {
+        if (a.isUnassigned !== b.isUnassigned) return a.isUnassigned ? 1 : -1;
+        return a.label.localeCompare(b.label, "pt-BR");
+      });
+      for (const grp of groups) {
+        if (doc.y > doc.page.height - 190) {
+          doc.addPage();
+          doc.y = 44;
+        }
+        drawSectionTitle(doc, `${grp.label}  —  ${grp.list.length} condomínio${grp.list.length !== 1 ? "s" : ""}`);
+        for (const condo of grp.list) renderCondoSection(condo);
+      }
+    } else {
+      for (const condo of condos) renderCondoSection(condo);
+    }
+  }
+
+  if (Array.isArray(data.unmatchedDvrs) && data.unmatchedDvrs.length > 0) {
+    if (doc.y > doc.page.height - 135) {
+      doc.addPage();
+      doc.y = 44;
+    }
+    drawSectionTitle(doc, `Outros DVRs (Digifort — sem condomínio vinculado)  —  ${data.unmatchedDvrs.length} DVR${data.unmatchedDvrs.length !== 1 ? "s" : ""}`);
+    drawTable(doc, cftvCols, formatDvrRowsForPdf(data.unmatchedDvrs));
+  }
+
+  addFooters(doc, companyName);
+  return renderDocToBuffer(doc);
+}
+
+module.exports = { generateCallsPdf, generateEventsPdf, generateCondosStatusPdf, generateDigifortCftvPdf, generateUnifiedFinalPdf };
