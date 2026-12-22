@@ -24,8 +24,35 @@ function publicDigifortConfig(cfg) {
     pingDvrs: cfg.pingDvrs,
     dailyPdf: cfg.dailyPdf,
     dailyTime: cfg.dailyTime,
+    dailyPartners: Array.isArray(cfg.dailyPartners) ? cfg.dailyPartners : [],
     lastDailyDate: cfg.lastDailyDate,
   };
+}
+
+function parseListParam(val) {
+  if (Array.isArray(val)) {
+    return Array.from(new Set(val.map((s) => String(s || "").trim()).filter(Boolean)));
+  }
+  if (typeof val === "string" && val.trim()) {
+    return Array.from(new Set(val.split(",").map((s) => s.trim()).filter(Boolean)));
+  }
+  return [];
+}
+
+function formatDigifortScopeLabel({ partnerFilter, partnerFilters, dvrKeys }) {
+  if (Array.isArray(dvrKeys) && dvrKeys.length > 0 && (!partnerFilters || partnerFilters.length === 0)) {
+    return `${dvrKeys.length} DVR${dvrKeys.length !== 1 ? "s" : ""} selecionado${dvrKeys.length !== 1 ? "s" : ""}`;
+  }
+  if (Array.isArray(partnerFilters) && partnerFilters.length > 0) {
+    if (partnerFilters.length === 1) {
+      return partnerFilters[0] === "__none__" ? "Próprios / Sem Parceiro" : `Parceiro: ${partnerFilters[0]}`;
+    }
+    return `${partnerFilters.length} parceiros selecionados`;
+  }
+  if (partnerFilter) {
+    return partnerFilter === "__none__" ? "Próprios / Sem Parceiro" : `Parceiro: ${partnerFilter}`;
+  }
+  return "Todos os parceiros";
 }
 
 router.get("/config", authRequired("admin"), async (_req, res) => {
@@ -112,20 +139,22 @@ router.put("/mappings", authRequired("admin"), async (req, res) => {
   }
 });
 
-router.get("/report-pdf", authRequired("viewer"), async (req, res) => {
+async function handleReportPdf(req, res, source = {}) {
   try {
-    const doPing = req.query.ping != null ? req.query.ping !== "false" : null;
-    const partnerFilter = typeof req.query.partner === "string" ? req.query.partner.trim() : null;
+    const doPing = source.ping != null ? String(source.ping) !== "false" && source.ping !== false : null;
+    const partnerFilter = typeof source.partner === "string" && source.partner.trim() ? source.partner.trim() : null;
+    const partnerFilters = parseListParam(source.partners);
+    const dvrKeys = parseListParam(source.dvrKeys);
 
     const reportData = await runDigifortCheck(db, {
       doPing,
       includeIgnored: false,
-      partnerFilter,
+      partnerFilter: partnerFilters.length > 0 ? null : partnerFilter,
+      partnerFilters: partnerFilters.length > 0 ? partnerFilters : null,
+      dvrKeys: dvrKeys.length > 0 ? dvrKeys : null,
     });
     const appCfg = await getAppSettings(db);
-    const scopeLabel = partnerFilter
-      ? (partnerFilter === "__none__" ? "Próprios / Sem Parceiro" : `Parceiro: ${partnerFilter}`)
-      : "Todos os parceiros (separados por seção)";
+    const scopeLabel = formatDigifortScopeLabel({ partnerFilter, partnerFilters, dvrKeys });
 
     const pdfBuffer = await generateDigifortCftvPdf({
       reportData,
@@ -134,25 +163,41 @@ router.get("/report-pdf", authRequired("viewer"), async (req, res) => {
       customLogoBase64: appCfg.companyLogoBase64,
     });
 
-    const suffix = partnerFilter && partnerFilter !== "__none__"
-      ? `_${partnerFilter.replace(/[^a-zA-Z0-9_-]/g, "_")}`
-      : "";
+    const singleName = partnerFilters.length === 1 && partnerFilters[0] !== "__none__"
+      ? partnerFilters[0]
+      : (partnerFilter && partnerFilter !== "__none__" ? partnerFilter : "");
+    const suffix = singleName ? `_${singleName.replace(/[^a-zA-Z0-9_-]/g, "_")}` : "";
     const filename = `relatorio_cftv_digifort${suffix}_${new Date().toISOString().slice(0, 10)}.pdf`;
     res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
     res.setHeader("Content-Type", "application/pdf");
     res.send(pdfBuffer);
   } catch (err) {
-    console.error("GET /api/digifort/report-pdf erro:", err.message);
+    console.error("[Digifort] report-pdf erro:", err.message);
     res.status(400).json({ error: err.message || "Erro ao gerar relatório PDF de CFTV" });
   }
+}
+
+router.get("/report-pdf", authRequired("viewer"), async (req, res) => {
+  await handleReportPdf(req, res, req.query || {});
+});
+
+router.post("/report-pdf", authRequired("viewer"), async (req, res) => {
+  await handleReportPdf(req, res, req.body || {});
 });
 
 router.post("/telegram-now", authRequired("admin"), async (req, res) => {
   try {
-    const partnerFilter = typeof req.body?.partner === "string" && req.body.partner.trim()
-      ? req.body.partner.trim()
+    const body = req.body || {};
+    const partnerFilter = typeof body.partner === "string" && body.partner.trim()
+      ? body.partner.trim()
       : null;
-    const info = await sendDigifortPdfToTelegram(db, null, partnerFilter);
+    const partnerFilters = parseListParam(body.partners);
+    const info = await sendDigifortPdfToTelegram(
+      db,
+      null,
+      partnerFilters.length > 0 ? null : partnerFilter,
+      partnerFilters.length > 0 ? partnerFilters : null
+    );
     res.json({ success: true, ...info });
   } catch (err) {
     res.status(400).json({ error: err.message || "Erro ao enviar PDF de CFTV no Telegram" });

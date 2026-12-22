@@ -36,6 +36,8 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
   const [digifortPingDvrs, setDigifortPingDvrs] = useState(true);
   const [digifortDailyPdf, setDigifortDailyPdf] = useState(false);
   const [digifortDailyTime, setDigifortDailyTime] = useState('07:30');
+  const [digifortDailyPartners, setDigifortDailyPartners] = useState([]);
+  const [availablePartners, setAvailablePartners] = useState([]);
   const [digifortLastDailyDate, setDigifortLastDailyDate] = useState('');
   const [testingDigifort, setTestingDigifort] = useState(false);
   const [sendingDigifortPdf, setSendingDigifortPdf] = useState(false);
@@ -64,13 +66,15 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
     Promise.all([
       api.get('/settings/general'),
       api.get('/digifort/config').catch(() => ({ data: {} })),
+      api.get('/partners').catch(() => ({ data: { partners: [] } })),
     ])
-      .then(([genRes, digiRes]) => {
+      .then(([genRes, digiRes, partRes]) => {
         if (!active) return;
         const data = genRes.data || {};
         const g = data.general || {};
         const t = data.telegram || {};
         const dc = digiRes.data?.config || {};
+        setAvailablePartners((partRes.data?.partners || []).map((p) => p.name).filter(Boolean));
         setPollingIntervalSec(g.pollingIntervalSec ?? 30);
         setCallPollingSec(g.callPollingSec ?? 5);
         setConcurrentAlertThreshold(g.concurrentAlertThreshold ?? 3);
@@ -92,6 +96,7 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
         setDigifortPingDvrs(dc.pingDvrs !== false);
         setDigifortDailyPdf(Boolean(dc.dailyPdf));
         setDigifortDailyTime(dc.dailyTime || '07:30');
+        setDigifortDailyPartners(Array.isArray(dc.dailyPartners) ? dc.dailyPartners : []);
         setDigifortLastDailyDate(dc.lastDailyDate || '');
 
         setEnabled(Boolean(t.enabled));
@@ -153,6 +158,7 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
         pingDvrs: digifortPingDvrs,
         dailyPdf: digifortDailyPdf,
         dailyTime: digifortDailyTime,
+        dailyPartners: digifortDailyPartners,
       });
       setDigifortHasPass(Boolean(digiRes.data?.config?.hasPass));
       setDigifortPass('');
@@ -797,19 +803,46 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
                     </span>
                   </label>
                   {digifortDailyPdf && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginTop: '0.45rem' }}>
-                      <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>Horário diário:</span>
-                      <input
-                        type="time"
-                        value={digifortDailyTime}
-                        onChange={(e) => setDigifortDailyTime(e.target.value)}
-                        style={{ width: '125px', padding: '0.35rem 0.5rem' }}
-                      />
-                      {digifortLastDailyDate && (
-                        <span style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>
-                          Último envio: {digifortLastDailyDate}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '0.45rem' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                        <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>Horário diário:</span>
+                        <input
+                          type="time"
+                          value={digifortDailyTime}
+                          onChange={(e) => setDigifortDailyTime(e.target.value)}
+                          style={{ width: '125px', padding: '0.35rem 0.5rem' }}
+                        />
+                        {digifortLastDailyDate && (
+                          <span style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>
+                            Último envio: {digifortLastDailyDate}
+                          </span>
+                        )}
+                      </div>
+
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center' }}>
+                        <span style={{ fontSize: '0.74rem', color: 'var(--muted)' }}>
+                          Parceiros no PDF diário (nenhum = todos):
                         </span>
-                      )}
+                        {['__none__', ...availablePartners].map((pName) => {
+                          const label = pName === '__none__' ? 'Próprios / Sem Parceiro' : pName;
+                          const active = digifortDailyPartners.includes(pName);
+                          return (
+                            <button
+                              key={pName}
+                              type="button"
+                              className={`filter-chip ${active ? 'active' : ''}`}
+                              style={{ padding: '0.16rem 0.5rem', fontSize: '0.72rem' }}
+                              onClick={() => {
+                                setDigifortDailyPartners((prev) =>
+                                  prev.includes(pName) ? prev.filter((x) => x !== pName) : [...prev, pName]
+                                );
+                              }}
+                            >
+                              {active ? '✓ ' : ''}{label}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
                 </div>

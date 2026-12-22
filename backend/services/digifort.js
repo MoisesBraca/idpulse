@@ -12,6 +12,7 @@ const DIGIFORT_KEYS = [
   "digifort_ping_dvrs",
   "digifort_daily_pdf",
   "digifort_daily_time",
+  "digifort_daily_partners",
   "digifort_last_daily_date",
 ];
 
@@ -24,8 +25,39 @@ const DEFAULTS = {
   pingDvrs: true,
   dailyPdf: false,
   dailyTime: "07:30",
+  dailyPartners: [],
   lastDailyDate: "",
 };
+
+const IPV4_REGEX = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+const DOMAIN_WITH_DOT_REGEX = /^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$/;
+
+function isPingableHost(addr) {
+  const s = String(addr || "").trim();
+  if (!s) return false;
+  if (IPV4_REGEX.test(s)) return true;
+  if (DOMAIN_WITH_DOT_REGEX.test(s)) return true;
+  return false;
+}
+
+function getConnectionType(addr) {
+  const s = String(addr || "").trim();
+  if (!s) return "";
+  if (IPV4_REGEX.test(s)) return "ip";
+  if (DOMAIN_WITH_DOT_REGEX.test(s)) return "ddns";
+  return "cloud";
+}
+
+function parseDailyPartners(raw) {
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    return Array.from(new Set(arr.map((s) => String(s || "").trim()).filter(Boolean)));
+  } catch {
+    return [];
+  }
+}
 
 const UNASSIGNED_PARTNER_LABEL = "Próprios / Sem Parceiro";
 
@@ -109,6 +141,7 @@ async function getDigifortConfig(db) {
       pingDvrs: map.digifort_ping_dvrs !== "false",
       dailyPdf: map.digifort_daily_pdf === "true",
       dailyTime,
+      dailyPartners: parseDailyPartners(map.digifort_daily_partners),
       lastDailyDate: map.digifort_last_daily_date || "",
     };
   } catch {
@@ -143,6 +176,10 @@ async function saveDigifortConfig(db, input = {}) {
   if (typeof input.dailyTime === "string") {
     const t = input.dailyTime.trim();
     await upsertSetting(db, "digifort_daily_time", /^([01]\d|2[0-3]):([0-5]\d)$/.test(t) ? t : DEFAULTS.dailyTime);
+  }
+  if (Array.isArray(input.dailyPartners)) {
+    const clean = Array.from(new Set(input.dailyPartners.map((s) => String(s || "").trim()).filter(Boolean)));
+    await upsertSetting(db, "digifort_daily_partners", JSON.stringify(clean));
   }
   return getDigifortConfig(db);
 }
@@ -313,6 +350,8 @@ function buildDigifortReportData({
   condos = [],
   pingResultsByIp = {},
   partnerFilter = null,
+  partnerFilters = null,
+  dvrKeys = null,
   includeIgnored = false,
 }) {
   const ipByCamName = new Map();
@@ -379,18 +418,39 @@ function buildDigifortReportData({
   const normalizedFilter = partnerFilter != null ? String(partnerFilter).trim() : null;
   const filterIsUnassigned = normalizedFilter === "__none__" || normalizedFilter === UNASSIGNED_PARTNER_LABEL;
 
+  const cleanPartnerFilters = Array.isArray(partnerFilters)
+    ? partnerFilters.map((p) => String(p || "").trim()).filter(Boolean)
+    : [];
+  const hasPartnerFilters = cleanPartnerFilters.length > 0;
+  const partnerFilterSet = new Set(cleanPartnerFilters.map((p) => p.toLowerCase()));
+  const partnerFiltersIncludeNone = partnerFilterSet.has("__none__") || partnerFilterSet.has(UNASSIGNED_PARTNER_LABEL.toLowerCase());
+
+  const cleanDvrKeys = Array.isArray(dvrKeys)
+    ? dvrKeys.map((k) => normalizeText(k)).filter(Boolean)
+    : [];
+  const dvrKeySet = cleanDvrKeys.length > 0 ? new Set(cleanDvrKeys) : null;
+
   const dvrs = [];
   for (const raw of dvrMap.values()) {
     const mapping = mappingByKey.get(raw.dvrKey);
     const firstMetaIp = Array.from(raw.ips)[0] || "";
     const dvrIp = firstMetaIp || mapping?.dvr_ip || "";
+    const connectionType = getConnectionType(dvrIp);
     const portariaType = raw.portariaType || mapping?.portaria_type || "";
     const mappedPartner = mapping ? String(mapping.partner || "").trim() : suggestPartnerByCondoName(raw.dvrName, condos);
     const ignored = Boolean(mapping?.ignored);
 
     if (ignored && !includeIgnored) continue;
 
-    if (normalizedFilter && normalizedFilter !== "") {
+    if (dvrKeySet && !dvrKeySet.has(raw.dvrKey)) continue;
+
+    if (hasPartnerFilters) {
+      if (!mappedPartner) {
+        if (!partnerFiltersIncludeNone) continue;
+      } else if (!partnerFilterSet.has(mappedPartner.toLowerCase())) {
+        continue;
+      }
+    } else if (normalizedFilter && normalizedFilter !== "") {
       if (filterIsUnassigned) {
         if (mappedPartner) continue;
       } else if (mappedPartner.toLowerCase() !== normalizedFilter.toLowerCase()) {
@@ -398,7 +458,8 @@ function buildDigifortReportData({
       }
     }
 
-    const pingInfo = dvrIp && pingResultsByIp[dvrIp] ? pingResultsByIp[dvrIp] : null;
+    const pingable = isPingableHost(dvrIp);
+    const pingInfo = pingable && pingResultsByIp[dvrIp] ? pingResultsByIp[dvrIp] : null;
     const status = raw.activeCameras === 0
       ? "disabled"
       : raw.offlineCameras === 0
@@ -413,6 +474,7 @@ function buildDigifortReportData({
       dvrKey: raw.dvrKey,
       dvrName: raw.dvrName,
       dvrIp,
+      connectionType,
       portariaType,
       partner: mappedPartner,
       mapped: Boolean(mapping),
@@ -547,9 +609,11 @@ async function runDigifortCheck(db, options = {}) {
       condos,
       pingResultsByIp: {},
       partnerFilter: options.partnerFilter || null,
+      partnerFilters: options.partnerFilters || null,
+      dvrKeys: options.dvrKeys || null,
       includeIgnored: false,
     });
-    const uniqueIps = prelim.dvrs.map((d) => d.dvrIp).filter(Boolean);
+    const uniqueIps = prelim.dvrs.map((d) => d.dvrIp).filter((ip) => isPingableHost(ip));
     if (uniqueIps.length > 0) {
       pingResultsByIp = await runPingsWithLimit(uniqueIps, 6);
     }
@@ -562,6 +626,8 @@ async function runDigifortCheck(db, options = {}) {
     condos,
     pingResultsByIp,
     partnerFilter: options.partnerFilter || null,
+    partnerFilters: options.partnerFilters || null,
+    dvrKeys: options.dvrKeys || null,
     includeIgnored: Boolean(options.includeIgnored),
   });
 
@@ -576,6 +642,7 @@ async function runDigifortCheck(db, options = {}) {
 
 module.exports = {
   UNASSIGNED_PARTNER_LABEL,
+  isPingableHost,
   parseDvrInfoFromCameraName,
   getDigifortConfig,
   saveDigifortConfig,

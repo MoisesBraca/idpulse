@@ -84,27 +84,27 @@ function drawHeader(doc, { title, subtitle, periodLabel, scopeLabel, companyName
     .fillColor(COLORS.white)
     .font("Helvetica-Bold")
     .fontSize(12.2)
-    .text(title, 96, 20, { width: 305, lineBreak: false, ellipsis: true });
+    .text(title, 96, 20, { width: 295, height: 15, lineBreak: false, ellipsis: true });
   doc
     .fillColor("#94a3b8")
     .font("Helvetica")
-    .fontSize(8.5)
-    .text(subtitle, 96, 40, { width: 305, lineBreak: false, ellipsis: true });
+    .fontSize(8.2)
+    .text(subtitle, 96, 40, { width: 295, height: 12, lineBreak: false, ellipsis: true });
   doc
     .fillColor("#fbbf24")
     .font("Helvetica-Bold")
     .fontSize(7.6)
-    .text(brand.toUpperCase(), 96, 58, { width: 305, lineBreak: false, ellipsis: true });
+    .text(brand.toUpperCase(), 96, 58, { width: 295, height: 12, lineBreak: false, ellipsis: true });
 
   // Metadados à direita
   const generated = new Date().toLocaleString("pt-BR");
   doc
     .fillColor("#cbd5e1")
     .font("Helvetica")
-    .fontSize(7.8)
-    .text(`Período: ${periodLabel}`, pageW - 200, 22, { width: 162, align: "right" })
-    .text(`Escopo: ${scopeLabel}`, pageW - 200, 38, { width: 162, align: "right" })
-    .text(`Gerado em: ${generated}`, pageW - 200, 54, { width: 162, align: "right" });
+    .fontSize(7.5)
+    .text(`Período: ${periodLabel}`, pageW - 205, 22, { width: 165, height: 12, align: "right", lineBreak: false, ellipsis: true })
+    .text(`Escopo: ${scopeLabel}`, pageW - 205, 39, { width: 165, height: 12, align: "right", lineBreak: false, ellipsis: true })
+    .text(`Gerado em: ${generated}`, pageW - 205, 56, { width: 165, height: 12, align: "right", lineBreak: false, ellipsis: true });
 
   doc.restore();
   doc.y = 110;
@@ -363,9 +363,10 @@ function drawTable(doc, columns, rows) {
         doc
           .fillColor(col.muted ? COLORS.muted : COLORS.text)
           .font(col.bold ? "Helvetica-Bold" : "Helvetica")
-          .fontSize(7.6)
+          .fontSize(7.5)
           .text(String(cell ?? ""), cx + 6, y + 6, {
             width: col.width - 12,
+            height: 11,
             align: col.align || "left",
             ellipsis: true,
             lineBreak: false,
@@ -729,7 +730,7 @@ async function generateCondosStatusPdf({
  */
 async function generateDigifortCftvPdf({
   reportData,
-  scopeLabel = "Todos os parceiros (separados por seção)",
+  scopeLabel = "Todos os parceiros",
   companyName,
   customLogoBase64,
 }) {
@@ -739,11 +740,11 @@ async function generateDigifortCftvPdf({
   const generatedLabel = new Date().toLocaleString("pt-BR");
 
   drawHeader(doc, {
-    title: "RELATÓRIO DE CFTV — DVRs E CÂMERAS (DIGIFORT)",
+    title: "RELATÓRIO DE CFTV — DIGIFORT",
     subtitle: data.pingExecuted
-      ? "Status das câmeras via Digifort + teste de Ping ICMP nos DVRs/NVRs"
-      : "Status consolidado das câmeras via API HTTP do Digifort",
-    periodLabel: `Emitido em ${generatedLabel}`,
+      ? "Status das câmeras via Digifort • Ping nos DVRs"
+      : "Status consolidado das câmeras via Digifort",
+    periodLabel: generatedLabel,
     scopeLabel,
     companyName,
     customLogoBase64,
@@ -753,8 +754,8 @@ async function generateDigifortCftvPdf({
   const workingCams = Number(s.workingCameras) || 0;
   const camPct = activeCams > 0 ? Math.round((workingCams / activeCams) * 100) : 100;
   const pingSub = (Number(s.pingTestedCount) || 0) > 0
-    ? `Ping: ${s.pingOnlineCount || 0} OK / ${s.pingOfflineCount || 0} OFF`
-    : "Ping não executado";
+    ? `Ping: ${s.pingOnlineCount || 0} OK / ${s.pingOfflineCount || 0} sem resp.`
+    : "Câmeras via Digifort";
 
   drawKpiCards(doc, [
     { label: "DVRs / NVRs", value: String(s.totalDvrs || 0), sub: pingSub, color: COLORS.primary },
@@ -773,13 +774,14 @@ async function generateDigifortCftvPdf({
     },
   ]);
 
+  // Soma exata = 515px (A4 595 - 80 margens)
   const columns = [
     { key: "type", label: "Tipo", width: 34, align: "center" },
-    { key: "dvr", label: "DVR / NVR", width: 138, bold: true },
-    { key: "ip", label: "IP / Ping", width: 92, muted: true },
-    { key: "cams", label: "Câmeras", width: 54, align: "center" },
+    { key: "dvr", label: "DVR / NVR", width: 160, bold: true },
+    { key: "conn", label: "Conexão", width: 74, align: "center" },
+    { key: "cams", label: "Câmeras", width: 52, align: "center" },
     { key: "status", label: "Situação", width: 58, align: "center" },
-    { key: "details", label: "Detalhes / Falhas", width: 139 },
+    { key: "details", label: "Detalhes / Falhas", width: 137 },
   ];
 
   const sections = Array.isArray(data.sections) ? data.sections : [];
@@ -797,12 +799,16 @@ async function generateDigifortCftvPdf({
       drawSectionTitle(doc, secTitle);
 
       const rows = (sec.dvrs || []).map((d) => {
-        const ipPart = d.dvrIp || "S/ IP";
-        const pingPart = d.pingOnline === true
-          ? ` (${d.pingLatency != null ? `${d.pingLatency}ms` : "OK"})`
-          : d.pingOnline === false
-            ? " (PING OFF)"
-            : "";
+        let connCell = "--";
+        if (d.pingOnline === true) {
+          connCell = { badge: true, text: `${d.pingLatency != null ? d.pingLatency : 1}ms`, bg: COLORS.greenBg, color: COLORS.green };
+        } else if (d.connectionType === "cloud") {
+          connCell = "Nuvem P2P";
+        } else if (d.pingOnline === false && d.workingCameras > 0) {
+          connCell = "ICMP bloq.";
+        } else if (d.pingOnline === false) {
+          connCell = { badge: true, text: "Sem ping", bg: COLORS.redBg, color: COLORS.red };
+        }
 
         let statusBadge;
         if (d.status === "ok") {
@@ -820,11 +826,11 @@ async function generateDigifortCftvPdf({
           details = `${d.disabledCameras} desativada(s)`;
         } else if (d.status === "offline") {
           const maxInact = Math.max(0, ...(d.failingCameras || []).map((c) => c.inactiveSeconds || 0));
-          const durTxt = maxInact >= 60 ? ` • ~${formatDuration(maxInact)}` : "";
+          const durTxt = maxInact >= 60 ? ` • ${formatDuration(maxInact)}` : "";
           details = `Todas fora (${d.offlineCameras} câm${durTxt})`;
         } else if (d.offlineCameras > 0) {
-          const list = (d.failingCameras || []).slice(0, 4).map((c) => c.shortLabel).join(", ");
-          const extra = d.failingCameras.length > 4 ? ` +${d.failingCameras.length - 4}` : "";
+          const list = (d.failingCameras || []).slice(0, 3).map((c) => c.shortLabel).join(", ");
+          const extra = d.failingCameras.length > 3 ? ` +${d.failingCameras.length - 3}` : "";
           const maxInact = Math.max(0, ...(d.failingCameras || []).map((c) => c.inactiveSeconds || 0));
           const durTxt = maxInact >= 60 ? ` (${formatDuration(maxInact)})` : "";
           details = `${list}${extra}${durTxt}`;
@@ -833,7 +839,7 @@ async function generateDigifortCftvPdf({
         return {
           type: d.portariaType || "--",
           dvr: d.dvrName || "",
-          ip: `${ipPart}${pingPart}`,
+          conn: connCell,
           cams: `${d.workingCameras}/${d.activeCameras}`,
           status: statusBadge,
           details,

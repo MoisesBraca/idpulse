@@ -4,6 +4,7 @@ const axios = require("axios");
 
 const {
   UNASSIGNED_PARTNER_LABEL,
+  isPingableHost,
   parseDvrInfoFromCameraName,
   buildDigifortReportData,
 } = require("../services/digifort");
@@ -104,7 +105,70 @@ test("buildDigifortReportData agrupa por parceiro, ignora DVR marcado e respeita
   assert.equal(onlyAlpha.summary.totalDvrs, 1);
 });
 
-test("generateDigifortCftvPdf gera PDF válido com seções por parceiro", async () => {
+test("isPingableHost diferencia IP/DDNS de serial cloud Intelbras", () => {
+  assert.equal(isPingableHost("172.16.1.7"), true);
+  assert.equal(isPingableHost("hcp086j59ha.sn.mynetname.net"), true);
+  assert.equal(isPingableHost("1ZRH28058786W"), false);
+  assert.equal(isPingableHost("N8BH5001338NI"), false);
+  assert.equal(isPingableHost(""), false);
+});
+
+test("buildDigifortReportData suporta multi-selecao de parceiros, dvrKeys e connectionType cloud", () => {
+  const statusCameras = [
+    { Name: "PF - Castanheiras DVR CAM 01", Active: true, Working: false, InactiveTime: 74000 },
+    { Name: "PF - Serra Bonita DVR CAM 01", Active: true, Working: true, InactiveTime: 0 },
+    { Name: "PR - JULIO JULIO NVR CAM 01", Active: true, Working: true, InactiveTime: 0 },
+  ];
+  const metaCameras = [
+    { Name: "PF - Castanheiras DVR CAM 01", ConnectionAddress: "1ZRH28058786W" },
+    { Name: "PF - Serra Bonita DVR CAM 01", ConnectionAddress: "hcp086j59ha.sn.mynetname.net" },
+    { Name: "PR - JULIO JULIO NVR CAM 01", ConnectionAddress: "172.16.1.7" },
+  ];
+  const mappings = [
+    { dvr_key: "pf - castanheiras dvr", dvr_name: "PF - Castanheiras DVR", partner: "FoxProtege", ignored: false },
+    { dvr_key: "pr - julio julio nvr", dvr_name: "PR - JULIO JULIO NVR", partner: "Space 2B", ignored: false },
+  ];
+  const pingResultsByIp = {
+    "1ZRH28058786W": { online: false, latency: null }, // não deve ser usado
+    "hcp086j59ha.sn.mynetname.net": { online: false, latency: null },
+    "172.16.1.7": { online: true, latency: 17 },
+  };
+
+  const all = buildDigifortReportData({ statusCameras, metaCameras, mappings, pingResultsByIp });
+  const cast = all.dvrs.find((d) => d.dvrKey === "pf - castanheiras dvr");
+  const serra = all.dvrs.find((d) => d.dvrKey === "pf - serra bonita dvr");
+  const julio = all.dvrs.find((d) => d.dvrKey === "pr - julio julio nvr");
+  assert.equal(cast.connectionType, "cloud");
+  assert.equal(cast.pingOnline, null); // serial cloud nunca gera falso PING OFF
+  assert.equal(serra.connectionType, "ddns");
+  assert.equal(serra.pingOnline, false);
+  assert.equal(julio.connectionType, "ip");
+  assert.equal(julio.pingOnline, true);
+
+  // Filtro multi-parceiro
+  const multi = buildDigifortReportData({
+    statusCameras,
+    metaCameras,
+    mappings,
+    pingResultsByIp,
+    partnerFilters: ["FoxProtege", "__none__"],
+  });
+  assert.equal(multi.sections.length, 2);
+  assert.equal(multi.summary.totalDvrs, 2);
+
+  // Filtro por dvrKeys específicos
+  const picked = buildDigifortReportData({
+    statusCameras,
+    metaCameras,
+    mappings,
+    pingResultsByIp,
+    dvrKeys: ["pr - julio julio nvr"],
+  });
+  assert.equal(picked.summary.totalDvrs, 1);
+  assert.equal(picked.sections[0].label, "Space 2B");
+});
+
+test("generateDigifortCftvPdf gera PDF válido com seções por parceiro e sem exibir IPs/seriais", async () => {
   const reportData = {
     generatedAt: new Date().toISOString(),
     pingExecuted: true,
@@ -116,9 +180,9 @@ test("generateDigifortCftvPdf gera PDF válido com seções por parceiro", async
       sectionsCount: 2,
       prCount: 1,
       pfCount: 1,
-      pingTestedCount: 2,
+      pingTestedCount: 1,
       pingOnlineCount: 1,
-      pingOfflineCount: 1,
+      pingOfflineCount: 0,
     },
     sections: [
       {
@@ -133,7 +197,8 @@ test("generateDigifortCftvPdf gera PDF válido com seções por parceiro", async
           {
             portariaType: "PR",
             dvrName: "PR - Residencial Sol",
-            dvrIp: "10.0.0.15",
+            dvrIp: "172.16.1.7",
+            connectionType: "ip",
             pingOnline: true,
             pingLatency: 14,
             activeCameras: 6,
@@ -159,8 +224,9 @@ test("generateDigifortCftvPdf gera PDF válido com seções por parceiro", async
           {
             portariaType: "PF",
             dvrName: "PF - Galpão Central",
-            dvrIp: "10.0.0.25",
-            pingOnline: false,
+            dvrIp: "1ZRH28058786W",
+            connectionType: "cloud",
+            pingOnline: null,
             pingLatency: null,
             activeCameras: 4,
             workingCameras: 3,
@@ -175,15 +241,18 @@ test("generateDigifortCftvPdf gera PDF válido com seções por parceiro", async
 
   const buf = await generateDigifortCftvPdf({
     reportData,
-    scopeLabel: "Todos os parceiros (separados por seção)",
+    scopeLabel: "Todos os parceiros",
     companyName: "Grupo FOX Protege",
   });
 
   assert.ok(Buffer.isBuffer(buf));
   assert.ok(buf.length > 1000);
-  assert.equal(buf.subarray(0, 5).toString("utf8"), "%PDF-");
-  const pages = buf.toString("latin1").match(/\/Type\s*\/Page\b(?!s)/g) || [];
+  const raw = buf.toString("latin1");
+  assert.equal(raw.slice(0, 5), "%PDF-");
+  const pages = raw.match(/\/Type\s*\/Page\b(?!s)/g) || [];
   assert.equal(pages.length, 1);
+  assert.equal(raw.includes("172.16.1.7"), false);
+  assert.equal(raw.includes("1ZRH28058786W"), false);
 });
 
 test("checkDevicesCallStatusNow fecha chamada encerrada e preserva estado em queryFailed", async () => {

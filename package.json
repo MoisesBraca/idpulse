@@ -1,6 +1,6 @@
 {
   "name": "controlid-monitor-project",
-  "version": "3.9.5",
+  "version": "3.9.6",
   "description": "ID Pulse - Monitoramento de Dispositivos Control iD",
   "author": "Fox Protege",
   "main": "electron/main.js",

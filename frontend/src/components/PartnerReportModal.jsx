@@ -54,6 +54,7 @@ export default function PartnerReportModal({
   const [digiPartnerFilter, setDigiPartnerFilter] = useState(''); // '' = todos | '__none__' = próprios | nome
   const [digiTypeFilter, setDigiTypeFilter] = useState('all'); // all | PR | PF | failing
   const [digiEdits, setDigiEdits] = useState({}); // dvrKey -> { partner, ignored }
+  const [digiSelectedKeys, setDigiSelectedKeys] = useState([]); // dvrKeys incluídos no PDF/WhatsApp
   const [digiPing, setDigiPing] = useState(true);
 
   // Formulário de cadastro/edição de parceiro com WhatsApp
@@ -224,13 +225,16 @@ export default function PartnerReportModal({
       });
       setDigiData(data);
       const initialEdits = {};
+      const initialSelected = [];
       (data?.dvrs || []).forEach((d) => {
         initialEdits[d.dvrKey] = {
           partner: d.partner || '',
           ignored: Boolean(d.ignored),
         };
+        if (!d.ignored) initialSelected.push(d.dvrKey);
       });
       setDigiEdits(initialEdits);
+      setDigiSelectedKeys(initialSelected);
       const s = data?.summary || {};
       setFeedback({
         type: 'ok',
@@ -274,6 +278,10 @@ export default function PartnerReportModal({
         });
         return { ...prev, dvrs: nextDvrs };
       });
+      // Remove da seleção de relatório qualquer DVR marcado como Ignorado
+      setDigiSelectedKeys((prev) =>
+        prev.filter((k) => !digiEdits[k]?.ignored)
+      );
       setFeedback({ type: 'ok', text: `Vínculos de ${mappings.length} DVR(s) salvos com sucesso!` });
     } catch (err) {
       setFeedback({ type: 'error', text: err.response?.data?.error || 'Erro ao salvar vínculos.' });
@@ -282,23 +290,77 @@ export default function PartnerReportModal({
     }
   };
 
+  const digiSelectedSet = useMemo(() => new Set(digiSelectedKeys), [digiSelectedKeys]);
+
+  const digiPartnerChipGroups = useMemo(() => {
+    const allDvrs = digiData?.dvrs || [];
+    const map = new Map();
+    allDvrs.forEach((d) => {
+      const ed = digiEdits[d.dvrKey];
+      const effIgnored = ed ? ed.ignored : Boolean(d.ignored);
+      if (effIgnored) return;
+      const effPartner = ed ? ed.partner : (d.partner || '');
+      const key = effPartner ? effPartner.toLowerCase() : '__none__';
+      const label = effPartner || 'Próprios / Sem Parceiro';
+      if (!map.has(key)) map.set(key, { key, label, isUnassigned: !effPartner, keys: [] });
+      map.get(key).keys.push(d.dvrKey);
+    });
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.isUnassigned !== b.isUnassigned) return a.isUnassigned ? 1 : -1;
+      return a.label.localeCompare(b.label, 'pt-BR');
+    });
+  }, [digiData, digiEdits]);
+
   const handleDownloadDigifortPdf = async () => {
+    const selectedSet = new Set(digiSelectedKeys);
+    const nonIgnoredKeys = (digiData?.dvrs || [])
+      .filter((d) => {
+        const ed = digiEdits[d.dvrKey];
+        const effIgnored = ed ? ed.ignored : Boolean(d.ignored);
+        return !effIgnored;
+      })
+      .map((d) => d.dvrKey);
+
+    const effectiveKeys = digiData
+      ? nonIgnoredKeys.filter((k) => selectedSet.has(k))
+      : [];
+
+    if (digiData && effectiveKeys.length === 0) {
+      setFeedback({ type: 'error', text: 'Marque pelo menos 1 DVR ou parceiro para gerar o relatório.' });
+      return;
+    }
+
     setDigiPdfLoading(true);
     setFeedback(null);
     try {
-      const params = { ping: String(digiPing) };
-      if (digiPartnerFilter) params.partner = digiPartnerFilter;
-      const res = await api.get('/digifort/report-pdf', {
-        params,
+      const payload = { ping: digiPing };
+      if (digiData) {
+        payload.dvrKeys = effectiveKeys;
+        const selectedPartners = Array.from(
+          new Set(
+            (digiData.dvrs || [])
+              .filter((d) => effectiveKeys.includes(d.dvrKey))
+              .map((d) => (digiEdits[d.dvrKey]?.partner ?? d.partner ?? '') || '__none__')
+          )
+        );
+        if (selectedPartners.length > 0 && selectedPartners.length < digiPartnerChipGroups.length) {
+          payload.partners = selectedPartners;
+        }
+      } else if (digiPartnerFilter) {
+        payload.partner = digiPartnerFilter;
+      }
+
+      const res = await api.post('/digifort/report-pdf', payload, {
         responseType: 'blob',
       });
       const blob = new Blob([res.data], { type: 'application/pdf' });
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      const suffix = digiPartnerFilter && digiPartnerFilter !== '__none__'
-        ? `_${digiPartnerFilter.replace(/[^a-zA-Z0-9_-]/g, '_')}`
-        : '';
+      const singlePartner = payload.partners?.length === 1 && payload.partners[0] !== '__none__'
+        ? payload.partners[0]
+        : (payload.partner && payload.partner !== '__none__' ? payload.partner : '');
+      const suffix = singlePartner ? `_${singlePartner.replace(/[^a-zA-Z0-9_-]/g, '_')}` : '';
       a.download = `relatorio_cftv_digifort${suffix}_${new Date().toISOString().slice(0, 10)}.pdf`;
       document.body.appendChild(a);
       a.click();
@@ -310,6 +372,31 @@ export default function PartnerReportModal({
     } finally {
       setDigiPdfLoading(false);
     }
+  };
+
+  const toggleDigiDvrKey = (dvrKey) => {
+    setDigiSelectedKeys((prev) =>
+      prev.includes(dvrKey) ? prev.filter((k) => k !== dvrKey) : [...prev, dvrKey]
+    );
+  };
+
+  const toggleDigiGroupKeys = (keys) => {
+    const allChecked = keys.length > 0 && keys.every((k) => digiSelectedSet.has(k));
+    setDigiSelectedKeys((prev) => {
+      if (allChecked) {
+        const drop = new Set(keys);
+        return prev.filter((k) => !drop.has(k));
+      }
+      return Array.from(new Set([...prev, ...keys]));
+    });
+  };
+
+  const getDigiConnLabel = (d) => {
+    if (d.pingOnline === true) return { text: `${d.pingLatency != null ? d.pingLatency : 1}ms`, cls: 'status-online' };
+    if (d.connectionType === 'cloud') return { text: 'Nuvem P2P', cls: 'status-checking' };
+    if (d.pingOnline === false && d.workingCameras > 0) return { text: 'ICMP bloq.', cls: 'status-checking' };
+    if (d.pingOnline === false) return { text: 'Sem ping', cls: 'status-offline' };
+    return null;
   };
 
   const digiVisibleGroups = useMemo(() => {
@@ -349,17 +436,19 @@ export default function PartnerReportModal({
   }, [digiData, digiEdits, digiPartnerFilter, digiTypeFilter, role]);
 
   const handleDigifortWhatsApp = () => {
-    const dvrsList = digiVisibleGroups.flatMap((g) => g.dvrs);
-    if (dvrsList.length === 0) {
-      setFeedback({ type: 'error', text: 'Execute o teste do Digifort primeiro (ou ajuste os filtros).' });
+    const selectedGroups = digiVisibleGroups
+      .filter((g) => !g.isIgnored)
+      .map((g) => ({ ...g, dvrs: g.dvrs.filter((d) => digiSelectedSet.has(d.dvrKey)) }))
+      .filter((g) => g.dvrs.length > 0);
+
+    if (selectedGroups.length === 0) {
+      setFeedback({ type: 'error', text: 'Marque pelo menos 1 DVR/parceiro para enviar no WhatsApp.' });
       return;
     }
     const brand = companyName || 'Grupo FOX Protege';
-    const scopeTxt = digiPartnerFilter === '__none__'
-      ? 'Próprios / Sem Parceiro'
-      : digiPartnerFilter
-        ? `Parceiro: ${digiPartnerFilter}`
-        : 'Todos os parceiros';
+    const scopeTxt = selectedGroups.length === 1
+      ? selectedGroups[0].label
+      : `${selectedGroups.length} parceiros selecionados`;
     const lines = [
       `*${brand}*`,
       `*Relatório CFTV — DVRs e Câmeras (Digifort)*`,
@@ -368,17 +457,14 @@ export default function PartnerReportModal({
       '',
     ];
 
-    digiVisibleGroups.forEach((g) => {
+    selectedGroups.forEach((g) => {
       lines.push(`*${g.label}* (${g.dvrs.length} DVR${g.dvrs.length !== 1 ? 's' : ''})`);
       g.dvrs.forEach((d) => {
         const icon = d.status === 'ok' ? '✅' : d.status === 'partial' ? '⚠️' : '🔴';
         const tag = d.portariaType ? `[${d.portariaType}] ` : '';
-        const pingTxt = d.pingOnline === true
-          ? ` • Ping ${d.pingLatency ?? '--'}ms`
-          : d.pingOnline === false
-            ? ' • Ping OFF'
-            : '';
-        lines.push(`  ${icon} ${tag}${d.dvrName} — ${d.workingCameras}/${d.activeCameras} câm${pingTxt}`);
+        const conn = getDigiConnLabel(d);
+        const connTxt = conn ? ` • ${conn.text}` : '';
+        lines.push(`  ${icon} ${tag}${d.dvrName} — ${d.workingCameras}/${d.activeCameras} câm${connTxt}`);
         if (d.offlineCameras > 0 && d.failingCameras?.length) {
           const fails = d.failingCameras.slice(0, 6).map((c) => c.shortLabel).join(', ');
           const more = d.failingCameras.length > 6 ? ` +${d.failingCameras.length - 6}` : '';
@@ -392,15 +478,18 @@ export default function PartnerReportModal({
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(text).catch(() => {});
     }
-    const targetRec = digiPartnerFilter && digiPartnerFilter !== '__none__'
-      ? partnerRecordByKey.get(digiPartnerFilter.toLowerCase())
+    const singlePartnerName = selectedGroups.length === 1 && !selectedGroups[0].isUnassigned
+      ? selectedGroups[0].label
+      : '';
+    const targetRec = singlePartnerName
+      ? partnerRecordByKey.get(singlePartnerName.toLowerCase())
       : null;
     const waBase = targetRec?.whatsapp ? `https://wa.me/${targetRec.whatsapp}` : 'https://wa.me/';
     window.open(`${waBase}?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
     setFeedback({
       type: 'ok',
       text: targetRec?.whatsapp
-        ? `WhatsApp aberto direto na conversa de ${digiPartnerFilter}!`
+        ? `WhatsApp aberto direto na conversa de ${singlePartnerName}!`
         : 'WhatsApp aberto com o resumo de CFTV pronto (e copiado)!',
     });
   };
@@ -619,38 +708,78 @@ export default function PartnerReportModal({
             </div>
 
             {digiData && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center', marginBottom: '0.75rem' }}>
-                <select
-                  className="calls-select"
-                  value={digiPartnerFilter}
-                  onChange={(e) => setDigiPartnerFilter(e.target.value)}
-                  style={{ minWidth: '200px' }}
-                >
-                  <option value="">Todos (separado por parceiro)</option>
-                  <option value="__none__">Próprios / Sem Parceiro</option>
-                  {partners.map((p) => (
-                    <option key={p.toLowerCase()} value={p}>{p}</option>
-                  ))}
-                </select>
+              <>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center', marginBottom: '0.55rem' }}>
+                  <select
+                    className="calls-select"
+                    value={digiPartnerFilter}
+                    onChange={(e) => setDigiPartnerFilter(e.target.value)}
+                    style={{ minWidth: '190px' }}
+                  >
+                    <option value="">Ver todos os parceiros</option>
+                    <option value="__none__">Próprios / Sem Parceiro</option>
+                    {partners.map((p) => (
+                      <option key={p.toLowerCase()} value={p}>{p}</option>
+                    ))}
+                  </select>
 
-                <div className="filter-chips" style={{ margin: 0 }}>
-                  {[
-                    { id: 'all', label: 'Todos' },
-                    { id: 'PR', label: 'PR (Remota)' },
-                    { id: 'PF', label: 'PF (Física)' },
-                    { id: 'failing', label: 'Só com falha' },
-                  ].map((f) => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      className={`filter-chip ${digiTypeFilter === f.id ? 'active' : ''}`}
-                      onClick={() => setDigiTypeFilter(f.id)}
-                    >
-                      {f.label}
-                    </button>
-                  ))}
+                  <div className="filter-chips" style={{ margin: 0 }}>
+                    {[
+                      { id: 'all', label: 'Todos' },
+                      { id: 'PR', label: 'PR (Remota)' },
+                      { id: 'PF', label: 'PF (Física)' },
+                      { id: 'failing', label: 'Só com falha' },
+                    ].map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        className={`filter-chip ${digiTypeFilter === f.id ? 'active' : ''}`}
+                        onClick={() => setDigiTypeFilter(f.id)}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.45rem', marginBottom: '0.6rem', fontSize: '0.76rem' }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center' }}>
+                    <span style={{ color: 'var(--muted)' }}>Incluir no relatório:</span>
+                    {digiPartnerChipGroups.map((pg) => {
+                      const selCount = pg.keys.filter((k) => digiSelectedSet.has(k)).length;
+                      const allSel = selCount === pg.keys.length && pg.keys.length > 0;
+                      return (
+                        <button
+                          key={pg.key}
+                          type="button"
+                          className={`filter-chip ${allSel ? 'active' : ''}`}
+                          style={{ padding: '0.18rem 0.55rem', fontSize: '0.73rem' }}
+                          onClick={() => toggleDigiGroupKeys(pg.keys)}
+                          title="Clique para marcar/desmarcar todos os DVRs deste parceiro no relatório"
+                        >
+                          {allSel ? '✓ ' : selCount > 0 ? '• ' : ''}{pg.label} ({selCount}/{pg.keys.length})
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      className="report-link-btn"
+                      onClick={() => setDigiSelectedKeys(digiPartnerChipGroups.flatMap((pg) => pg.keys))}
+                    >
+                      Marcar todos
+                    </button>
+                    <button
+                      type="button"
+                      className="report-link-btn"
+                      onClick={() => setDigiSelectedKeys([])}
+                    >
+                      Limpar
+                    </button>
+                  </div>
+                </div>
+              </>
             )}
 
             <div style={{ maxHeight: '340px', overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', padding: '0.5rem' }}>
@@ -664,9 +793,15 @@ export default function PartnerReportModal({
                   Nenhum DVR encontrado para o filtro atual.
                 </div>
               ) : (
-                digiVisibleGroups.map((g) => (
+                digiVisibleGroups.map((g) => {
+                  const groupKeys = g.dvrs.map((d) => d.dvrKey);
+                  const groupAllChecked = !g.isIgnored && groupKeys.length > 0 && groupKeys.every((k) => digiSelectedSet.has(k));
+                  return (
                   <div key={g.key} style={{ marginBottom: '0.75rem' }}>
                     <div style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.45rem',
                       fontSize: '0.75rem',
                       fontWeight: 700,
                       textTransform: 'uppercase',
@@ -676,10 +811,22 @@ export default function PartnerReportModal({
                       borderBottom: '1px solid var(--border)',
                       marginBottom: '0.35rem',
                     }}>
-                      {g.label} ({g.dvrs.length} DVR{g.dvrs.length !== 1 ? 's' : ''})
+                      {!g.isIgnored && (
+                        <input
+                          type="checkbox"
+                          checked={groupAllChecked}
+                          onChange={() => toggleDigiGroupKeys(groupKeys)}
+                          title="Marcar/desmarcar todos os DVRs desta seção no relatório"
+                          style={{ cursor: 'pointer' }}
+                        />
+                      )}
+                      <span>{g.label} ({g.dvrs.length} DVR{g.dvrs.length !== 1 ? 's' : ''})</span>
                     </div>
 
-                    {g.dvrs.map((d) => (
+                    {g.dvrs.map((d) => {
+                      const conn = getDigiConnLabel(d);
+                      const checked = !d.effIgnored && digiSelectedSet.has(d.dvrKey);
+                      return (
                       <div
                         key={d.dvrKey}
                         style={{
@@ -691,35 +838,47 @@ export default function PartnerReportModal({
                           padding: '0.45rem 0.5rem',
                           borderBottom: '1px solid rgba(148,163,184,0.12)',
                           fontSize: '0.8rem',
-                          opacity: d.effIgnored ? 0.55 : 1,
+                          opacity: d.effIgnored ? 0.5 : (checked ? 1 : 0.65),
                         }}
                       >
-                        <div style={{ flex: '1 1 240px', minWidth: 0 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
-                            {d.portariaType && (
-                              <span style={{
-                                fontSize: '0.66rem',
-                                fontWeight: 700,
-                                padding: '0.1rem 0.35rem',
-                                borderRadius: 4,
-                                background: d.portariaType === 'PR' ? 'rgba(59,130,246,0.18)' : 'rgba(148,163,184,0.18)',
-                                color: d.portariaType === 'PR' ? '#60a5fa' : 'var(--muted-light)',
-                              }}>
-                                {d.portariaType}
-                              </span>
-                            )}
-                            <strong style={{ color: 'var(--text)' }}>{d.dvrName}</strong>
-                            <span className="mono" style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>
-                              {d.dvrIp || 'S/ IP'}
-                              {d.pingOnline === true ? ` • ${d.pingLatency ?? '--'}ms` : d.pingOnline === false ? ' • PING OFF' : ''}
-                            </span>
-                          </div>
-                          {d.offlineCameras > 0 && d.failingCameras?.length > 0 && (
-                            <div style={{ fontSize: '0.72rem', color: 'var(--offline)', marginTop: '0.15rem' }}>
-                              Falhas: {d.failingCameras.slice(0, 6).map((c) => c.shortLabel).join(', ')}
-                              {d.failingCameras.length > 6 ? ` +${d.failingCameras.length - 6}` : ''}
-                            </div>
+                        <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.45rem', flex: '1 1 260px', minWidth: 0 }}>
+                          {!d.effIgnored && (
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleDigiDvrKey(d.dvrKey)}
+                              style={{ marginTop: '0.18rem', cursor: 'pointer' }}
+                              title="Incluir este DVR no relatório PDF/WhatsApp"
+                            />
                           )}
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                              {d.portariaType && (
+                                <span style={{
+                                  fontSize: '0.66rem',
+                                  fontWeight: 700,
+                                  padding: '0.1rem 0.35rem',
+                                  borderRadius: 4,
+                                  background: d.portariaType === 'PR' ? 'rgba(59,130,246,0.18)' : 'rgba(148,163,184,0.18)',
+                                  color: d.portariaType === 'PR' ? '#60a5fa' : 'var(--muted-light)',
+                                }}>
+                                  {d.portariaType}
+                                </span>
+                              )}
+                              <strong style={{ color: 'var(--text)' }}>{d.dvrName}</strong>
+                              {conn && (
+                                <span className={`status-badge ${conn.cls}`} style={{ fontSize: '0.66rem', padding: '0.08rem 0.38rem' }}>
+                                  {conn.text}
+                                </span>
+                              )}
+                            </div>
+                            {d.offlineCameras > 0 && d.failingCameras?.length > 0 && (
+                              <div style={{ fontSize: '0.72rem', color: 'var(--offline)', marginTop: '0.15rem' }}>
+                                Falhas: {d.failingCameras.slice(0, 6).map((c) => c.shortLabel).join(', ')}
+                                {d.failingCameras.length > 6 ? ` +${d.failingCameras.length - 6}` : ''}
+                              </div>
+                            )}
+                          </div>
                         </div>
 
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
@@ -740,6 +899,9 @@ export default function PartnerReportModal({
                                     ? { partner: '', ignored: true }
                                     : { partner: val, ignored: false },
                                 }));
+                                if (val === '__ignore__') {
+                                  setDigiSelectedKeys((prev) => prev.filter((k) => k !== d.dvrKey));
+                                }
                               }}
                             >
                               <option value="">Próprio / Sem Parceiro</option>
@@ -751,9 +913,11 @@ export default function PartnerReportModal({
                           )}
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
 

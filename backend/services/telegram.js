@@ -464,7 +464,7 @@ async function checkDailyStatusPdfReport(db) {
   }
 }
 
-async function sendDigifortPdfToTelegram(db, targetChatId = null, partnerFilter = null) {
+async function sendDigifortPdfToTelegram(db, targetChatId = null, partnerFilter = null, partnerFilters = null) {
   const { runDigifortCheck, getDigifortConfig } = require("./digifort");
   const { generateDigifortCftvPdf } = require("./pdfReport");
   const { getAppSettings } = require("./appSettings");
@@ -477,15 +477,28 @@ async function sendDigifortPdfToTelegram(db, targetChatId = null, partnerFilter 
   const digiCfg = await getDigifortConfig(db);
   if (!digiCfg.host) throw new Error("Servidor Digifort não configurado.");
 
+  const explicitFilters = Array.isArray(partnerFilters) && partnerFilters.length > 0
+    ? partnerFilters
+    : (!partnerFilter && Array.isArray(digiCfg.dailyPartners) && digiCfg.dailyPartners.length > 0
+        ? digiCfg.dailyPartners
+        : null);
+
   const reportData = await runDigifortCheck(db, {
     doPing: digiCfg.pingDvrs,
-    partnerFilter: partnerFilter || null,
+    partnerFilter: explicitFilters ? null : (partnerFilter || null),
+    partnerFilters: explicitFilters,
     includeIgnored: false,
   });
   const appCfg = await getAppSettings(db);
-  const scopeLabel = partnerFilter
-    ? `Parceiro: ${partnerFilter}`
-    : "Todos os parceiros (separados por seção)";
+  let scopeLabel = "Todos os parceiros";
+  if (explicitFilters && explicitFilters.length > 0) {
+    scopeLabel = explicitFilters.length === 1
+      ? (explicitFilters[0] === "__none__" ? "Próprios / Sem Parceiro" : `Parceiro: ${explicitFilters[0]}`)
+      : `${explicitFilters.length} parceiros selecionados`;
+  } else if (partnerFilter) {
+    scopeLabel = partnerFilter === "__none__" ? "Próprios / Sem Parceiro" : `Parceiro: ${partnerFilter}`;
+  }
+
   const pdfBuf = await generateDigifortCftvPdf({
     reportData,
     scopeLabel,
