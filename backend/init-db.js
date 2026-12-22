@@ -207,6 +207,18 @@ async function initDatabase() {
     );
   `);
 
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS digifort_dvr_partners (
+      dvr_key       VARCHAR(150) PRIMARY KEY,
+      dvr_name      VARCHAR(150) NOT NULL,
+      dvr_ip        VARCHAR(50) DEFAULT '',
+      portaria_type VARCHAR(10) DEFAULT '',
+      partner       VARCHAR(100) DEFAULT '',
+      ignored       BOOLEAN DEFAULT FALSE,
+      updated_at    TIMESTAMP DEFAULT NOW()
+    );
+  `);
+
   try {
     console.log("Verificando atualizações de esquema (migrations)...");
     if (db.driver === "sqlite") {

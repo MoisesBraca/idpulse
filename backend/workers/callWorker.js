@@ -149,4 +149,53 @@ async function flushActiveCalls(db) {
   }
 }
 
-module.exports = { runCallWorker, getActiveCalls, getActiveCallDeviceIds, flushActiveCalls };
+async function checkDevicesCallStatusNow(db, deviceIds) {
+  const cleanIds = Array.from(
+    new Set(
+      (Array.isArray(deviceIds) ? deviceIds : [])
+        .map((id) => Number(id))
+        .filter((id) => Number.isInteger(id) && id > 0)
+    )
+  ).slice(0, 5);
+
+  if (cleanIds.length === 0) {
+    return { activeIds: [] };
+  }
+
+  const placeholders = cleanIds.map((_, i) => `$${i + 1}`).join(",");
+  const res = await db.query(
+    `SELECT d.id, d.condo_id, d.name, d.ip, d.port, d.login, d.senha, d.sip_ramal, d.status, c.name AS condo_name
+     FROM devices d
+     LEFT JOIN condos c ON c.id = d.condo_id
+     WHERE d.id IN (${placeholders}) AND d.type = 'facial' AND d.sip_enabled = TRUE`,
+    cleanIds
+  );
+
+  const activeIds = [];
+  await Promise.all(
+    res.rows.map(async (d) => {
+      try {
+        const sipRes = await testDeviceSip(d);
+        if (sipRes.queryFailed) {
+          // Erro transitório de rede/FCGI: preserva o estado atual para não fechar vídeo indevidamente
+          if (activeCalls.has(d.id)) activeIds.push(d.id);
+          return;
+        }
+        const inCall = Boolean(sipRes.inCall);
+        const wasInCall = activeCalls.has(d.id);
+        if (inCall && !wasInCall) {
+          await startCall(db, d);
+        } else if (!inCall && wasInCall) {
+          await finishCall(db, d.id);
+        }
+        if (inCall) activeIds.push(d.id);
+      } catch {
+        if (activeCalls.has(d.id)) activeIds.push(d.id);
+      }
+    })
+  );
+
+  return { activeIds };
+}
+
+module.exports = { runCallWorker, checkDevicesCallStatusNow, getActiveCalls, getActiveCallDeviceIds, flushActiveCalls };

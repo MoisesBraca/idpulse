@@ -1,0 +1,257 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const axios = require("axios");
+
+const {
+  UNASSIGNED_PARTNER_LABEL,
+  parseDvrInfoFromCameraName,
+  buildDigifortReportData,
+} = require("../services/digifort");
+const { generateDigifortCftvPdf } = require("../services/pdfReport");
+const { checkDevicesCallStatusNow } = require("../workers/callWorker");
+
+test("parseDvrInfoFromCameraName identifica prefixos PR/PF e agrupa DVR corretamente", () => {
+  const r1 = parseDvrInfoFromCameraName("PF - Castanheiras DVR CAM 01");
+  assert.equal(r1.portariaType, "PF");
+  assert.equal(r1.dvrName, "PF - Castanheiras DVR");
+  assert.equal(r1.shortLabel, "CAM 01");
+
+  const r2 = parseDvrInfoFromCameraName("PR - JULIO  JULIO NVR CAM 09");
+  assert.equal(r2.portariaType, "PR");
+  assert.equal(r2.dvrName, "PR - JULIO JULIO NVR");
+  assert.equal(r2.shortLabel, "CAM 09");
+
+  const r3 = parseDvrInfoFromCameraName("PF - Millenium CAM 07");
+  assert.equal(r3.portariaType, "PF");
+  assert.equal(r3.dvrName, "PF - Millenium");
+  assert.equal(r3.shortLabel, "CAM 07");
+
+  const r4 = parseDvrInfoFromCameraName("PF - Ellenco DVR 15 CAM 01");
+  assert.equal(r4.portariaType, "PF");
+  assert.equal(r4.dvrName, "PF - Ellenco DVR 15");
+  assert.equal(r4.shortLabel, "CAM 01");
+});
+
+test("buildDigifortReportData agrupa por parceiro, ignora DVR marcado e respeita filtro", () => {
+  const statusCameras = [
+    { Name: "PF - Castanheiras DVR CAM 01", Active: true, Working: false, InactiveTime: 74000, WrittingToDisk: false },
+    { Name: "PF - Castanheiras DVR CAM 02", Active: true, Working: false, InactiveTime: 73990, WrittingToDisk: false },
+    { Name: "PF - Serra Bonita DVR CAM 01", Active: true, Working: true, InactiveTime: 0, WrittingToDisk: false },
+    { Name: "PF - Serra Bonita DVR CAM 02", Active: true, Working: true, InactiveTime: 0, WrittingToDisk: false },
+    { Name: "PR - JULIO JULIO NVR CAM 01", Active: true, Working: true, InactiveTime: 0, WrittingToDisk: false },
+    { Name: "PR - JULIO JULIO NVR CAM 02", Active: true, Working: false, InactiveTime: 3600, WrittingToDisk: false },
+    { Name: "PR - Antigo DVR CAM 01", Active: true, Working: false, InactiveTime: 90000, WrittingToDisk: false },
+  ];
+  const metaCameras = [
+    { Name: "PF - Castanheiras DVR CAM 01", ConnectionAddress: "10.0.0.10" },
+    { Name: "PF - Serra Bonita DVR CAM 01", ConnectionAddress: "10.0.0.20" },
+    { Name: "PR - JULIO JULIO NVR CAM 01", ConnectionAddress: "10.0.0.30" },
+  ];
+  const mappings = [
+    { dvr_key: "pf - castanheiras dvr", dvr_name: "PF - Castanheiras DVR", partner: "Alpha Seg", ignored: false },
+    { dvr_key: "pr - julio julio nvr", dvr_name: "PR - JULIO JULIO NVR", partner: "Beta Tech", ignored: false },
+    { dvr_key: "pr - antigo dvr", dvr_name: "PR - Antigo DVR", partner: "Alpha Seg", ignored: true },
+  ];
+  const pingResultsByIp = {
+    "10.0.0.10": { online: false, latency: null },
+    "10.0.0.20": { online: true, latency: 12 },
+    "10.0.0.30": { online: true, latency: 25 },
+  };
+
+  const full = buildDigifortReportData({
+    statusCameras,
+    metaCameras,
+    mappings,
+    pingResultsByIp,
+    includeIgnored: false,
+  });
+
+  assert.equal(full.summary.totalDvrs, 3);
+  assert.equal(full.summary.workingCameras, 3);
+  assert.equal(full.summary.offlineCameras, 3);
+  assert.equal(full.summary.pingOnlineCount, 2);
+  assert.equal(full.summary.pingOfflineCount, 1);
+  assert.equal(full.sections.length, 3);
+  assert.equal(full.sections[0].label, "Alpha Seg");
+  assert.equal(full.sections[1].label, "Beta Tech");
+  assert.equal(full.sections[2].label, UNASSIGNED_PARTNER_LABEL);
+  assert.equal(full.sections[0].dvrs[0].status, "offline");
+  assert.equal(full.sections[1].dvrs[0].status, "partial");
+  assert.equal(full.sections[2].dvrs[0].status, "ok");
+
+  // Com includeIgnored: true, aparece em dvrs mas não nas seções de relatório
+  const withIgnored = buildDigifortReportData({
+    statusCameras,
+    metaCameras,
+    mappings,
+    pingResultsByIp,
+    includeIgnored: true,
+  });
+  assert.equal(withIgnored.dvrs.length, 4);
+  assert.equal(withIgnored.summary.ignoredDvrs, 1);
+  assert.equal(withIgnored.sections.length, 3);
+
+  // Filtrado por parceiro
+  const onlyAlpha = buildDigifortReportData({
+    statusCameras,
+    metaCameras,
+    mappings,
+    pingResultsByIp,
+    partnerFilter: "Alpha Seg",
+  });
+  assert.equal(onlyAlpha.sections.length, 1);
+  assert.equal(onlyAlpha.sections[0].label, "Alpha Seg");
+  assert.equal(onlyAlpha.summary.totalDvrs, 1);
+});
+
+test("generateDigifortCftvPdf gera PDF válido com seções por parceiro", async () => {
+  const reportData = {
+    generatedAt: new Date().toISOString(),
+    pingExecuted: true,
+    summary: {
+      totalDvrs: 2,
+      activeCameras: 10,
+      workingCameras: 7,
+      offlineCameras: 3,
+      sectionsCount: 2,
+      prCount: 1,
+      pfCount: 1,
+      pingTestedCount: 2,
+      pingOnlineCount: 1,
+      pingOfflineCount: 1,
+    },
+    sections: [
+      {
+        partner: "Alpha Seg",
+        label: "Alpha Seg",
+        isUnassigned: false,
+        totalDvrs: 1,
+        activeCameras: 6,
+        workingCameras: 4,
+        offlineCameras: 2,
+        dvrs: [
+          {
+            portariaType: "PR",
+            dvrName: "PR - Residencial Sol",
+            dvrIp: "10.0.0.15",
+            pingOnline: true,
+            pingLatency: 14,
+            activeCameras: 6,
+            workingCameras: 4,
+            offlineCameras: 2,
+            status: "partial",
+            failingCameras: [
+              { shortLabel: "CAM 02", inactiveSeconds: 1800 },
+              { shortLabel: "CAM 05", inactiveSeconds: 3600 },
+            ],
+          },
+        ],
+      },
+      {
+        partner: "",
+        label: UNASSIGNED_PARTNER_LABEL,
+        isUnassigned: true,
+        totalDvrs: 1,
+        activeCameras: 4,
+        workingCameras: 3,
+        offlineCameras: 1,
+        dvrs: [
+          {
+            portariaType: "PF",
+            dvrName: "PF - Galpão Central",
+            dvrIp: "10.0.0.25",
+            pingOnline: false,
+            pingLatency: null,
+            activeCameras: 4,
+            workingCameras: 3,
+            offlineCameras: 1,
+            status: "partial",
+            failingCameras: [{ shortLabel: "CAM 04", inactiveSeconds: 7200 }],
+          },
+        ],
+      },
+    ],
+  };
+
+  const buf = await generateDigifortCftvPdf({
+    reportData,
+    scopeLabel: "Todos os parceiros (separados por seção)",
+    companyName: "Grupo FOX Protege",
+  });
+
+  assert.ok(Buffer.isBuffer(buf));
+  assert.ok(buf.length > 1000);
+  assert.equal(buf.subarray(0, 5).toString("utf8"), "%PDF-");
+  const pages = buf.toString("latin1").match(/\/Type\s*\/Page\b(?!s)/g) || [];
+  assert.equal(pages.length, 1);
+});
+
+test("checkDevicesCallStatusNow fecha chamada encerrada e preserva estado em queryFailed", async () => {
+  const origPost = axios.post;
+  let sipInCall = true;
+  let shouldFailNetwork = false;
+
+  axios.post = async (url) => {
+    if (shouldFailNetwork) {
+      throw new Error("timeout");
+    }
+    if (String(url).includes("login.fcgi")) {
+      return { data: { session: "sess-test-call" } };
+    }
+    return { data: { status: 200, in_call: sipInCall } };
+  };
+
+  const callsUpdated = [];
+  const fakeDb = {
+    async query(sql, params = []) {
+      if (sql.includes("FROM devices d")) {
+        return {
+          rows: [
+            {
+              id: 777,
+              condo_id: 1,
+              condo_name: "Condo Teste",
+              name: "Facial Portaria",
+              ip: "127.0.0.1",
+              port: "80",
+              login: "admin",
+              senha: "secret",
+              sip_ramal: "101",
+              status: "online",
+            },
+          ],
+        };
+      }
+      if (sql.includes("INSERT INTO calls")) {
+        return { rows: [{ id: 55 }] };
+      }
+      if (sql.includes("UPDATE calls SET ended_at")) {
+        callsUpdated.push({ callId: params[3], duration: params[1] });
+        return { rows: [] };
+      }
+      return { rows: [] };
+    },
+  };
+
+  try {
+    // 1. Inicia chamada
+    const r1 = await checkDevicesCallStatusNow(fakeDb, [777]);
+    assert.deepEqual(r1.activeIds, [777]);
+
+    // 2. Falha transitória de rede: NÃO fecha o pop-up
+    shouldFailNetwork = true;
+    const rFail = await checkDevicesCallStatusNow(fakeDb, [777]);
+    assert.deepEqual(rFail.activeIds, [777]);
+    assert.equal(callsUpdated.length, 0);
+
+    // 3. Chamada encerrou: remove imediatamente e finaliza no banco
+    shouldFailNetwork = false;
+    sipInCall = false;
+    const rEnd = await checkDevicesCallStatusNow(fakeDb, [777]);
+    assert.deepEqual(rEnd.activeIds, []);
+    assert.equal(callsUpdated.length, 1);
+    assert.equal(callsUpdated[0].callId, 55);
+  } finally {
+    axios.post = origPost;
+  }
+});

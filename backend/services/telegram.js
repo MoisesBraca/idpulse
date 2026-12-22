@@ -6,6 +6,7 @@ const { decryptSecret, encryptBuffer } = require("./secrets");
 // não espera a execução anterior terminar).
 let weeklyPdfRunning = false;
 let dailyStatusPdfRunning = false;
+let dailyDigifortPdfRunning = false;
 
 function formatDuration(seconds) {
   if (!seconds || seconds < 1) return "";
@@ -463,6 +464,83 @@ async function checkDailyStatusPdfReport(db) {
   }
 }
 
+async function sendDigifortPdfToTelegram(db, targetChatId = null, partnerFilter = null) {
+  const { runDigifortCheck, getDigifortConfig } = require("./digifort");
+  const { generateDigifortCftvPdf } = require("./pdfReport");
+  const { getAppSettings } = require("./appSettings");
+
+  const cfg = await getTelegramConfig(db);
+  if (!cfg.botToken) throw new Error("Bot Token do Telegram não configurado.");
+  const destinations = targetChatId ? [String(targetChatId)] : cfg.chatIds;
+  if (destinations.length === 0) throw new Error("Chat ID do Telegram não configurado.");
+
+  const digiCfg = await getDigifortConfig(db);
+  if (!digiCfg.host) throw new Error("Servidor Digifort não configurado.");
+
+  const reportData = await runDigifortCheck(db, {
+    doPing: digiCfg.pingDvrs,
+    partnerFilter: partnerFilter || null,
+    includeIgnored: false,
+  });
+  const appCfg = await getAppSettings(db);
+  const scopeLabel = partnerFilter
+    ? `Parceiro: ${partnerFilter}`
+    : "Todos os parceiros (separados por seção)";
+  const pdfBuf = await generateDigifortCftvPdf({
+    reportData,
+    scopeLabel,
+    companyName: appCfg.companyName,
+    customLogoBase64: appCfg.companyLogoBase64,
+  });
+
+  const s = reportData.summary || {};
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const filename = `relatorio_cftv_digifort_${dateTag}.pdf`;
+  const caption = [
+    `🎥 <b>Relatório Diário de CFTV — Digifort</b>`,
+    `📼 DVRs/NVRs: ${s.totalDvrs || 0}${s.pingTestedCount > 0 ? ` (Ping: ${s.pingOnlineCount}/${s.pingTestedCount} OK)` : ""}`,
+    `📷 Câmeras: ✅ ${s.workingCameras || 0}/${s.activeCameras || 0} OK • 🔴 ${s.offlineCameras || 0} com falha`,
+    `🤝 Seções/Parceiros: ${s.sectionsCount || 0} (PR: ${s.prCount || 0} • PF: ${s.pfCount || 0})`,
+  ].join("\n");
+
+  for (const cid of destinations) {
+    await sendTelegramDocument(cfg.botToken, cid, pdfBuf, filename, caption);
+  }
+  return { filename, summary: s };
+}
+
+async function checkDailyDigifortPdfReport(db) {
+  try {
+    const { getDigifortConfig } = require("./digifort");
+    const cfg = await getTelegramConfig(db);
+    if (!cfg.enabled || !cfg.botToken || cfg.chatIds.length === 0) return;
+
+    const digiCfg = await getDigifortConfig(db);
+    if (!digiCfg.enabled || !digiCfg.dailyPdf || !digiCfg.host) return;
+
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    if (digiCfg.lastDailyDate === today) return;
+
+    const m = String(digiCfg.dailyTime || "07:30").match(/^(\d{1,2}):(\d{2})$/);
+    const targetMin = m ? Number(m[1]) * 60 + Number(m[2]) : 7 * 60 + 30;
+    const nowMin = now.getHours() * 60 + now.getMinutes();
+    if (nowMin < targetMin) return;
+    if (dailyDigifortPdfRunning) return;
+
+    dailyDigifortPdfRunning = true;
+    try {
+      await sendDigifortPdfToTelegram(db);
+      await upsertSetting(db, "digifort_last_daily_date", today);
+      console.log(`✅ [PDF Diário Digifort] Relatório CFTV enviado (${today} ${digiCfg.dailyTime}).`);
+    } finally {
+      dailyDigifortPdfRunning = false;
+    }
+  } catch (err) {
+    console.warn("[PDF Diário Digifort] Aviso:", err.message);
+  }
+}
+
 module.exports = {
   getTelegramConfig,
   upsertSetting,
@@ -475,6 +553,8 @@ module.exports = {
   checkWeeklyPdfReport,
   sendStatusReportPdfToTelegram,
   checkDailyStatusPdfReport,
+  sendDigifortPdfToTelegram,
+  checkDailyDigifortPdfReport,
   notifyTelegramEvent,
   notifyFlappingTelegram,
   formatDuration,

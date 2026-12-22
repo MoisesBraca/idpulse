@@ -184,7 +184,58 @@ export default function App() {
     prevInCallIdsRef.current = currentInCall;
   }, [devices, condos, openVideoPopup]);
 
-  // Auto-fechamento individual: cada pop-up aberto por chamada fecha 1s após a SUA ligação encerrar
+  // Auto-fechamento rápido (~1,5s): enquanto houver pop-up aberto por chamada, consulta apenas os 1-3 aparelhos ativos
+  const autoPopupIdsKey = videoPopups
+    .filter((p) => p.isAutoCall)
+    .map((p) => p.deviceId)
+    .sort((a, b) => a - b)
+    .join(',');
+
+  useEffect(() => {
+    if (!token || !autoPopupIdsKey) return undefined;
+    const autoIds = autoPopupIdsKey.split(',').map(Number).filter((n) => n > 0);
+    if (autoIds.length === 0) return undefined;
+
+    let cancelled = false;
+    let inFlight = false;
+
+    const pollLiveCall = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      try {
+        const { data } = await api.get('/calls/live-check', {
+          params: { ids: autoIds.join(',') },
+        });
+        if (cancelled || !Array.isArray(data?.activeIds)) return;
+        const stillActive = new Set(data.activeIds.map(Number));
+        const endedIds = autoIds.filter((id) => !stillActive.has(id));
+        if (endedIds.length > 0) {
+          endedIds.forEach((id) => {
+            const t = autoCloseTimersRef.current.get(id);
+            if (t) {
+              clearTimeout(t);
+              autoCloseTimersRef.current.delete(id);
+            }
+          });
+          setVideoPopups((curr) =>
+            curr.filter((p) => !(p.isAutoCall && endedIds.includes(p.deviceId)))
+          );
+        }
+      } catch {
+        // Silencia erros transitórios para não fechar o vídeo indevidamente
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const timer = setInterval(pollLiveCall, 1500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [token, autoPopupIdsKey]);
+
+  // Auto-fechamento individual (fallback pelo estado principal de devices): fecha 300ms após a ligação encerrar
   useEffect(() => {
     const activeIds = new Set(videoPopups.map((p) => p.deviceId));
     for (const [id, timerId] of autoCloseTimersRef.current.entries()) {
@@ -210,7 +261,7 @@ export default function App() {
         const t = setTimeout(() => {
           autoCloseTimersRef.current.delete(targetId);
           setVideoPopups((curr) => curr.filter((p) => !(p.deviceId === targetId && p.isAutoCall)));
-        }, 1000);
+        }, 300);
         autoCloseTimersRef.current.set(targetId, t);
       }
     }

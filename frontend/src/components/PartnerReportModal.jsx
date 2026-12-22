@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'react';
 import {
   FileText, RefreshCw, MessageCircle, CheckCircle2, AlertTriangle, X, Building2,
-  Users, Plus, Pencil, Trash2, Phone,
+  Users, Plus, Pencil, Trash2, Phone, Camera, Save,
 } from 'lucide-react';
 import api from '../api/client';
 
@@ -38,13 +38,23 @@ export default function PartnerReportModal({
   onDeletePartner,
   onClose,
 }) {
-  const [tab, setTab] = useState('report'); // report | partners
+  const [tab, setTab] = useState('report'); // report | digifort | partners
   const [partner, setPartner] = useState('');
   const [selectedIds, setSelectedIds] = useState(() => condos.map((c) => c.id));
   const [liveCheck, setLiveCheck] = useState(true);
   const [loadingPdf, setLoadingPdf] = useState(false);
   const [loadingWa, setLoadingWa] = useState(false);
   const [feedback, setFeedback] = useState(null);
+
+  // Estado da aba CFTV (Digifort)
+  const [digiData, setDigiData] = useState(null);
+  const [digiLoading, setDigiLoading] = useState(false);
+  const [digiSaving, setDigiSaving] = useState(false);
+  const [digiPdfLoading, setDigiPdfLoading] = useState(false);
+  const [digiPartnerFilter, setDigiPartnerFilter] = useState(''); // '' = todos | '__none__' = próprios | nome
+  const [digiTypeFilter, setDigiTypeFilter] = useState('all'); // all | PR | PF | failing
+  const [digiEdits, setDigiEdits] = useState({}); // dvrKey -> { partner, ignored }
+  const [digiPing, setDigiPing] = useState(true);
 
   // Formulário de cadastro/edição de parceiro com WhatsApp
   const [editingPartnerId, setEditingPartnerId] = useState(null);
@@ -205,6 +215,196 @@ export default function PartnerReportModal({
     }
   };
 
+  const handleScanDigifort = async () => {
+    setDigiLoading(true);
+    setFeedback(null);
+    try {
+      const { data } = await api.get('/digifort/scan', {
+        params: { ping: String(digiPing), includeIgnored: 'true' },
+      });
+      setDigiData(data);
+      const initialEdits = {};
+      (data?.dvrs || []).forEach((d) => {
+        initialEdits[d.dvrKey] = {
+          partner: d.partner || '',
+          ignored: Boolean(d.ignored),
+        };
+      });
+      setDigiEdits(initialEdits);
+      const s = data?.summary || {};
+      setFeedback({
+        type: 'ok',
+        text: `Teste concluído: ${s.totalDvrs || 0} DVRs/NVRs • ${s.workingCameras || 0}/${s.activeCameras || 0} câmeras funcionando.`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.response?.data?.error || 'Erro ao consultar o Digifort.' });
+    } finally {
+      setDigiLoading(false);
+    }
+  };
+
+  const handleSaveDigiMappings = async () => {
+    if (!digiData?.dvrs?.length) return;
+    setDigiSaving(true);
+    setFeedback(null);
+    try {
+      const mappings = digiData.dvrs.map((d) => {
+        const ed = digiEdits[d.dvrKey] || {};
+        return {
+          dvr_key: d.dvrKey,
+          dvr_name: d.dvrName,
+          dvr_ip: d.dvrIp || '',
+          portaria_type: d.portariaType || '',
+          partner: ed.partner ?? d.partner ?? '',
+          ignored: ed.ignored != null ? Boolean(ed.ignored) : Boolean(d.ignored),
+        };
+      });
+      await api.put('/digifort/mappings', { mappings });
+      // Atualiza localmente mantendo o resultado do último teste
+      setDigiData((prev) => {
+        if (!prev) return prev;
+        const nextDvrs = prev.dvrs.map((d) => {
+          const ed = digiEdits[d.dvrKey] || {};
+          return {
+            ...d,
+            partner: ed.partner ?? d.partner ?? '',
+            ignored: ed.ignored != null ? Boolean(ed.ignored) : Boolean(d.ignored),
+            mapped: true,
+          };
+        });
+        return { ...prev, dvrs: nextDvrs };
+      });
+      setFeedback({ type: 'ok', text: `Vínculos de ${mappings.length} DVR(s) salvos com sucesso!` });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.response?.data?.error || 'Erro ao salvar vínculos.' });
+    } finally {
+      setDigiSaving(false);
+    }
+  };
+
+  const handleDownloadDigifortPdf = async () => {
+    setDigiPdfLoading(true);
+    setFeedback(null);
+    try {
+      const params = { ping: String(digiPing) };
+      if (digiPartnerFilter) params.partner = digiPartnerFilter;
+      const res = await api.get('/digifort/report-pdf', {
+        params,
+        responseType: 'blob',
+      });
+      const blob = new Blob([res.data], { type: 'application/pdf' });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const suffix = digiPartnerFilter && digiPartnerFilter !== '__none__'
+        ? `_${digiPartnerFilter.replace(/[^a-zA-Z0-9_-]/g, '_')}`
+        : '';
+      a.download = `relatorio_cftv_digifort${suffix}_${new Date().toISOString().slice(0, 10)}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      setFeedback({ type: 'ok', text: 'Relatório PDF de CFTV gerado e baixado!' });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.response?.data?.error || 'Erro ao gerar PDF de CFTV.' });
+    } finally {
+      setDigiPdfLoading(false);
+    }
+  };
+
+  const digiVisibleGroups = useMemo(() => {
+    const allDvrs = digiData?.dvrs || [];
+    const filtered = allDvrs.filter((d) => {
+      const ed = digiEdits[d.dvrKey];
+      const effPartner = ed ? ed.partner : (d.partner || '');
+      const effIgnored = ed ? ed.ignored : Boolean(d.ignored);
+      if (effIgnored && role !== 'admin') return false;
+
+      if (digiPartnerFilter === '__none__' && effPartner) return false;
+      if (digiPartnerFilter && digiPartnerFilter !== '__none__' && effPartner.toLowerCase() !== digiPartnerFilter.toLowerCase()) {
+        return false;
+      }
+      if (digiTypeFilter === 'PR' && d.portariaType !== 'PR') return false;
+      if (digiTypeFilter === 'PF' && d.portariaType !== 'PF') return false;
+      if (digiTypeFilter === 'failing' && !(d.offlineCameras > 0 || d.pingOnline === false)) return false;
+      return true;
+    });
+
+    const map = new Map();
+    filtered.forEach((d) => {
+      const ed = digiEdits[d.dvrKey];
+      const effPartner = ed ? ed.partner : (d.partner || '');
+      const effIgnored = ed ? ed.ignored : Boolean(d.ignored);
+      const key = effIgnored ? '__ignored__' : (effPartner ? effPartner.toLowerCase() : '__none__');
+      const label = effIgnored ? 'Ignorados' : (effPartner || 'Próprios / Sem Parceiro');
+      if (!map.has(key)) map.set(key, { key, label, isUnassigned: !effPartner && !effIgnored, isIgnored: effIgnored, dvrs: [] });
+      map.get(key).dvrs.push({ ...d, effPartner, effIgnored });
+    });
+
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.isIgnored !== b.isIgnored) return a.isIgnored ? 1 : -1;
+      if (a.isUnassigned !== b.isUnassigned) return a.isUnassigned ? 1 : -1;
+      return a.label.localeCompare(b.label, 'pt-BR');
+    });
+  }, [digiData, digiEdits, digiPartnerFilter, digiTypeFilter, role]);
+
+  const handleDigifortWhatsApp = () => {
+    const dvrsList = digiVisibleGroups.flatMap((g) => g.dvrs);
+    if (dvrsList.length === 0) {
+      setFeedback({ type: 'error', text: 'Execute o teste do Digifort primeiro (ou ajuste os filtros).' });
+      return;
+    }
+    const brand = companyName || 'Grupo FOX Protege';
+    const scopeTxt = digiPartnerFilter === '__none__'
+      ? 'Próprios / Sem Parceiro'
+      : digiPartnerFilter
+        ? `Parceiro: ${digiPartnerFilter}`
+        : 'Todos os parceiros';
+    const lines = [
+      `*${brand}*`,
+      `*Relatório CFTV — DVRs e Câmeras (Digifort)*`,
+      `Escopo: ${scopeTxt}`,
+      `Data: ${new Date().toLocaleString('pt-BR')}`,
+      '',
+    ];
+
+    digiVisibleGroups.forEach((g) => {
+      lines.push(`*${g.label}* (${g.dvrs.length} DVR${g.dvrs.length !== 1 ? 's' : ''})`);
+      g.dvrs.forEach((d) => {
+        const icon = d.status === 'ok' ? '✅' : d.status === 'partial' ? '⚠️' : '🔴';
+        const tag = d.portariaType ? `[${d.portariaType}] ` : '';
+        const pingTxt = d.pingOnline === true
+          ? ` • Ping ${d.pingLatency ?? '--'}ms`
+          : d.pingOnline === false
+            ? ' • Ping OFF'
+            : '';
+        lines.push(`  ${icon} ${tag}${d.dvrName} — ${d.workingCameras}/${d.activeCameras} câm${pingTxt}`);
+        if (d.offlineCameras > 0 && d.failingCameras?.length) {
+          const fails = d.failingCameras.slice(0, 6).map((c) => c.shortLabel).join(', ');
+          const more = d.failingCameras.length > 6 ? ` +${d.failingCameras.length - 6}` : '';
+          lines.push(`     ↳ Falhas: ${fails}${more}`);
+        }
+      });
+      lines.push('');
+    });
+
+    const text = lines.join('\n').trim();
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    }
+    const targetRec = digiPartnerFilter && digiPartnerFilter !== '__none__'
+      ? partnerRecordByKey.get(digiPartnerFilter.toLowerCase())
+      : null;
+    const waBase = targetRec?.whatsapp ? `https://wa.me/${targetRec.whatsapp}` : 'https://wa.me/';
+    window.open(`${waBase}?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
+    setFeedback({
+      type: 'ok',
+      text: targetRec?.whatsapp
+        ? `WhatsApp aberto direto na conversa de ${digiPartnerFilter}!`
+        : 'WhatsApp aberto com o resumo de CFTV pronto (e copiado)!',
+    });
+  };
+
   const handleSubmitPartner = async (e) => {
     e.preventDefault();
     if (!pName.trim()) {
@@ -232,7 +432,7 @@ export default function PartnerReportModal({
 
   return (
     <div className="modal-overlay" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" style={{ maxWidth: '560px', maxHeight: '90vh', overflowY: 'auto' }}>
+      <div className="modal" style={{ maxWidth: tab === 'digifort' ? '820px' : '560px', maxHeight: '90vh', overflowY: 'auto' }}>
         <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1rem' }}>
           <div>
             <h2>
@@ -253,6 +453,13 @@ export default function PartnerReportModal({
             onClick={() => { setTab('report'); setFeedback(null); }}
           >
             <FileText size={13} /> Emitir Relatório
+          </button>
+          <button
+            type="button"
+            className={`filter-chip ${tab === 'digifort' ? 'active' : ''}`}
+            onClick={() => { setTab('digifort'); setFeedback(null); }}
+          >
+            <Camera size={13} /> CFTV (Digifort)
           </button>
           {role === 'admin' && (
             <button
@@ -385,6 +592,187 @@ export default function PartnerReportModal({
               </button>
             </div>
           </>
+        ) : tab === 'digifort' ? (
+          <div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.85rem' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
+                <button type="button" className="primary-btn" onClick={handleScanDigifort} disabled={digiLoading}>
+                  <RefreshCw size={14} className={digiLoading ? 'spin' : ''} />
+                  {digiLoading ? 'Consultando Digifort...' : 'Testar Digifort agora (DVRs + Câmeras)'}
+                </button>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.78rem', color: 'var(--muted-light)', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={digiPing} onChange={(e) => setDigiPing(e.target.checked)} />
+                  Ping nos DVRs
+                </label>
+              </div>
+              {digiData?.summary && (
+                <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', fontSize: '0.75rem' }}>
+                  <span className="status-badge status-checking">{digiData.summary.totalDvrs} DVRs</span>
+                  <span className="status-badge status-online">
+                    {digiData.summary.workingCameras}/{digiData.summary.activeCameras} Câm OK
+                  </span>
+                  {digiData.summary.offlineCameras > 0 && (
+                    <span className="status-badge status-offline">{digiData.summary.offlineCameras} c/ falha</span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {digiData && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center', marginBottom: '0.75rem' }}>
+                <select
+                  className="calls-select"
+                  value={digiPartnerFilter}
+                  onChange={(e) => setDigiPartnerFilter(e.target.value)}
+                  style={{ minWidth: '200px' }}
+                >
+                  <option value="">Todos (separado por parceiro)</option>
+                  <option value="__none__">Próprios / Sem Parceiro</option>
+                  {partners.map((p) => (
+                    <option key={p.toLowerCase()} value={p}>{p}</option>
+                  ))}
+                </select>
+
+                <div className="filter-chips" style={{ margin: 0 }}>
+                  {[
+                    { id: 'all', label: 'Todos' },
+                    { id: 'PR', label: 'PR (Remota)' },
+                    { id: 'PF', label: 'PF (Física)' },
+                    { id: 'failing', label: 'Só com falha' },
+                  ].map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      className={`filter-chip ${digiTypeFilter === f.id ? 'active' : ''}`}
+                      onClick={() => setDigiTypeFilter(f.id)}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div style={{ maxHeight: '340px', overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', padding: '0.5rem' }}>
+              {!digiData ? (
+                <div style={{ textAlign: 'center', color: 'var(--muted)', padding: '2rem 1rem', fontSize: '0.84rem' }}>
+                  Clique em <strong>&quot;Testar Digifort agora&quot;</strong> para listar os DVRs/NVRs e o status real de cada câmera.<br />
+                  <span style={{ fontSize: '0.76rem' }}>Se ainda não configurou o servidor, acesse <strong>Configurações → Digifort (CFTV)</strong>.</span>
+                </div>
+              ) : digiVisibleGroups.length === 0 ? (
+                <div style={{ textAlign: 'center', color: 'var(--muted)', padding: '1.5rem', fontSize: '0.82rem' }}>
+                  Nenhum DVR encontrado para o filtro atual.
+                </div>
+              ) : (
+                digiVisibleGroups.map((g) => (
+                  <div key={g.key} style={{ marginBottom: '0.75rem' }}>
+                    <div style={{
+                      fontSize: '0.75rem',
+                      fontWeight: 700,
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.04em',
+                      color: g.isIgnored ? 'var(--muted)' : 'var(--primary)',
+                      padding: '0.3rem 0.4rem',
+                      borderBottom: '1px solid var(--border)',
+                      marginBottom: '0.35rem',
+                    }}>
+                      {g.label} ({g.dvrs.length} DVR{g.dvrs.length !== 1 ? 's' : ''})
+                    </div>
+
+                    {g.dvrs.map((d) => (
+                      <div
+                        key={d.dvrKey}
+                        style={{
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '0.5rem',
+                          padding: '0.45rem 0.5rem',
+                          borderBottom: '1px solid rgba(148,163,184,0.12)',
+                          fontSize: '0.8rem',
+                          opacity: d.effIgnored ? 0.55 : 1,
+                        }}
+                      >
+                        <div style={{ flex: '1 1 240px', minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                            {d.portariaType && (
+                              <span style={{
+                                fontSize: '0.66rem',
+                                fontWeight: 700,
+                                padding: '0.1rem 0.35rem',
+                                borderRadius: 4,
+                                background: d.portariaType === 'PR' ? 'rgba(59,130,246,0.18)' : 'rgba(148,163,184,0.18)',
+                                color: d.portariaType === 'PR' ? '#60a5fa' : 'var(--muted-light)',
+                              }}>
+                                {d.portariaType}
+                              </span>
+                            )}
+                            <strong style={{ color: 'var(--text)' }}>{d.dvrName}</strong>
+                            <span className="mono" style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>
+                              {d.dvrIp || 'S/ IP'}
+                              {d.pingOnline === true ? ` • ${d.pingLatency ?? '--'}ms` : d.pingOnline === false ? ' • PING OFF' : ''}
+                            </span>
+                          </div>
+                          {d.offlineCameras > 0 && d.failingCameras?.length > 0 && (
+                            <div style={{ fontSize: '0.72rem', color: 'var(--offline)', marginTop: '0.15rem' }}>
+                              Falhas: {d.failingCameras.slice(0, 6).map((c) => c.shortLabel).join(', ')}
+                              {d.failingCameras.length > 6 ? ` +${d.failingCameras.length - 6}` : ''}
+                            </div>
+                          )}
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                          <span className={`status-badge ${d.status === 'ok' ? 'status-online' : d.status === 'partial' ? 'status-checking' : 'status-offline'}`}>
+                            {d.workingCameras}/{d.activeCameras} Câm
+                          </span>
+
+                          {role === 'admin' && (
+                            <select
+                              className="calls-select"
+                              style={{ fontSize: '0.75rem', padding: '0.22rem 0.4rem', minWidth: '145px' }}
+                              value={d.effIgnored ? '__ignore__' : (d.effPartner || '')}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setDigiEdits((prev) => ({
+                                  ...prev,
+                                  [d.dvrKey]: val === '__ignore__'
+                                    ? { partner: '', ignored: true }
+                                    : { partner: val, ignored: false },
+                                }));
+                              }}
+                            >
+                              <option value="">Próprio / Sem Parceiro</option>
+                              {partners.map((p) => (
+                                <option key={p.toLowerCase()} value={p}>{p}</option>
+                              ))}
+                              <option value="__ignore__">Ignorar no relatório</option>
+                            </select>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="modal-actions" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+              <button type="button" className="secondary-btn" onClick={onClose}>Fechar</button>
+              {role === 'admin' && digiData?.dvrs?.length > 0 && (
+                <button type="button" className="secondary-btn" onClick={handleSaveDigiMappings} disabled={digiSaving}>
+                  <Save size={14} /> {digiSaving ? 'Salvando...' : 'Salvar Vínculos'}
+                </button>
+              )}
+              <button type="button" className="secondary-btn" onClick={handleDigifortWhatsApp} disabled={!digiData || digiLoading}>
+                <MessageCircle size={14} /> WhatsApp
+              </button>
+              <button type="button" className="primary-btn" onClick={handleDownloadDigifortPdf} disabled={digiPdfLoading || digiLoading}>
+                {digiPdfLoading ? <RefreshCw size={14} className="spin" /> : <FileText size={14} />}
+                {digiPdfLoading ? 'Gerando PDF...' : 'Baixar PDF CFTV'}
+              </button>
+            </div>
+          </div>
         ) : (
           <div>
             <form onSubmit={handleSubmitPartner} className="form-grid" style={{ marginBottom: '1rem' }}>

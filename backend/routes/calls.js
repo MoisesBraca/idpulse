@@ -2,7 +2,7 @@ const express = require("express");
 const xlsx = require("xlsx");
 const db = require("../db");
 const { authRequired } = require("../middleware/auth");
-const { getActiveCalls } = require("../workers/callWorker");
+const { getActiveCalls, checkDevicesCallStatusNow } = require("../workers/callWorker");
 const { formatDuration } = require("../services/telegram");
 const { generateCallsPdf } = require("../services/pdfReport");
 const { getAppSettings } = require("../services/appSettings");
@@ -62,6 +62,26 @@ function buildCallsQuery(query) {
     until,
   };
 }
+
+router.get("/live-check", authRequired("viewer"), async (req, res) => {
+  try {
+    const rawIds = typeof req.query.ids === "string" ? req.query.ids : "";
+    const ids = rawIds
+      .split(",")
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0)
+      .slice(0, 5);
+
+    if (ids.length === 0) {
+      return res.json({ activeIds: [] });
+    }
+    const result = await checkDevicesCallStatusNow(db, ids);
+    res.json(result);
+  } catch (err) {
+    console.error("GET /api/calls/live-check erro:", err.message);
+    res.status(500).json({ error: "Erro ao verificar status da chamada" });
+  }
+});
 
 router.get("/stats", authRequired("viewer"), async (req, res) => {
   try {

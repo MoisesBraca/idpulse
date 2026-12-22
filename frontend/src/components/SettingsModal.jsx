@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Settings, Send, Database, Download, Upload, Sliders, Image, X, FileText, Radio, RefreshCw } from 'lucide-react';
+import { Settings, Send, Database, Download, Upload, Sliders, Image, X, FileText, Radio, RefreshCw, Camera } from 'lucide-react';
 import api from '../api/client';
 
 export default function SettingsModal({ onClose, onSaved, updateState }) {
@@ -26,6 +26,20 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
   const [deviceFailureThreshold, setDeviceFailureThreshold] = useState(2);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
 
+  // Digifort (CFTV)
+  const [digifortEnabled, setDigifortEnabled] = useState(false);
+  const [digifortHost, setDigifortHost] = useState('');
+  const [digifortPort, setDigifortPort] = useState(8601);
+  const [digifortUser, setDigifortUser] = useState('');
+  const [digifortPass, setDigifortPass] = useState('');
+  const [digifortHasPass, setDigifortHasPass] = useState(false);
+  const [digifortPingDvrs, setDigifortPingDvrs] = useState(true);
+  const [digifortDailyPdf, setDigifortDailyPdf] = useState(false);
+  const [digifortDailyTime, setDigifortDailyTime] = useState('07:30');
+  const [digifortLastDailyDate, setDigifortLastDailyDate] = useState('');
+  const [testingDigifort, setTestingDigifort] = useState(false);
+  const [sendingDigifortPdf, setSendingDigifortPdf] = useState(false);
+
   // Telegram & Backup
   const [enabled, setEnabled] = useState(false);
   const [botToken, setBotToken] = useState('');
@@ -47,11 +61,16 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
 
   useEffect(() => {
     let active = true;
-    api.get('/settings/general')
-      .then(({ data }) => {
+    Promise.all([
+      api.get('/settings/general'),
+      api.get('/digifort/config').catch(() => ({ data: {} })),
+    ])
+      .then(([genRes, digiRes]) => {
         if (!active) return;
+        const data = genRes.data || {};
         const g = data.general || {};
         const t = data.telegram || {};
+        const dc = digiRes.data?.config || {};
         setPollingIntervalSec(g.pollingIntervalSec ?? 30);
         setCallPollingSec(g.callPollingSec ?? 5);
         setConcurrentAlertThreshold(g.concurrentAlertThreshold ?? 3);
@@ -64,6 +83,16 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
         setVoipSuppressSip(g.voipSuppressSip !== false);
         setVoipFailureThreshold(g.voipFailureThreshold ?? 3);
         setDeviceFailureThreshold(g.deviceFailureThreshold ?? 2);
+
+        setDigifortEnabled(Boolean(dc.enabled));
+        setDigifortHost(dc.host || '');
+        setDigifortPort(dc.port ?? 8601);
+        setDigifortUser(dc.user || '');
+        setDigifortHasPass(Boolean(dc.hasPass));
+        setDigifortPingDvrs(dc.pingDvrs !== false);
+        setDigifortDailyPdf(Boolean(dc.dailyPdf));
+        setDigifortDailyTime(dc.dailyTime || '07:30');
+        setDigifortLastDailyDate(dc.lastDailyDate || '');
 
         setEnabled(Boolean(t.enabled));
         setHasToken(Boolean(t.hasToken));
@@ -115,6 +144,19 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
         dailyStatusPdf,
         dailyStatusTime,
       });
+      const digiRes = await api.put('/digifort/config', {
+        enabled: digifortEnabled,
+        host: digifortHost.trim(),
+        port: Number(digifortPort) || 8601,
+        user: digifortUser.trim(),
+        pass: digifortPass || undefined,
+        pingDvrs: digifortPingDvrs,
+        dailyPdf: digifortDailyPdf,
+        dailyTime: digifortDailyTime,
+      });
+      setDigifortHasPass(Boolean(digiRes.data?.config?.hasPass));
+      setDigifortPass('');
+
       setHasToken(Boolean(tgRes.data?.config?.hasToken));
       setBotToken('');
       setFeedback({ type: 'ok', text: 'Todas as configurações foram salvas e aplicadas!' });
@@ -168,6 +210,45 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
       setFeedback({ type: 'error', text: err.response?.data?.error || 'Falha ao enviar PDF no Telegram.' });
     } finally {
       setSendingPdf(false);
+    }
+  };
+
+  const handleTestDigifort = async () => {
+    setTestingDigifort(true);
+    setFeedback(null);
+    try {
+      const { data } = await api.post('/digifort/test', {
+        host: digifortHost.trim(),
+        port: Number(digifortPort) || 8601,
+        user: digifortUser.trim(),
+        pass: digifortPass || undefined,
+      });
+      const s = data?.summary || {};
+      setFeedback({
+        type: 'ok',
+        text: `Conexão OK! ${s.totalDvrs || 0} DVRs/NVRs • ${s.workingCameras || 0}/${s.activeCameras || 0} câmeras funcionando (PR: ${s.prCount || 0} • PF: ${s.pfCount || 0}).`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.response?.data?.error || 'Falha ao conectar no Digifort.' });
+    } finally {
+      setTestingDigifort(false);
+    }
+  };
+
+  const handleSendDigifortPdfNow = async () => {
+    setSendingDigifortPdf(true);
+    setFeedback(null);
+    try {
+      const { data } = await api.post('/digifort/telegram-now');
+      const s = data?.summary || {};
+      setFeedback({
+        type: 'ok',
+        text: `PDF CFTV enviado no Telegram (${s.workingCameras || 0}/${s.activeCameras || 0} câmeras OK)!`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.response?.data?.error || 'Falha ao enviar PDF CFTV.' });
+    } finally {
+      setSendingDigifortPdf(false);
     }
   };
 
@@ -276,6 +357,13 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
             onClick={() => setTab('telegram')}
           >
             <Send size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} /> Telegram &amp; Backup
+          </button>
+          <button
+            type="button"
+            className={`filter-chip ${tab === 'digifort' ? 'active' : ''}`}
+            onClick={() => setTab('digifort')}
+          >
+            <Camera size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} /> Digifort (CFTV)
           </button>
           <button
             type="button"
@@ -630,6 +718,113 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
                     </p>
                   </>
                 )}
+              </>
+            )}
+
+            {tab === 'digifort' && (
+              <>
+                <div className="form-group sip-toggle-container">
+                  <label className="custom-toggle">
+                    <input type="checkbox" checked={digifortEnabled} onChange={(e) => setDigifortEnabled(e.target.checked)} />
+                    <span className="toggle-slider"></span>
+                    <span className={`toggle-label ${digifortEnabled ? 'active' : ''}`}>
+                      Ativar integração Digifort (sob demanda e relatório diário — 0% de carga em segundo plano)
+                    </span>
+                  </label>
+                </div>
+
+                <div className="form-grid-2">
+                  <div className="form-group">
+                    <label>IP / Host do Servidor Digifort</label>
+                    <input
+                      type="text"
+                      placeholder="Ex: 172.16.0.56"
+                      value={digifortHost}
+                      onChange={(e) => setDigifortHost(e.target.value)}
+                      maxLength={100}
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label>Porta API HTTP (padrão 8601)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={65535}
+                      value={digifortPort}
+                      onChange={(e) => setDigifortPort(Number(e.target.value) || 8601)}
+                    />
+                  </div>
+                </div>
+
+                <div className="form-grid-2">
+                  <div className="form-group">
+                    <label>Usuário (recomendado: somente leitura)</label>
+                    <input
+                      type="text"
+                      placeholder="Ex: admin"
+                      value={digifortUser}
+                      onChange={(e) => setDigifortUser(e.target.value)}
+                      maxLength={100}
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label>Senha {digifortHasPass ? '(salva — vazio mantém a atual)' : ''}</label>
+                    <input
+                      type="password"
+                      placeholder={digifortHasPass ? '••••••••••••' : 'Senha do Digifort'}
+                      value={digifortPass}
+                      onChange={(e) => setDigifortPass(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="form-group sip-toggle-container">
+                  <label className="custom-toggle">
+                    <input type="checkbox" checked={digifortPingDvrs} onChange={(e) => setDigifortPingDvrs(e.target.checked)} />
+                    <span className="toggle-slider"></span>
+                    <span className={`toggle-label ${digifortPingDvrs ? 'active' : ''}`}>
+                      Executar Ping ICMP nos IPs dos DVRs/NVRs durante o teste e o relatório
+                    </span>
+                  </label>
+                </div>
+
+                <div className="form-group sip-toggle-container">
+                  <label className="custom-toggle">
+                    <input type="checkbox" checked={digifortDailyPdf} onChange={(e) => setDigifortDailyPdf(e.target.checked)} />
+                    <span className="toggle-slider"></span>
+                    <span className={`toggle-label ${digifortDailyPdf ? 'active' : ''}`}>
+                      Enviar Relatório Diário de CFTV no Telegram (1 PDF único separado por parceiro)
+                    </span>
+                  </label>
+                  {digifortDailyPdf && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginTop: '0.45rem' }}>
+                      <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>Horário diário:</span>
+                      <input
+                        type="time"
+                        value={digifortDailyTime}
+                        onChange={(e) => setDigifortDailyTime(e.target.value)}
+                        style={{ width: '125px', padding: '0.35rem 0.5rem' }}
+                      />
+                      {digifortLastDailyDate && (
+                        <span style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>
+                          Último envio: {digifortLastDailyDate}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.25rem' }}>
+                  <button type="button" className="secondary-btn" onClick={handleTestDigifort} disabled={testingDigifort}>
+                    <Camera size={14} className={testingDigifort ? 'spin' : ''} /> {testingDigifort ? 'Testando...' : 'Testar Conexão Digifort'}
+                  </button>
+                  <button type="button" className="secondary-btn" onClick={handleSendDigifortPdfNow} disabled={sendingDigifortPdf}>
+                    <FileText size={14} /> {sendingDigifortPdf ? 'Gerando e enviando...' : 'Enviar PDF CFTV no Telegram Agora'}
+                  </button>
+                </div>
+                <p style={{ fontSize: '0.74rem', color: 'var(--muted)', marginTop: '0.35rem' }}>
+                  A senha é salva criptografada (AES-256-GCM). Nenhuma consulta fica rodando em segundo plano: o Digifort só é consultado no horário diário ou sob demanda na aba <strong>CFTV (Digifort)</strong> em <em>Relatório Parceiros</em>.
+                </p>
               </>
             )}
 

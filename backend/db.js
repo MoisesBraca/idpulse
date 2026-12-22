@@ -4,8 +4,8 @@ require("dotenv").config({ path: path.resolve(__dirname, ".env") });
 
 const driver = (process.env.DB_DRIVER || "pg-mem").toLowerCase();
 
-const BOOLEAN_COLUMNS = new Set(["active", "sip_enabled", "sip_registered", "suppress_condo_alerts", "must_change_password", "in_call"]);
-const TIMESTAMP_COLUMNS = new Set(["created_at", "last_checked", "offline_since", "started_at", "ended_at"]);
+const BOOLEAN_COLUMNS = new Set(["active", "sip_enabled", "sip_registered", "suppress_condo_alerts", "must_change_password", "in_call", "ignored"]);
+const TIMESTAMP_COLUMNS = new Set(["created_at", "last_checked", "offline_since", "started_at", "ended_at", "updated_at"]);
 
 // SQLite grava CURRENT_TIMESTAMP / datetime('now') em UTC sem indicar fuso ("2026-12-05 23:00:00").
 // O navegador interpretaria isso como horário local (+3h de erro), então convertemos para ISO com "Z".

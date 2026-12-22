@@ -21,13 +21,14 @@ const agentRoutes = require("./routes/agents");
 const partnerRoutes = require("./routes/partners");
 const handoverRoutes = require("./routes/handovers");
 const rtspRoutes = require("./routes/rtsp");
+const digifortRoutes = require("./routes/digifort");
 const { authRequired } = require("./middleware/auth");
 const { stopRtspBridge } = require("./services/rtspBridge");
 const { closeVoipSocket } = require("./services/monitor");
 const { runMonitoringWorker, getGlobalVoipStatus } = require("./workers/monitorWorker");
 const { runCallWorker, getActiveCallDeviceIds, flushActiveCalls } = require("./workers/callWorker");
 const { startTelegramBot, stopTelegramBot } = require("./workers/telegramBot");
-const { checkDailyTelegramBackup, checkWeeklyPdfReport, checkDailyStatusPdfReport } = require("./services/telegram");
+const { checkDailyTelegramBackup, checkWeeklyPdfReport, checkDailyStatusPdfReport, checkDailyDigifortPdfReport } = require("./services/telegram");
 const { getAppSettings } = require("./services/appSettings");
 const { runLogPruning } = require("./workers/logPruner");
 const { migrateSecrets } = require("./services/secrets");
@@ -87,7 +88,7 @@ function createApp() {
   const globalLimiter = rateLimit({
     windowMs: 60 * 1000,
     max: 600,
-    skip: (req) => req.path.startsWith("/rtsp") || req.path.startsWith("/calls/stats"),
+    skip: (req) => req.path.startsWith("/rtsp") || req.path.startsWith("/calls/stats") || req.path.startsWith("/calls/live-check"),
     message: { error: "Muitas requisições. Tente novamente em 1 minuto." },
     standardHeaders: true,
     legacyHeaders: false,
@@ -119,6 +120,7 @@ function createApp() {
   app.use("/api/partners", partnerRoutes);
   app.use("/api/handovers", handoverRoutes);
   app.use("/api/rtsp", rtspRoutes);
+  app.use("/api/digifort", digifortRoutes);
 
   app.get("/api/data", authRequired("viewer"), async (req, res) => {
     try {
@@ -295,10 +297,12 @@ async function startServer(customPort) {
   checkDailyTelegramBackup(db).catch(() => {});
   checkWeeklyPdfReport(db).catch(() => {});
   checkDailyStatusPdfReport(db).catch(() => {});
+  checkDailyDigifortPdfReport(db).catch(() => {});
   backupTimer = setInterval(() => {
     checkDailyTelegramBackup(db).catch(() => {});
     checkWeeklyPdfReport(db).catch(() => {});
     checkDailyStatusPdfReport(db).catch(() => {});
+    checkDailyDigifortPdfReport(db).catch(() => {});
   }, 5 * 60 * 1000);
 
   return { server: serverInstance, port: PORT };

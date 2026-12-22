@@ -723,4 +723,130 @@ async function generateCondosStatusPdf({
   return renderDocToBuffer(doc);
 }
 
-module.exports = { generateCallsPdf, generateEventsPdf, generateCondosStatusPdf };
+/**
+ * Relatório Executivo de CFTV (Digifort) separado em seções por Parceiro.
+ * Mostra prefixo PR/PF, DVR/NVR, Ping ICMP (se executado), câmeras OK e câmeras com falha.
+ */
+async function generateDigifortCftvPdf({
+  reportData,
+  scopeLabel = "Todos os parceiros (separados por seção)",
+  companyName,
+  customLogoBase64,
+}) {
+  const doc = createDoc();
+  const data = reportData || { sections: [], summary: {} };
+  const s = data.summary || {};
+  const generatedLabel = new Date().toLocaleString("pt-BR");
+
+  drawHeader(doc, {
+    title: "RELATÓRIO DE CFTV — DVRs E CÂMERAS (DIGIFORT)",
+    subtitle: data.pingExecuted
+      ? "Status das câmeras via Digifort + teste de Ping ICMP nos DVRs/NVRs"
+      : "Status consolidado das câmeras via API HTTP do Digifort",
+    periodLabel: `Emitido em ${generatedLabel}`,
+    scopeLabel,
+    companyName,
+    customLogoBase64,
+  });
+
+  const activeCams = Number(s.activeCameras) || 0;
+  const workingCams = Number(s.workingCameras) || 0;
+  const camPct = activeCams > 0 ? Math.round((workingCams / activeCams) * 100) : 100;
+  const pingSub = (Number(s.pingTestedCount) || 0) > 0
+    ? `Ping: ${s.pingOnlineCount || 0} OK / ${s.pingOfflineCount || 0} OFF`
+    : "Ping não executado";
+
+  drawKpiCards(doc, [
+    { label: "DVRs / NVRs", value: String(s.totalDvrs || 0), sub: pingSub, color: COLORS.primary },
+    { label: "CÂMERAS OK", value: `${workingCams}/${activeCams}`, sub: `${camPct}% funcionando`, color: COLORS.green },
+    {
+      label: "CÂMERAS C/ FALHA",
+      value: String(s.offlineCameras || 0),
+      sub: (s.offlineCameras || 0) > 0 ? "Sem vídeo / offline" : "Tudo normal",
+      color: (s.offlineCameras || 0) > 0 ? COLORS.red : COLORS.green,
+    },
+    {
+      label: "SEÇÕES / PARCEIROS",
+      value: String(s.sectionsCount || 0),
+      sub: `PR: ${s.prCount || 0} • PF: ${s.pfCount || 0}`,
+      color: COLORS.amber,
+    },
+  ]);
+
+  const columns = [
+    { key: "type", label: "Tipo", width: 34, align: "center" },
+    { key: "dvr", label: "DVR / NVR", width: 138, bold: true },
+    { key: "ip", label: "IP / Ping", width: 92, muted: true },
+    { key: "cams", label: "Câmeras", width: 54, align: "center" },
+    { key: "status", label: "Situação", width: 58, align: "center" },
+    { key: "details", label: "Detalhes / Falhas", width: 139 },
+  ];
+
+  const sections = Array.isArray(data.sections) ? data.sections : [];
+  if (sections.length === 0) {
+    drawSectionTitle(doc, "Nenhum DVR ou câmera encontrado para os filtros selecionados");
+  } else {
+    for (const sec of sections) {
+      if (doc.y > doc.page.height - 135) {
+        doc.addPage();
+        doc.y = 44;
+      }
+
+      const secPrefix = sec.isUnassigned ? sec.label : `Parceiro: ${sec.label}`;
+      const secTitle = `${secPrefix}  —  ${sec.totalDvrs} DVR${sec.totalDvrs !== 1 ? "s" : ""} • ${sec.workingCameras}/${sec.activeCameras} câmeras OK${sec.offlineCameras > 0 ? ` • ${sec.offlineCameras} c/ falha` : ""}`;
+      drawSectionTitle(doc, secTitle);
+
+      const rows = (sec.dvrs || []).map((d) => {
+        const ipPart = d.dvrIp || "S/ IP";
+        const pingPart = d.pingOnline === true
+          ? ` (${d.pingLatency != null ? `${d.pingLatency}ms` : "OK"})`
+          : d.pingOnline === false
+            ? " (PING OFF)"
+            : "";
+
+        let statusBadge;
+        if (d.status === "ok") {
+          statusBadge = { badge: true, text: "OK", bg: COLORS.greenBg, color: COLORS.green };
+        } else if (d.status === "partial") {
+          statusBadge = { badge: true, text: "PARCIAL", bg: COLORS.amberBg, color: COLORS.amber };
+        } else if (d.status === "disabled") {
+          statusBadge = { badge: true, text: "INATIVO", bg: COLORS.zebra, color: COLORS.muted };
+        } else {
+          statusBadge = { badge: true, text: "OFFLINE", bg: COLORS.redBg, color: COLORS.red };
+        }
+
+        let details = "Todas OK";
+        if (d.status === "disabled") {
+          details = `${d.disabledCameras} desativada(s)`;
+        } else if (d.status === "offline") {
+          const maxInact = Math.max(0, ...(d.failingCameras || []).map((c) => c.inactiveSeconds || 0));
+          const durTxt = maxInact >= 60 ? ` • ~${formatDuration(maxInact)}` : "";
+          details = `Todas fora (${d.offlineCameras} câm${durTxt})`;
+        } else if (d.offlineCameras > 0) {
+          const list = (d.failingCameras || []).slice(0, 4).map((c) => c.shortLabel).join(", ");
+          const extra = d.failingCameras.length > 4 ? ` +${d.failingCameras.length - 4}` : "";
+          const maxInact = Math.max(0, ...(d.failingCameras || []).map((c) => c.inactiveSeconds || 0));
+          const durTxt = maxInact >= 60 ? ` (${formatDuration(maxInact)})` : "";
+          details = `${list}${extra}${durTxt}`;
+        }
+
+        return {
+          type: d.portariaType || "--",
+          dvr: d.dvrName || "",
+          ip: `${ipPart}${pingPart}`,
+          cams: `${d.workingCameras}/${d.activeCameras}`,
+          status: statusBadge,
+          details,
+        };
+      });
+
+      drawTable(doc, columns, rows);
+      doc.y += 12;
+    }
+  }
+
+  addFooters(doc, companyName);
+  return renderDocToBuffer(doc);
+}
+
+module.exports = { generateCallsPdf, generateEventsPdf, generateCondosStatusPdf, generateDigifortCftvPdf };
