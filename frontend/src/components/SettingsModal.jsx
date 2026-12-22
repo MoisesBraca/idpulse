@@ -1,0 +1,667 @@
+import { useState, useEffect, useRef } from 'react';
+import { Settings, Send, Database, Download, Upload, Sliders, Image, X, FileText, Radio, RefreshCw } from 'lucide-react';
+import api from '../api/client';
+
+export default function SettingsModal({ onClose, onSaved, updateState }) {
+  const [tab, setTab] = useState('monitoring');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [backingUp, setBackingUp] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [feedback, setFeedback] = useState(null);
+
+  // Monitoramento & Marca
+  const [pollingIntervalSec, setPollingIntervalSec] = useState(30);
+  const [callPollingSec, setCallPollingSec] = useState(5);
+  const [concurrentAlertThreshold, setConcurrentAlertThreshold] = useState(3);
+  const [highLatencyMs, setHighLatencyMs] = useState(250);
+  const [companyName, setCompanyName] = useState('');
+  const [companyLogoBase64, setCompanyLogoBase64] = useState('');
+  const [voipEnabled, setVoipEnabled] = useState(false);
+  const [voipHost, setVoipHost] = useState('');
+  const [voipPort, setVoipPort] = useState(5060);
+  const [voipSuppressSip, setVoipSuppressSip] = useState(true);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  // Telegram & Backup
+  const [enabled, setEnabled] = useState(false);
+  const [botToken, setBotToken] = useState('');
+  const [hasToken, setHasToken] = useState(false);
+  const [chatId, setChatId] = useState('');
+  const [vpnOnly, setVpnOnly] = useState(true);
+  const [dailyBackup, setDailyBackup] = useState(false);
+  const [weeklyPdf, setWeeklyPdf] = useState(true);
+  const [dailyStatusPdf, setDailyStatusPdf] = useState(false);
+  const [dailyStatusTime, setDailyStatusTime] = useState('07:30');
+  const [lastDailyStatusDate, setLastDailyStatusDate] = useState('');
+  const [isSqlite, setIsSqlite] = useState(false);
+  const [lastBackupDate, setLastBackupDate] = useState('');
+  const [sendingPdf, setSendingPdf] = useState(false);
+  const [sendingStatusPdf, setSendingStatusPdf] = useState(false);
+
+  const restoreInputRef = useRef(null);
+  const logoInputRef = useRef(null);
+
+  useEffect(() => {
+    let active = true;
+    api.get('/settings/general')
+      .then(({ data }) => {
+        if (!active) return;
+        const g = data.general || {};
+        const t = data.telegram || {};
+        setPollingIntervalSec(g.pollingIntervalSec ?? 30);
+        setCallPollingSec(g.callPollingSec ?? 5);
+        setConcurrentAlertThreshold(g.concurrentAlertThreshold ?? 3);
+        setHighLatencyMs(g.highLatencyMs ?? 250);
+        setCompanyName(g.companyName || '');
+        setCompanyLogoBase64(g.companyLogoBase64 || '');
+        setVoipEnabled(Boolean(g.voipEnabled));
+        setVoipHost(g.voipHost || '');
+        setVoipPort(g.voipPort ?? 5060);
+        setVoipSuppressSip(g.voipSuppressSip !== false);
+
+        setEnabled(Boolean(t.enabled));
+        setHasToken(Boolean(t.hasToken));
+        setChatId(t.chatId || '');
+        setVpnOnly(t.vpnOnly !== false);
+        setDailyBackup(t.dailyBackup === true);
+        setWeeklyPdf(t.weeklyPdf !== false);
+        setDailyStatusPdf(Boolean(t.dailyStatusPdf));
+        setDailyStatusTime(t.dailyStatusTime || '07:30');
+        setLastDailyStatusDate(t.lastDailyStatusDate || '');
+        setIsSqlite(Boolean(t.isSqlite));
+        setLastBackupDate(t.lastBackupDate || '');
+      })
+      .catch(() => {
+        if (active) setFeedback({ type: 'error', text: 'Erro ao carregar configurações.' });
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, []);
+
+  const handleSaveAll = async () => {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      await api.put('/settings/general', {
+        pollingIntervalSec: Number(pollingIntervalSec),
+        callPollingSec: Number(callPollingSec),
+        concurrentAlertThreshold: Number(concurrentAlertThreshold),
+        highLatencyMs: Number(highLatencyMs),
+        companyName,
+        companyLogoBase64,
+        voipEnabled,
+        voipHost: voipHost.trim(),
+        voipPort: Number(voipPort) || 5060,
+        voipSuppressSip,
+      });
+
+      const tgRes = await api.put('/settings/telegram', {
+        enabled,
+        botToken: botToken.trim() || undefined,
+        chatId: chatId.trim(),
+        vpnOnly,
+        dailyBackup,
+        weeklyPdf,
+        dailyStatusPdf,
+        dailyStatusTime,
+      });
+      setHasToken(Boolean(tgRes.data?.config?.hasToken));
+      setBotToken('');
+      setFeedback({ type: 'ok', text: 'Todas as configurações foram salvas e aplicadas!' });
+      if (onSaved) onSaved();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.response?.data?.error || 'Erro ao salvar configurações.' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTestTelegram = async () => {
+    setTesting(true);
+    setFeedback(null);
+    try {
+      await api.post('/settings/telegram/test', {
+        botToken: botToken.trim() || undefined,
+        chatId: chatId.trim(),
+      });
+      setFeedback({ type: 'ok', text: 'Mensagem de teste enviada para o Telegram!' });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.response?.data?.error || 'Falha ao enviar teste.' });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleBackupTelegram = async () => {
+    setBackingUp(true);
+    setFeedback(null);
+    try {
+      const { data } = await api.post('/settings/telegram/backup-now');
+      setFeedback({
+        type: 'ok',
+        text: `Backup ${data.encrypted ? 'criptografado ' : ''}enviado no Telegram (${data.filename} • ${data.sizeKb} KB)!`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.response?.data?.error || 'Falha ao enviar backup.' });
+    } finally {
+      setBackingUp(false);
+    }
+  };
+
+  const handleSendWeeklyPdfNow = async () => {
+    setSendingPdf(true);
+    setFeedback(null);
+    try {
+      const { data } = await api.post('/settings/telegram/pdf-now');
+      setFeedback({ type: 'ok', text: `Relatório PDF enviado no Telegram (${data.filename})!` });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.response?.data?.error || 'Falha ao enviar PDF no Telegram.' });
+    } finally {
+      setSendingPdf(false);
+    }
+  };
+
+  const handleSendStatusPdfNow = async () => {
+    setSendingStatusPdf(true);
+    setFeedback(null);
+    try {
+      const { data } = await api.post('/settings/telegram/status-pdf-now');
+      setFeedback({
+        type: 'ok',
+        text: `PDF de Equipamentos enviado no Telegram (${data.online}/${data.total} online)!`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.response?.data?.error || 'Falha ao enviar PDF de equipamentos.' });
+    } finally {
+      setSendingStatusPdf(false);
+    }
+  };
+
+  const handleDownloadBackup = async () => {
+    setFeedback(null);
+    try {
+      const res = await api.get('/settings/backup-download', { responseType: 'blob' });
+      const blob = new Blob([res.data], { type: 'application/octet-stream' });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `idpulse_backup_${new Date().toISOString().slice(0, 10)}.db`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.response?.data?.error || 'Erro ao baixar backup.' });
+    }
+  };
+
+  const handleRestoreFile = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const ok = window.confirm(
+      `Restaurar o banco a partir de "${file.name}"?\n\nOs dados atuais receberão uma cópia de segurança antes da substituição.`
+    );
+    if (!ok) return;
+
+    setRestoring(true);
+    setFeedback(null);
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        await api.post('/settings/backup-restore', { dataBase64: reader.result });
+        setFeedback({ type: 'ok', text: 'Backup restaurado com sucesso! Atualizando painel...' });
+        setTimeout(() => window.location.reload(), 1200);
+      } catch (err) {
+        setFeedback({ type: 'error', text: err.response?.data?.error || 'Falha ao restaurar backup.' });
+        setRestoring(false);
+      }
+    };
+    reader.onerror = () => {
+      setFeedback({ type: 'error', text: 'Erro ao ler o arquivo selecionado.' });
+      setRestoring(false);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleLogoUpload = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 1.5 * 1024 * 1024) {
+      setFeedback({ type: 'error', text: 'A imagem da logo deve ter no máximo 1,5 MB.' });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => setCompanyLogoBase64(String(reader.result || ''));
+    reader.readAsDataURL(file);
+  };
+
+  return (
+    <div className="modal-overlay" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal" style={{ maxWidth: '600px', maxHeight: '90vh', overflowY: 'auto' }}>
+        <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+          <div>
+            <h2>
+              <span className="modal-icon"><Settings size={18} /></span>
+              Configurações do Sistema
+            </h2>
+            <p>Monitoramento, Telegram, Backup e personalização de relatórios PDF</p>
+          </div>
+          <button type="button" className="icon-btn" onClick={onClose}><X size={16} /></button>
+        </div>
+
+        <div className="filter-chips" style={{ marginBottom: '1rem' }}>
+          <button
+            type="button"
+            className={`filter-chip ${tab === 'monitoring' ? 'active' : ''}`}
+            onClick={() => setTab('monitoring')}
+          >
+            <Sliders size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} /> Monitoramento
+          </button>
+          <button
+            type="button"
+            className={`filter-chip ${tab === 'telegram' ? 'active' : ''}`}
+            onClick={() => setTab('telegram')}
+          >
+            <Send size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} /> Telegram &amp; Backup
+          </button>
+          <button
+            type="button"
+            className={`filter-chip ${tab === 'branding' ? 'active' : ''}`}
+            onClick={() => setTab('branding')}
+          >
+            <Image size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} /> Marca / PDF
+          </button>
+        </div>
+
+        {loading ? (
+          <div style={{ textAlign: 'center', padding: '1.5rem', color: 'var(--muted)' }}>Carregando...</div>
+        ) : (
+          <div className="form-grid">
+            {feedback && (
+              <div style={{
+                color: feedback.type === 'ok' ? 'var(--online)' : 'var(--offline)',
+                padding: '0.6rem 0.75rem',
+                background: feedback.type === 'ok' ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.1)',
+                borderRadius: 'var(--radius-sm)',
+                fontSize: '0.82rem',
+              }}>
+                {feedback.text}
+              </div>
+            )}
+
+            {tab === 'monitoring' && (
+              <>
+                <div className="form-grid-2">
+                  <div className="form-group">
+                    <label>Intervalo de checagem (HTTP/VPN)</label>
+                    <select
+                      className="calls-select"
+                      value={pollingIntervalSec}
+                      onChange={(e) => setPollingIntervalSec(Number(e.target.value))}
+                    >
+                      <option value={15}>15 segundos</option>
+                      <option value={30}>30 segundos (padrão)</option>
+                      <option value={60}>60 segundos</option>
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label>Intervalo de ligações (in_call)</label>
+                    <select
+                      className="calls-select"
+                      value={callPollingSec}
+                      onChange={(e) => setCallPollingSec(Number(e.target.value))}
+                    >
+                      <option value={5}>5 segundos (padrão)</option>
+                      <option value={10}>10 segundos (mais leve)</option>
+                      <option value={15}>15 segundos</option>
+                      <option value={0}>Desligado</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="form-grid-2">
+                  <div className="form-group">
+                    <label>Alerta &quot;Reforçar equipe&quot; (simultâneas)</label>
+                    <select
+                      className="calls-select"
+                      value={concurrentAlertThreshold}
+                      onChange={(e) => setConcurrentAlertThreshold(Number(e.target.value))}
+                    >
+                      <option value={2}>2 ou mais ligações</option>
+                      <option value={3}>3 ou mais ligações (padrão)</option>
+                      <option value={4}>4 ou mais ligações</option>
+                      <option value={5}>5 ou mais ligações</option>
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label>Alerta de latência alta (ms)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={5000}
+                      step={50}
+                      value={highLatencyMs}
+                      onChange={(e) => setHighLatencyMs(Number(e.target.value))}
+                      placeholder="Ex: 250 (0 = desativado)"
+                    />
+                  </div>
+                </div>
+                <p style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
+                  Quando um aparelho ou VPN ultrapassar o limite de latência configurado (ex.: 250ms), o card destaca a latência em âmbar para detectar internet lenta antes de cair.
+                </p>
+
+                <div className="form-section sip-section" style={{ marginTop: '1rem', marginBottom: 0 }}>
+                  <div className="form-section-title">
+                    <Radio size={13} /> Servidor VoIP Global (PABX em Nuvem)
+                  </div>
+                  <div className="form-group sip-toggle-container" style={{ marginBottom: voipEnabled ? '0.75rem' : 0 }}>
+                    <label className="custom-toggle">
+                      <input type="checkbox" checked={voipEnabled} onChange={(e) => setVoipEnabled(e.target.checked)} />
+                      <span className="toggle-slider"></span>
+                      <span className={`toggle-label ${voipEnabled ? 'active' : ''}`}>
+                        Monitorar servidor VoIP em nuvem (SIP OPTIONS global para todos os condomínios)
+                      </span>
+                    </label>
+                  </div>
+                  {voipEnabled && (
+                    <>
+                      <div className="form-grid-2">
+                        <div className="form-group" style={{ marginBottom: '0.5rem' }}>
+                          <label>IP ou Domínio do Servidor VoIP</label>
+                          <input
+                            type="text"
+                            placeholder="Ex: pabx.suaempresa.com.br ou IP"
+                            value={voipHost}
+                            onChange={(e) => setVoipHost(e.target.value)}
+                            maxLength={100}
+                          />
+                        </div>
+                        <div className="form-group" style={{ marginBottom: '0.5rem' }}>
+                          <label>Porta SIP (padrão 5060)</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={65535}
+                            value={voipPort}
+                            onChange={(e) => setVoipPort(Number(e.target.value))}
+                          />
+                        </div>
+                      </div>
+                      <div className="form-group sip-toggle-container" style={{ marginTop: '0.35rem', marginBottom: 0 }}>
+                        <label className="custom-toggle">
+                          <input
+                            type="checkbox"
+                            checked={voipSuppressSip}
+                            onChange={(e) => setVoipSuppressSip(e.target.checked)}
+                          />
+                          <span className="toggle-slider"></span>
+                          <span className={`toggle-label ${voipSuppressSip ? 'active' : ''}`}>
+                            Suprimir enxurrada de alertas SIP OFF das faciais quando o VoIP cair
+                          </span>
+                        </label>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {window.idpulse?.checkUpdates && (
+                  <div className="form-section sip-section" style={{ marginTop: '0.85rem', marginBottom: 0 }}>
+                    <div className="form-section-title">
+                      <RefreshCw size={13} /> Atualização do Sistema (v{import.meta.env.VITE_APP_VERSION})
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.6rem' }}>
+                      <span style={{ fontSize: '0.78rem', color: 'var(--muted-light)' }}>
+                        {updateState?.status === 'downloading'
+                          ? `Baixando v${updateState.version || ''} (${updateState.percent || 0}%)...`
+                          : updateState?.status === 'downloaded'
+                            ? `Nova versão v${updateState.version} pronta para instalar silenciosamente!`
+                            : updateState?.status === 'checking'
+                              ? 'Verificando novas versões no GitHub...'
+                              : updateState?.status === 'not-available'
+                                ? 'Você já está na versão mais recente.'
+                                : updateState?.status === 'error'
+                                  ? (updateState.error || 'Erro ao verificar atualização.')
+                                  : 'Verifica e instala novas versões sem precisar executar o instalador.'}
+                      </span>
+                      <div style={{ display: 'flex', gap: '0.5rem' }}>
+                        {updateState?.status === 'downloaded' ? (
+                          <button
+                            type="button"
+                            className="primary-btn"
+                            onClick={() => window.idpulse?.installUpdate?.()}
+                          >
+                            <Download size={14} /> Reiniciar e Atualizar Agora
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="secondary-btn"
+                            disabled={checkingUpdate || updateState?.status === 'checking' || updateState?.status === 'downloading'}
+                            onClick={async () => {
+                              setCheckingUpdate(true);
+                              try { await window.idpulse?.checkUpdates?.(); } finally { setCheckingUpdate(false); }
+                            }}
+                          >
+                            <RefreshCw size={14} className={(checkingUpdate || updateState?.status === 'checking') ? 'spin' : ''} />
+                            Verificar atualizações
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {tab === 'telegram' && (
+              <>
+                <div className="form-group sip-toggle-container">
+                  <label className="custom-toggle">
+                    <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+                    <span className="toggle-slider"></span>
+                    <span className={`toggle-label ${enabled ? 'active' : ''}`}>
+                      Ativar bot do Telegram (alertas + comandos no celular)
+                    </span>
+                  </label>
+                </div>
+
+                <div className="form-group">
+                  <label>Bot Token {hasToken ? '(já salvo — vazio mantém o atual)' : '(obtido no @BotFather)'}</label>
+                  <input
+                    type="password"
+                    placeholder={hasToken ? '••••••••••••••••••••' : 'Ex: 123456789:ABCdef...'}
+                    value={botToken}
+                    onChange={(e) => setBotToken(e.target.value)}
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label>Chat ID (aceita vários separados por vírgula: privado ou grupo)</label>
+                  <input
+                    type="text"
+                    placeholder="Ex: 1410885524, -1001234567890"
+                    value={chatId}
+                    onChange={(e) => setChatId(e.target.value)}
+                  />
+                </div>
+
+                <div className="form-group sip-toggle-container">
+                  <label className="custom-toggle">
+                    <input type="checkbox" checked={vpnOnly} onChange={(e) => setVpnOnly(e.target.checked)} />
+                    <span className="toggle-slider"></span>
+                    <span className={`toggle-label ${vpnOnly ? 'active' : ''}`}>
+                      Enviar alertas automáticos apenas de VPN
+                    </span>
+                  </label>
+                </div>
+
+                <div className="form-group sip-toggle-container">
+                  <label className="custom-toggle">
+                    <input type="checkbox" checked={weeklyPdf} onChange={(e) => setWeeklyPdf(e.target.checked)} />
+                    <span className="toggle-slider"></span>
+                    <span className={`toggle-label ${weeklyPdf ? 'active' : ''}`}>
+                      Enviar Relatório PDF Executivo semanal no Telegram (segundas às 08h)
+                    </span>
+                  </label>
+                </div>
+
+                <div className="form-group sip-toggle-container">
+                  <label className="custom-toggle">
+                    <input type="checkbox" checked={dailyStatusPdf} onChange={(e) => setDailyStatusPdf(e.target.checked)} />
+                    <span className="toggle-slider"></span>
+                    <span className={`toggle-label ${dailyStatusPdf ? 'active' : ''}`}>
+                      Enviar Relatório Diário de Equipamentos (teste ao vivo de NVRs/Faciais/VPNs)
+                    </span>
+                  </label>
+                  {dailyStatusPdf && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginTop: '0.45rem' }}>
+                      <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>Horário diário:</span>
+                      <input
+                        type="time"
+                        value={dailyStatusTime}
+                        onChange={(e) => setDailyStatusTime(e.target.value)}
+                        style={{ width: '125px', padding: '0.35rem 0.5rem' }}
+                      />
+                      {lastDailyStatusDate && (
+                        <span style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>
+                          Último envio: {lastDailyStatusDate}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {isSqlite && (
+                  <div className="form-group sip-toggle-container">
+                    <label className="custom-toggle">
+                      <input type="checkbox" checked={dailyBackup} onChange={(e) => setDailyBackup(e.target.checked)} />
+                      <span className="toggle-slider"></span>
+                      <span className={`toggle-label ${dailyBackup ? 'active' : ''}`}>
+                        Enviar backup diário criptografado do banco (.db.enc) no Telegram automaticamente
+                      </span>
+                    </label>
+                    {lastBackupDate && (
+                      <span style={{ fontSize: '0.72rem', color: 'var(--muted)', marginTop: '0.2rem' }}>
+                        Último backup diário enviado em: {lastBackupDate}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {isSqlite && (
+                  <>
+                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.25rem' }}>
+                      <button type="button" className="secondary-btn" onClick={handleSendWeeklyPdfNow} disabled={sendingPdf}>
+                        <FileText size={14} /> {sendingPdf ? 'Enviando PDF...' : 'Enviar PDF 7d no Telegram'}
+                      </button>
+                      <button type="button" className="secondary-btn" onClick={handleSendStatusPdfNow} disabled={sendingStatusPdf}>
+                        <FileText size={14} /> {sendingStatusPdf ? 'Testando e enviando...' : 'Enviar PDF Equipamentos Agora'}
+                      </button>
+                      <button type="button" className="secondary-btn" onClick={handleBackupTelegram} disabled={backingUp}>
+                        <Database size={14} /> {backingUp ? 'Enviando...' : 'Backup no Telegram'}
+                      </button>
+                      <button type="button" className="secondary-btn" onClick={handleDownloadBackup}>
+                        <Download size={14} /> Baixar Backup (.db)
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        onClick={() => restoreInputRef.current?.click()}
+                        disabled={restoring}
+                      >
+                        <Upload size={14} /> {restoring ? 'Restaurando...' : 'Restaurar Backup (.db/.enc)'}
+                      </button>
+                      <input
+                        ref={restoreInputRef}
+                        type="file"
+                        accept=".db,.enc"
+                        style={{ display: 'none' }}
+                        onChange={handleRestoreFile}
+                      />
+                    </div>
+                    <p style={{ fontSize: '0.75rem', color: 'var(--muted)', marginTop: '0.5rem' }}>
+                      Backups <strong>.db.enc</strong> só podem ser restaurados com a mesma <code>DATA_ENCRYPTION_KEY</code> do servidor que os gerou.
+                    </p>
+                  </>
+                )}
+              </>
+            )}
+
+            {tab === 'branding' && (
+              <>
+                <div className="form-group">
+                  <label>Nome da Empresa (cabeçalho e rodapé dos PDFs)</label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={companyName}
+                    onChange={(e) => setCompanyName(e.target.value)}
+                    placeholder="Ex: Grupo FOX Protege — Serviços e Sistemas"
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label>Logo da Empresa nos Relatórios PDF (PNG ou JPG)</label>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                    {companyLogoBase64 && (
+                      <img
+                        src={companyLogoBase64}
+                        alt="Logo preview"
+                        style={{ width: 52, height: 52, objectFit: 'contain', background: '#0f172a', borderRadius: 8, padding: 4 }}
+                      />
+                    )}
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      onClick={() => logoInputRef.current?.click()}
+                    >
+                      <Upload size={14} /> Escolher nova logo
+                    </button>
+                    {companyLogoBase64 && (
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        onClick={() => setCompanyLogoBase64('')}
+                      >
+                        Usar logo padrão FOX Protege
+                      </button>
+                    )}
+                    <input
+                      ref={logoInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg"
+                      style={{ display: 'none' }}
+                      onChange={handleLogoUpload}
+                    />
+                  </div>
+                  <p style={{ fontSize: '0.74rem', color: 'var(--muted)', marginTop: '0.35rem' }}>
+                    Se nenhuma imagem nova for enviada, o sistema usa automaticamente o escudo padrão da Grupo FOX Protege.
+                  </p>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        <div className="modal-actions">
+          <button type="button" className="secondary-btn" onClick={onClose}>Fechar</button>
+          {tab === 'telegram' && (
+            <button type="button" className="secondary-btn" onClick={handleTestTelegram} disabled={testing || loading}>
+              <Send size={14} /> {testing ? 'Testando...' : 'Testar envio'}
+            </button>
+          )}
+          <button type="button" className="primary-btn" onClick={handleSaveAll} disabled={saving || loading}>
+            {saving ? 'Salvando...' : 'Salvar Configurações'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

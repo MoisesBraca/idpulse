@@ -54,10 +54,12 @@ Sistema desktop (Windows) e web para monitoramento em tempo real de **faciais Co
 
 ## Acesso pela Rede Local (LAN)
 
-Por padrão, outros computadores na mesma rede podem acessar o painel pelo navegador em:
+Por segurança, novas instalações começam **acessíveis apenas neste computador** (`127.0.0.1`). Para liberar o painel para os demais computadores da rede, marque a opção **"Permitir acesso pela rede (LAN)"** no ícone da bandeja do sistema e reinicie.
+
+Depois de liberar, o painel fica disponível em:
 
 ```text
 http://IP-DO-SERVIDOR:3001
 ```
 
-Caso deseje restringir o acesso apenas ao computador local, desmarque a opção **"Permitir acesso pela rede (LAN)"** no ícone da bandeja do sistema.
+> ⚠️ O servidor embutido usa HTTP. Em rede compartilhada, coloque um proxy com HTTPS (Caddy/Nginx) na frente para não trafegar senhas e tokens em texto claro. Veja `SECURITY.md`.

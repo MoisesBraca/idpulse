@@ -1,0 +1,81 @@
+{
+  "name": "controlid-monitor-project",
+  "version": "3.9.3",
+  "description": "ID Pulse - Monitoramento de Dispositivos Control iD",
+  "author": "Fox Protege",
+  "main": "electron/main.js",
+  "scripts": {
+    "install-all": "npm install --prefix backend && npm install --prefix frontend",
+    "dev-backend": "npm run dev --prefix backend",
+    "dev-frontend": "npm run dev --prefix frontend",
+    "build-frontend": "npm run build --prefix frontend",
+    "start": "npm run build-frontend && npm start --prefix backend",
+    "serve": "npm start --prefix backend",
+    "electron:dev": "electron .",
+    "build:exe": "npm run build-frontend && electron-builder --win nsis --publish never",
+    "release:github": "npm run build-frontend && electron-builder --win nsis --publish always"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.foxprotege.idpulse",
+    "productName": "ID Pulse",
+    "directories": {
+      "output": "release"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "moisesbraca",
+        "repo": "idpulse"
+      }
+    ],
+    "files": [
+      "electron/**/*",
+      "backend/**/*",
+      "backend/node_modules/**/*",
+      "!backend/node_modules/.bin/**/*",
+      "!backend/node_modules/nodemon/**/*",
+      "!backend/old-data.json",
+      "!backend/teste-sip.js",
+      "!backend/test/**",
+      "!backend/.env",
+      "!backend/*.db*",
+      "frontend/dist/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "backend/node_modules/sql.js/dist/sql-wasm.wasm",
+      "backend/bin/go2rtc.exe",
+      "electron/icon.ico",
+      "electron/icon.png"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "electron/icon.ico",
+      "verifyUpdateCodeSignature": false
+    },
+    "nsis": {
+      "artifactName": "ID-Pulse-Setup-${version}.${ext}",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "ID Pulse",
+      "installerIcon": "electron/icon.ico",
+      "uninstallerIcon": "electron/icon.ico"
+    }
+  }
+}

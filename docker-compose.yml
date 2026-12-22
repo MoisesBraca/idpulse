@@ -1,0 +1,55 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: controlid-db
+    restart: always
+    environment:
+      POSTGRES_DB: controlid
+      POSTGRES_USER: controlid
+      POSTGRES_PASSWORD: ${DB_PASS:-controlid123}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U controlid -d controlid"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  control-id-monitor:
+    build: .
+    container_name: control-id-monitor
+    restart: always
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "3001:3001"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    environment:
+      - NODE_ENV=production
+      - PORT=3001
+      - TZ=America/Sao_Paulo
+      - DB_DRIVER=pg
+      - DB_HOST=db
+      - DB_PORT=5432
+      - DB_NAME=controlid
+      - DB_USER=controlid
+      - DB_PASS=${DB_PASS:-controlid123}
+      - JWT_SECRET=${JWT_SECRET}
+      # Chave de criptografia das credenciais em repouso. Defina e mantenha fixa.
+      - DATA_ENCRYPTION_KEY=${DATA_ENCRYPTION_KEY:-}
+      # Opcional: chave separada para backups .db.enc enviados ao Telegram.
+      - BACKUP_ENCRYPTION_KEY=${BACKUP_ENCRYPTION_KEY:-}
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD}
+      - CORS_ORIGIN=${CORS_ORIGIN}
+      - TRUST_PROXY=${TRUST_PROXY:-false}
+
+volumes:
+  pgdata:

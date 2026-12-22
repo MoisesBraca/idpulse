@@ -1,0 +1,12 @@
+# Exemplo de proxy HTTPS para o ID Pulse (Caddy 2)
+#
+# No Docker Compose, "control-id-monitor" é o nome do serviço do app.
+# Em instalação com PM2/Windows, troque por 127.0.0.1:3001.
+#
+# Depois de subir o Caddy, defina TRUST_PROXY=true no ambiente do backend
+# para que o rate limit enxergue o IP real do cliente.
+
+monitor.suaempresa.com.br {
+    encode zstd gzip
+    reverse_proxy control-id-monitor:3001
+}

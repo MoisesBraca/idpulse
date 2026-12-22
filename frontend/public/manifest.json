@@ -1,0 +1,16 @@
+{
+  "name": "ID Pulse — Monitoramento",
+  "short_name": "ID Pulse",
+  "description": "Sistema de Monitoramento de Faciais, VPNs, NVRs e Atendimentos",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0d0e",
+  "theme_color": "#a3e635",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

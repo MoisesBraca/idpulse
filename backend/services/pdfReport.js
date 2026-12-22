@@ -1,0 +1,726 @@
+const fs = require("fs");
+const path = require("path");
+const PDFDocument = require("pdfkit");
+const { formatDuration } = require("./telegram");
+
+let cachedLogoBuffer = null;
+function getCompanyLogo() {
+  if (cachedLogoBuffer !== null) return cachedLogoBuffer;
+  try {
+    const logoPath = path.resolve(__dirname, "../assets/company-logo.png");
+    if (fs.existsSync(logoPath)) {
+      cachedLogoBuffer = fs.readFileSync(logoPath);
+      return cachedLogoBuffer;
+    }
+  } catch { /* ignore */ }
+  cachedLogoBuffer = false;
+  return false;
+}
+
+const COLORS = {
+  navy: "#0f172a",
+  slate: "#1e293b",
+  primary: "#2563eb",
+  primaryLight: "#3b82f6",
+  amber: "#d97706",
+  amberBg: "#fef3c7",
+  purple: "#7c3aed",
+  green: "#059669",
+  greenBg: "#d1fae5",
+  red: "#dc2626",
+  redBg: "#fee2e2",
+  text: "#0f172a",
+  muted: "#64748b",
+  border: "#e2e8f0",
+  zebra: "#f8fafc",
+  white: "#ffffff",
+};
+
+function createDoc() {
+  return new PDFDocument({
+    size: "A4",
+    margin: 40,
+    bufferPages: true,
+    info: {
+      Title: "ID Pulse - Relatorio Executivo",
+      Author: "ID Pulse Monitor",
+    },
+  });
+}
+
+function drawHeader(doc, { title, subtitle, periodLabel, scopeLabel, companyName, customLogoBase64 }) {
+  const pageW = doc.page.width;
+  const brand = companyName || "GRUPO FOX PROTEGE — SERVIÇOS E SISTEMAS";
+
+  // Faixa superior azul-marinho
+  doc.save();
+  doc.rect(0, 0, pageW, 92).fill(COLORS.navy);
+  doc.rect(0, 92, pageW, 3).fill(COLORS.primaryLight);
+
+  // Logo customizada (base64) ou logo padrão da empresa
+  let logoBuf = null;
+  if (customLogoBase64) {
+    try {
+      const clean = customLogoBase64.replace(/^data:image\/\w+;base64,/, "");
+      logoBuf = Buffer.from(clean, "base64");
+    } catch { logoBuf = null; }
+  }
+  if (!logoBuf) logoBuf = getCompanyLogo();
+
+  const lx = 34;
+  const ly = 16;
+  if (logoBuf) {
+    try {
+      doc.image(logoBuf, lx, ly, { fit: [54, 60], align: "center", valign: "center" });
+    } catch {
+      doc.roundedRect(40, 24, 42, 42, 9).fill(COLORS.primaryLight);
+    }
+  } else {
+    doc.roundedRect(40, 24, 42, 42, 9).fill(COLORS.primaryLight);
+  }
+
+  // Título, subtítulo e marca bem espaçados (sem sobreposição!)
+  doc
+    .fillColor(COLORS.white)
+    .font("Helvetica-Bold")
+    .fontSize(12.2)
+    .text(title, 96, 20, { width: 305, lineBreak: false, ellipsis: true });
+  doc
+    .fillColor("#94a3b8")
+    .font("Helvetica")
+    .fontSize(8.5)
+    .text(subtitle, 96, 40, { width: 305, lineBreak: false, ellipsis: true });
+  doc
+    .fillColor("#fbbf24")
+    .font("Helvetica-Bold")
+    .fontSize(7.6)
+    .text(brand.toUpperCase(), 96, 58, { width: 305, lineBreak: false, ellipsis: true });
+
+  // Metadados à direita
+  const generated = new Date().toLocaleString("pt-BR");
+  doc
+    .fillColor("#cbd5e1")
+    .font("Helvetica")
+    .fontSize(7.8)
+    .text(`Período: ${periodLabel}`, pageW - 200, 22, { width: 162, align: "right" })
+    .text(`Escopo: ${scopeLabel}`, pageW - 200, 38, { width: 162, align: "right" })
+    .text(`Gerado em: ${generated}`, pageW - 200, 54, { width: 162, align: "right" });
+
+  doc.restore();
+  doc.y = 110;
+}
+
+function drawKpiCards(doc, cards) {
+  const startX = 40;
+  const totalW = doc.page.width - 80;
+  const gap = 10;
+  const cardW = (totalW - gap * (cards.length - 1)) / cards.length;
+  const cardH = 58;
+  const y = doc.y;
+
+  cards.forEach((c, idx) => {
+    const x = startX + idx * (cardW + gap);
+    doc.save();
+    doc
+      .roundedRect(x, y, cardW, cardH, 6)
+      .fillAndStroke(COLORS.white, COLORS.border);
+
+    // Barra colorida no topo do card
+    doc.rect(x + 1, y + 1, cardW - 2, 4).fill(c.color || COLORS.primary);
+
+    doc
+      .fillColor(COLORS.muted)
+      .font("Helvetica-Bold")
+      .fontSize(7.2)
+      .text(c.label.toUpperCase(), x + 10, y + 13, { width: cardW - 20 });
+
+    doc
+      .fillColor(COLORS.text)
+      .font("Helvetica-Bold")
+      .fontSize(14)
+      .text(String(c.value), x + 10, y + 25, { width: cardW - 20 });
+
+    if (c.sub) {
+      doc
+        .fillColor(COLORS.muted)
+        .font("Helvetica")
+        .fontSize(7.2)
+        .text(c.sub, x + 10, y + 43, { width: cardW - 20 });
+    }
+    doc.restore();
+  });
+
+  doc.y = y + cardH + 16;
+}
+
+function drawSectionTitle(doc, text) {
+  doc
+    .fillColor(COLORS.navy)
+    .font("Helvetica-Bold")
+    .fontSize(10.5)
+    .text(text, 40, doc.y);
+  doc
+    .moveTo(40, doc.y + 3)
+    .lineTo(doc.page.width - 40, doc.y + 3)
+    .lineWidth(0.8)
+    .strokeColor(COLORS.border)
+    .stroke();
+  doc.y += 10;
+}
+
+function drawHourlyBarChart(doc, byHour, peakHour) {
+  const x = 40;
+  const y = doc.y;
+  const w = doc.page.width - 80;
+  const h = 128;
+
+  doc.save();
+  doc.roundedRect(x, y, w, h, 6).fillAndStroke(COLORS.white, COLORS.border);
+
+  const chartX = x + 16;
+  const chartY = y + 22;
+  const chartW = w - 32;
+  const chartH = 78;
+  const maxVal = Math.max(1, ...byHour.map((b) => b.count));
+
+  // Linhas de grade horizontais
+  for (let i = 0; i <= 3; i++) {
+    const gy = chartY + (chartH / 3) * i;
+    doc
+      .moveTo(chartX, gy)
+      .lineTo(chartX + chartW, gy)
+      .lineWidth(0.5)
+      .strokeColor("#e2e8f0")
+      .stroke();
+  }
+
+  const slotW = chartW / 24;
+  const barW = Math.max(8, slotW - 5);
+
+  byHour.forEach((item, idx) => {
+    const bx = chartX + idx * slotW + (slotW - barW) / 2;
+    const barH = item.count > 0 ? Math.max(4, (item.count / maxVal) * chartH) : 2;
+    const by = chartY + chartH - barH;
+    const isPeak = peakHour.count > 0 && item.hour === peakHour.hour;
+
+    doc
+      .roundedRect(bx, by, barW, barH, 2)
+      .fill(item.count === 0 ? "#cbd5e1" : isPeak ? COLORS.amber : COLORS.primaryLight);
+
+    if (item.count > 0) {
+      doc
+        .fillColor(isPeak ? COLORS.amber : COLORS.slate)
+        .font("Helvetica-Bold")
+        .fontSize(6.5)
+        .text(String(item.count), bx - 3, by - 9, { width: barW + 6, align: "center" });
+    }
+
+    doc
+      .fillColor(COLORS.muted)
+      .font("Helvetica")
+      .fontSize(6.2)
+      .text(`${String(item.hour).padStart(2, "0")}h`, bx - 3, chartY + chartH + 4, {
+        width: barW + 6,
+        align: "center",
+      });
+  });
+
+  // Legenda no canto superior direito do gráfico
+  doc.circle(x + w - 120, y + 11, 3).fill(COLORS.primaryLight);
+  doc.fillColor(COLORS.muted).font("Helvetica").fontSize(7).text("Ligações/hora", x + w - 114, y + 7.5);
+  doc.circle(x + w - 52, y + 11, 3).fill(COLORS.amber);
+  doc.fillColor(COLORS.muted).font("Helvetica").fontSize(7).text("Pico", x + w - 46, y + 7.5);
+
+  doc.restore();
+  doc.y = y + h + 14;
+}
+
+function drawCondoRanking(doc, byCondo, totalCalls) {
+  if (!byCondo.length) return;
+  const top = byCondo.slice(0, 8);
+  const maxVal = Math.max(1, ...top.map((c) => c.count));
+  const x = 40;
+  const w = doc.page.width - 80;
+  const rowH = 19;
+  const boxH = top.length * rowH + 16;
+
+  if (doc.y + boxH > doc.page.height - 60) {
+    doc.addPage();
+  }
+
+  const y = doc.y;
+  doc.save();
+  doc.roundedRect(x, y, w, boxH, 6).fillAndStroke(COLORS.white, COLORS.border);
+
+  top.forEach((c, idx) => {
+    const ry = y + 10 + idx * rowH;
+    const pct = totalCalls > 0 ? Math.round((c.count / totalCalls) * 100) : 0;
+    const barMaxW = 195;
+    const barW = Math.max(4, (c.count / maxVal) * barMaxW);
+
+    doc
+      .fillColor(COLORS.text)
+      .font("Helvetica-Bold")
+      .fontSize(8)
+      .text(c.condoName.slice(0, 28), x + 12, ry + 2, { width: 155, ellipsis: true });
+
+    doc.roundedRect(x + 172, ry + 3, barMaxW, 8, 4).fill("#e2e8f0");
+    doc.roundedRect(x + 172, ry + 3, barW, 8, 4).fill(idx === 0 ? COLORS.amber : COLORS.primaryLight);
+
+    doc
+      .fillColor(COLORS.text)
+      .font("Helvetica-Bold")
+      .fontSize(7.8)
+      .text(`${c.count} lig. (${pct}%)`, x + 375, ry + 2, { width: 72, align: "right" });
+
+    doc
+      .fillColor(COLORS.muted)
+      .font("Helvetica")
+      .fontSize(7.5)
+      .text(`média ${formatDuration(c.avgDuration) || "--"}`, x + 450, ry + 2, { width: 55, align: "right" });
+  });
+
+  doc.restore();
+  doc.y = y + boxH + 14;
+}
+
+function drawTable(doc, columns, rows) {
+  const startX = 40;
+  const totalW = doc.page.width - 80;
+  const headerH = 22;
+  const rowH = 19;
+
+  const renderTableHeader = () => {
+    const y = doc.y;
+    doc.save();
+    doc.roundedRect(startX, y, totalW, headerH, 4).fill(COLORS.slate);
+    let cx = startX;
+    columns.forEach((col) => {
+      doc
+        .fillColor(COLORS.white)
+        .font("Helvetica-Bold")
+        .fontSize(7.6)
+        .text(col.label, cx + 6, y + 7, {
+          width: col.width - 12,
+          align: col.align || "left",
+          ellipsis: true,
+        });
+      cx += col.width;
+    });
+    doc.restore();
+    doc.y = y + headerH;
+  };
+
+  if (doc.y + headerH + rowH > doc.page.height - 55) {
+    doc.addPage();
+  }
+  renderTableHeader();
+
+  if (rows.length === 0) {
+    doc
+      .fillColor(COLORS.muted)
+      .font("Helvetica")
+      .fontSize(8.5)
+      .text("Nenhum registro encontrado para os filtros selecionados.", startX, doc.y + 10, {
+        width: totalW,
+        align: "center",
+      });
+    doc.y += 30;
+    return;
+  }
+
+  rows.forEach((row, rIdx) => {
+    if (doc.y + rowH > doc.page.height - 50) {
+      doc.addPage();
+      renderTableHeader();
+    }
+
+    const y = doc.y;
+    doc.save();
+    if (rIdx % 2 === 1) {
+      doc.rect(startX, y, totalW, rowH).fill(COLORS.zebra);
+    }
+    doc
+      .moveTo(startX, y + rowH)
+      .lineTo(startX + totalW, y + rowH)
+      .lineWidth(0.4)
+      .strokeColor(COLORS.border)
+      .stroke();
+
+    let cx = startX;
+    columns.forEach((col) => {
+      const cell = row[col.key];
+      if (cell && typeof cell === "object" && cell.badge) {
+        const bw = Math.min(col.width - 10, 62);
+        const bx = cx + (col.align === "center" ? (col.width - bw) / 2 : 5);
+        doc.roundedRect(bx, y + 3.5, bw, 12, 3).fill(cell.bg);
+        doc
+          .fillColor(cell.color)
+          .font("Helvetica-Bold")
+          .fontSize(6.8)
+          .text(cell.text, bx, y + 6, { width: bw, align: "center" });
+      } else {
+        doc
+          .fillColor(col.muted ? COLORS.muted : COLORS.text)
+          .font(col.bold ? "Helvetica-Bold" : "Helvetica")
+          .fontSize(7.6)
+          .text(String(cell ?? ""), cx + 6, y + 6, {
+            width: col.width - 12,
+            align: col.align || "left",
+            ellipsis: true,
+            lineBreak: false,
+          });
+      }
+      cx += col.width;
+    });
+    doc.restore();
+    doc.y = y + rowH;
+  });
+}
+
+function addFooters(doc, companyName) {
+  const brand = companyName || "Grupo FOX Protege";
+  const range = doc.bufferedPageRange();
+  for (let i = range.start; i < range.start + range.count; i++) {
+    doc.switchToPage(i);
+    const prevBottom = doc.page.margins.bottom;
+    doc.page.margins.bottom = 0;
+    const y = doc.page.height - 28;
+    doc.save();
+    doc
+      .moveTo(40, y - 6)
+      .lineTo(doc.page.width - 40, y - 6)
+      .lineWidth(0.6)
+      .strokeColor(COLORS.border)
+      .stroke();
+    doc
+      .fillColor(COLORS.muted)
+      .font("Helvetica")
+      .fontSize(7.5)
+      .text(`${brand} • ID Pulse — Monitoramento de Portaria Remota & Infraestrutura`, 40, y, {
+        lineBreak: false,
+      });
+    doc.text(`Página ${i + 1} de ${range.count}`, doc.page.width - 140, y, {
+      width: 100,
+      align: "right",
+      lineBreak: false,
+    });
+    doc.restore();
+    doc.page.margins.bottom = prevBottom;
+  }
+}
+
+function renderDocToBuffer(doc) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    doc.on("data", (chunk) => chunks.push(chunk));
+    doc.on("end", () => resolve(Buffer.concat(chunks)));
+    doc.on("error", reject);
+    doc.end();
+  });
+}
+
+async function generateCallsPdf({
+  rows, byHour, byCondo, peakHour, maxConcurrent, maxConcurrentAt, avgDuration,
+  periodLabel, scopeLabel, companyName, customLogoBase64,
+}) {
+  const doc = createDoc();
+
+  drawHeader(doc, {
+    title: "RELATÓRIO EXECUTIVO DE ATENDIMENTOS",
+    subtitle: "ID Pulse • Frequência, Horários de Pico e Demanda por Condomínio",
+    periodLabel,
+    scopeLabel,
+    companyName,
+    customLogoBase64,
+  });
+
+  const maxAtStr = maxConcurrentAt
+    ? `às ${new Date(maxConcurrentAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`
+    : "no período";
+
+  drawKpiCards(doc, [
+    { label: "Total de Ligações", value: rows.length, sub: periodLabel, color: COLORS.primary },
+    {
+      label: "Horário de Pico",
+      value: peakHour.count > 0 ? `${String(peakHour.hour).padStart(2, "0")}h` : "--",
+      sub: peakHour.count > 0 ? `${peakHour.count} ligações nessa hora` : "Sem registros",
+      color: COLORS.amber,
+    },
+    {
+      label: "Máx. Simultâneas",
+      value: maxConcurrent || 0,
+      sub: maxConcurrent > 0 ? maxAtStr : "Sem simultaneidade",
+      color: COLORS.purple,
+    },
+    {
+      label: "Duração Média",
+      value: formatDuration(avgDuration) || "--",
+      sub: "por atendimento",
+      color: COLORS.green,
+    },
+  ]);
+
+  drawSectionTitle(doc, "Frequência de Ligações por Hora (00h – 23h)");
+  drawHourlyBarChart(doc, byHour, peakHour);
+
+  if (byCondo.length > 0) {
+    drawSectionTitle(doc, "Ranking de Demanda por Condomínio");
+    drawCondoRanking(doc, byCondo, rows.length);
+  }
+
+  // Quadro resumo executivo (sem detalhamento linha a linha de cada ligação)
+  if (rows.length > 0) {
+    const x = 40;
+    const w = doc.page.width - 80;
+    const y = doc.y + 4;
+    const topCondo = byCondo[0];
+    const summaryText = topCondo
+      ? `Resumo operacional: Foram registradas ${rows.length} ligações no período (${periodLabel}), com maior concentração às ${String(peakHour.hour).padStart(2, "0")}h (${peakHour.count} ligações) e pico máximo de ${maxConcurrent} atendimento${maxConcurrent !== 1 ? "s" : ""} simultâneo${maxConcurrent !== 1 ? "s" : ""}. O condomínio com maior demanda foi ${topCondo.condoName} (${topCondo.count} ligações).`
+      : `Resumo operacional: Foram registradas ${rows.length} ligações no período (${periodLabel}).`;
+
+    doc.save();
+    doc.roundedRect(x, y, w, 52, 6).fillAndStroke("#f1f5f9", COLORS.border);
+    doc
+      .fillColor(COLORS.slate)
+      .font("Helvetica")
+      .fontSize(8.5)
+      .text(summaryText, x + 12, y + 11, { width: w - 24, lineGap: 3 });
+    doc.restore();
+  }
+
+  addFooters(doc, companyName);
+  return renderDocToBuffer(doc);
+}
+
+async function generateEventsPdf({ rows, periodLabel, scopeLabel, days = 30, companyName, customLogoBase64 }) {
+  const doc = createDoc();
+
+  drawHeader(doc, {
+    title: "RELATÓRIO DE OCORRÊNCIAS E SLA",
+    subtitle: "ID Pulse • Disponibilidade, Quedas de VPN, Equipamentos e SIP",
+    periodLabel,
+    scopeLabel,
+    companyName,
+    customLogoBase64,
+  });
+
+  const vpnDrops = rows.filter((e) => e.event_type === "VPN" && e.status !== "VPN OK").length;
+  const httpDrops = rows.filter((e) => e.event_type === "HTTP" && e.status !== "ONLINE").length;
+  const sipDrops = rows.filter((e) => e.event_type === "SIP" && e.status !== "SIP OK").length;
+
+  const totalDowntimeSec = rows.reduce((acc, e) => acc + (Number(e.duration_seconds) || 0), 0);
+  const periodSec = Math.max(1, (Number(days) || 30) * 86400);
+  const slaPct = Math.max(0, Math.min(100, (1 - totalDowntimeSec / periodSec) * 100));
+  const slaText = `${slaPct.toFixed(2).replace(".", ",")}%`;
+
+  drawKpiCards(doc, [
+    {
+      label: "Disponibilidade (SLA)",
+      value: slaText,
+      sub: totalDowntimeSec > 0 ? `Offline: ${formatDuration(totalDowntimeSec)}` : "Sem tempo offline",
+      color: COLORS.green,
+    },
+    { label: "Quedas de VPN", value: vpnDrops, sub: "Túneis / links", color: COLORS.amber },
+    { label: "Quedas HTTP", value: httpDrops, sub: "Faciais / Ctrl", color: COLORS.red },
+    { label: "Falhas SIP", value: sipDrops, sub: `Total: ${rows.length} eventos`, color: COLORS.purple },
+  ]);
+
+  // SLA por condomínio
+  const condoSlaMap = new Map();
+  for (const e of rows) {
+    const cname = e.condo_name || "Desconhecido";
+    if (!condoSlaMap.has(cname)) {
+      condoSlaMap.set(cname, { condoName: cname, drops: 0, downtime: 0 });
+    }
+    const item = condoSlaMap.get(cname);
+    const isOk = e.status === "ONLINE" || e.status === "VPN OK" || e.status === "SIP OK";
+    if (!isOk) item.drops++;
+    item.downtime += Number(e.duration_seconds) || 0;
+  }
+
+  const condoSlaRows = Array.from(condoSlaMap.values())
+    .sort((a, b) => b.downtime - a.downtime || b.drops - a.drops)
+    .map((c) => {
+      const pct = Math.max(0, Math.min(100, (1 - c.downtime / periodSec) * 100));
+      return {
+        condo: c.condoName,
+        sla: {
+          badge: true,
+          text: `${pct.toFixed(2).replace(".", ",")}%`,
+          bg: pct >= 99 ? COLORS.greenBg : pct >= 95 ? COLORS.amberBg : COLORS.redBg,
+          color: pct >= 99 ? COLORS.green : pct >= 95 ? COLORS.amber : COLORS.red,
+        },
+        drops: `${c.drops} queda${c.drops !== 1 ? "s" : ""}`,
+        downtime: formatDuration(c.downtime) || "--",
+      };
+    });
+
+  if (condoSlaRows.length > 0) {
+    drawSectionTitle(doc, "Disponibilidade (SLA) por Condomínio");
+    drawTable(
+      doc,
+      [
+        { key: "condo", label: "Condomínio", width: 225, bold: true },
+        { key: "sla", label: "Uptime (SLA)", width: 95, align: "center" },
+        { key: "drops", label: "Quedas", width: 95, align: "center" },
+        { key: "downtime", label: "Tempo Offline", width: 100, align: "center", muted: true },
+      ],
+      condoSlaRows
+    );
+    doc.y += 12;
+  }
+
+  drawSectionTitle(doc, `Registro de Ocorrências (${rows.length > 400 ? "últimas 400" : rows.length})`);
+  const columns = [
+    { key: "date", label: "Data / Hora", width: 88 },
+    { key: "status", label: "Status", width: 68, align: "center" },
+    { key: "condo", label: "Condomínio", width: 96, bold: true },
+    { key: "device", label: "Aparelho", width: 108 },
+    { key: "ip", label: "IP", width: 78, muted: true },
+    { key: "duration", label: "Duração", width: 77, align: "center" },
+  ];
+
+  const tableRows = rows.slice(0, 400).map((e) => {
+    const st = e.status || e.event_type || "";
+    const isOk = st === "ONLINE" || st === "VPN OK" || st === "SIP OK" || st === "VOIP OK";
+    const isVpn = e.event_type === "VPN" || e.event_type === "VOIP";
+    const badge = isOk
+      ? { badge: true, text: st, bg: COLORS.greenBg, color: COLORS.green }
+      : isVpn
+        ? { badge: true, text: st, bg: COLORS.amberBg, color: COLORS.amber }
+        : { badge: true, text: st, bg: COLORS.redBg, color: COLORS.red };
+
+    return {
+      date: new Date(e.created_at).toLocaleString("pt-BR"),
+      status: badge,
+      condo: e.condo_name || "Desconhecido",
+      device: e.device_name || "",
+      ip: e.event_type === "VPN" || !e.port || e.port === "0" ? e.ip : `${e.ip}:${e.port}`,
+      duration: formatDuration(e.duration_seconds) || "--",
+    };
+  });
+
+  drawTable(doc, columns, tableRows);
+  addFooters(doc, companyName);
+  return renderDocToBuffer(doc);
+}
+
+/**
+ * Relatório Executivo de Situação por Condomínio (Parceiros / NVRs / Faciais / VPNs).
+ * Cada condomínio aparece em uma seção própria com a situação de cada aparelho.
+ */
+async function generateCondosStatusPdf({
+  condosData = [],
+  scopeLabel = "Todos os condomínios",
+  liveChecked = false,
+  companyName,
+  customLogoBase64,
+}) {
+  const doc = createDoc();
+  const generatedLabel = new Date().toLocaleString("pt-BR");
+
+  drawHeader(doc, {
+    title: "RELATÓRIO DE SITUAÇÃO DOS EQUIPAMENTOS",
+    subtitle: liveChecked
+      ? "Teste ao vivo executado antes da emissão (VPNs, Faciais, Controladoras e NVRs/DVRs)"
+      : "Resumo consolidado por condomínio (VPNs, Faciais, Controladoras e NVRs/DVRs)",
+    periodLabel: `Emitido em ${generatedLabel}`,
+    scopeLabel,
+    companyName,
+    customLogoBase64,
+  });
+
+  const allDevices = condosData.flatMap((c) => c.devices || []);
+  const totalDevices = allDevices.length;
+  const onlineDevices = allDevices.filter((d) => d.status === "online" && !(d.sip_enabled && d.sip_registered === false)).length;
+  const offlineDevices = totalDevices - onlineDevices;
+  const nvrDevices = allDevices.filter((d) => d.type === "nvr");
+  const nvrOnline = nvrDevices.filter((d) => d.status === "online").length;
+  const healthPct = totalDevices > 0 ? Math.round((onlineDevices / totalDevices) * 100) : 100;
+
+  drawKpiCards(doc, [
+    { label: "CONDOMÍNIOS", value: String(condosData.length), sub: "No escopo", color: COLORS.primary },
+    { label: "ONLINE AGORA", value: `${onlineDevices}/${totalDevices}`, sub: `${healthPct}% operacionais`, color: COLORS.green },
+    { label: "OFFLINE / FALHA", value: String(offlineDevices), sub: offlineDevices > 0 ? "Requer atenção" : "Tudo normal", color: offlineDevices > 0 ? COLORS.red : COLORS.green },
+    { label: "NVRs / DVRs", value: nvrDevices.length > 0 ? `${nvrOnline}/${nvrDevices.length}` : "--", sub: nvrDevices.length > 0 ? "CFTV testado" : "Nenhum cadastrado", color: COLORS.amber },
+  ]);
+
+  const typeLabels = {
+    vpn: "VPN / Link",
+    voip: "Servidor VoIP",
+    facial: "Facial",
+    centralizadora: "Controladora",
+    nvr: "NVR / DVR",
+  };
+
+  const columns = [
+    { key: "type", label: "Tipo", width: 76 },
+    { key: "name", label: "Equipamento", width: 150, bold: true },
+    { key: "addr", label: "IP / Porta", width: 100, muted: true },
+    { key: "latency", label: "Latência", width: 52, align: "center" },
+    { key: "sip", label: "SIP", width: 65, align: "center" },
+    { key: "status", label: "Situação", width: 72, align: "center" },
+  ];
+
+  if (condosData.length === 0) {
+    drawSectionTitle(doc, "Nenhum condomínio encontrado para o filtro selecionado");
+  } else {
+    for (const condo of condosData) {
+      const devs = condo.devices || [];
+      const okCount = devs.filter((d) => d.status === "online" && !(d.sip_enabled && d.sip_registered === false)).length;
+      const partnerTag = condo.partner ? ` • Parceiro: ${condo.partner}` : "";
+      const cityTag = condo.city ? ` (${condo.city})` : "";
+      const headerText = `${condo.name}${cityTag}${partnerTag}  —  ${okCount}/${devs.length} Online`;
+
+      // Evita deixar o título do condomínio sozinho no rodapé da página
+      if (doc.y > doc.page.height - 140) {
+        doc.addPage();
+        doc.y = 44;
+      }
+
+      drawSectionTitle(doc, headerText);
+
+      if (devs.length === 0) {
+        doc.fillColor(COLORS.muted).font("Helvetica").fontSize(8.5).text("Nenhum equipamento cadastrado neste condomínio.", 40, doc.y);
+        doc.y += 16;
+        continue;
+      }
+
+      const rows = devs.map((d) => {
+        const isSipOff = d.type === "facial" && d.sip_enabled && d.sip_registered === false;
+        const isOk = d.status === "online" && !isSipOff;
+        const statusBadge = isOk
+          ? { badge: true, text: "ONLINE", bg: COLORS.greenBg, color: COLORS.green }
+          : isSipOff
+            ? { badge: true, text: "SIP OFF", bg: COLORS.amberBg, color: COLORS.amber }
+            : { badge: true, text: "OFFLINE", bg: COLORS.redBg, color: COLORS.red };
+
+        const sipText = d.type === "facial" && d.sip_enabled
+          ? (d.sip_registered === true ? `OK [${d.sip_ramal || "-"}]` : `OFF [${d.sip_ramal || "-"}]`)
+          : "--";
+
+        const addrText = (d.type === "vpn" || !d.port || d.port === "0")
+          ? d.ip
+          : `${d.ip}:${d.port}`;
+
+        return {
+          type: typeLabels[d.type] || d.type,
+          name: d.name || "",
+          addr: addrText,
+          latency: d.latency != null ? `${d.latency}ms` : "--",
+          sip: sipText,
+          status: statusBadge,
+        };
+      });
+
+      drawTable(doc, columns, rows);
+      doc.y += 12;
+    }
+  }
+
+  addFooters(doc, companyName);
+  return renderDocToBuffer(doc);
+}
+
+module.exports = { generateCallsPdf, generateEventsPdf, generateCondosStatusPdf };

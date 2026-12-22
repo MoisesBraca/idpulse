@@ -1,0 +1,16 @@
+node_modules/
+dist/
+release/
+.env
+.env.*
+!.env.example
+backend/.env
+frontend/.env
+*.db
+*.db.*
+*.db-wal
+*.db-shm
+*.sqlite*
+*.log
+.DS_Store
+Thumbs.db

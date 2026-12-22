@@ -1,0 +1,15 @@
+node_modules
+.git
+*.md
+.env
+backend/.env
+frontend/.env
+backend/old-data.json
+backend/teste-sip.js
+backend/*.db
+backend/*.db.*
+electron
+release
+.gitignore
+Dockerfile
+docker-compose.yml

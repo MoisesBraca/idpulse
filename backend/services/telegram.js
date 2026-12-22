@@ -1,0 +1,482 @@
+const axios = require("axios");
+const fs = require("fs");
+const { decryptSecret, encryptBuffer } = require("./secrets");
+
+// Guardas contra sobreposição dos relatórios agendados (o setInterval de 5 min
+// não espera a execução anterior terminar).
+let weeklyPdfRunning = false;
+let dailyStatusPdfRunning = false;
+
+function formatDuration(seconds) {
+  if (!seconds || seconds < 1) return "";
+  const hrs = Math.floor(seconds / 3600);
+  const mins = Math.floor((seconds % 3600) / 60);
+  const secs = seconds % 60;
+  if (hrs > 0) return `${hrs}h ${mins}min ${secs}s`;
+  if (mins > 0) return `${mins}min ${secs}s`;
+  return `${secs}s`;
+}
+
+function parseChatIds(raw) {
+  return String(raw || "")
+    .split(/[,;\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+async function getTelegramConfig(db) {
+  try {
+    const res = await db.query(
+      `SELECT key, value FROM settings
+       WHERE key IN (
+         'telegram_enabled', 'telegram_bot_token', 'telegram_chat_id',
+         'telegram_vpn_only', 'telegram_daily_backup', 'telegram_last_backup_date',
+         'telegram_weekly_pdf', 'telegram_last_weekly_pdf_date',
+         'telegram_daily_status_pdf', 'telegram_daily_status_time', 'telegram_last_daily_status_date'
+       )`
+    );
+    const map = {};
+    for (const row of res.rows) {
+      map[row.key] = row.value;
+    }
+    const chatId = map.telegram_chat_id || "";
+    return {
+      enabled: map.telegram_enabled === "true",
+      botToken: decryptSecret(map.telegram_bot_token || ""),
+      chatId,
+      chatIds: parseChatIds(chatId),
+      vpnOnly: map.telegram_vpn_only !== "false",
+      // Backup do banco é opt-in (contém dados sensíveis mesmo criptografado).
+      dailyBackup: map.telegram_daily_backup === "true",
+      lastBackupDate: map.telegram_last_backup_date || "",
+      weeklyPdf: map.telegram_weekly_pdf !== "false",
+      lastWeeklyPdfDate: map.telegram_last_weekly_pdf_date || "",
+      dailyStatusPdf: map.telegram_daily_status_pdf === "true",
+      dailyStatusTime: map.telegram_daily_status_time || "07:30",
+      lastDailyStatusDate: map.telegram_last_daily_status_date || "",
+    };
+  } catch {
+    return {
+      enabled: false,
+      botToken: "",
+      chatId: "",
+      chatIds: [],
+      vpnOnly: true,
+      dailyBackup: false,
+      lastBackupDate: "",
+      weeklyPdf: true,
+      lastWeeklyPdfDate: "",
+      dailyStatusPdf: false,
+      dailyStatusTime: "07:30",
+      lastDailyStatusDate: "",
+    };
+  }
+}
+
+async function upsertSetting(db, key, value) {
+  const existing = await db.query("SELECT key FROM settings WHERE key = $1", [key]);
+  if (existing.rows.length > 0) {
+    await db.query("UPDATE settings SET value = $1 WHERE key = $2", [String(value), key]);
+  } else {
+    await db.query("INSERT INTO settings (key, value) VALUES ($1, $2)", [key, String(value)]);
+  }
+}
+
+async function sendTelegramRaw(botToken, chatId, text, extraPayload = {}) {
+  const url = `https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`;
+  await axios.post(
+    url,
+    {
+      chat_id: chatId,
+      text,
+      parse_mode: "HTML",
+      disable_web_page_preview: true,
+      ...extraPayload,
+    },
+    { timeout: 8000 }
+  );
+}
+
+async function sendTelegramDocument(botToken, chatId, fileBuffer, filename, caption) {
+  const url = `https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendDocument`;
+  const form = new FormData();
+  form.append("chat_id", String(chatId));
+  if (caption) {
+    form.append("caption", caption);
+    form.append("parse_mode", "HTML");
+  }
+  form.append("document", new Blob([fileBuffer], { type: "application/octet-stream" }), filename);
+
+  const res = await fetch(url, { method: "POST", body: form });
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(`HTTP ${res.status} ${body.slice(0, 160)}`);
+  }
+}
+
+async function sendDatabaseBackupToTelegram(db, targetChatId = null) {
+  if (db.driver !== "sqlite" || !db.dbPath) {
+    throw new Error("Backup automático por arquivo disponível apenas no modo SQLite (instalador Windows).");
+  }
+
+  const cfg = await getTelegramConfig(db);
+  if (!cfg.botToken) {
+    throw new Error("Bot Token do Telegram não configurado.");
+  }
+
+  const destinations = targetChatId ? [String(targetChatId)] : cfg.chatIds;
+  if (destinations.length === 0) {
+    throw new Error("Chat ID do Telegram não configurado.");
+  }
+
+  if (typeof db.flush === "function") {
+    db.flush();
+  }
+
+  if (!fs.existsSync(db.dbPath)) {
+    throw new Error("Arquivo de banco de dados ainda não foi gravado no disco.");
+  }
+
+  const plainBuf = fs.readFileSync(db.dbPath);
+  // Nunca envia o banco em texto puro para a nuvem do Telegram.
+  const encBuf = encryptBuffer(plainBuf);
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const filename = `idpulse_backup_${dateTag}.db.enc`;
+  const sizeKb = Math.round(encBuf.length / 1024);
+  const caption = [
+    `🔐 <b>Backup Criptografado — ID Pulse (Grupo FOX Protege)</b>`,
+    `📅 ${new Date().toLocaleString("pt-BR")}`,
+    `📦 Tamanho: ${sizeKb} KB`,
+    ``,
+    `Para restaurar, use a mesma DATA_ENCRYPTION_KEY deste servidor.`,
+  ].join("\n");
+
+  for (const cid of destinations) {
+    await sendTelegramDocument(cfg.botToken, cid, encBuf, filename, caption);
+  }
+  return { filename, sizeKb, count: destinations.length, encrypted: true };
+}
+
+async function checkDailyTelegramBackup(db) {
+  try {
+    if (db.driver !== "sqlite") return;
+    const cfg = await getTelegramConfig(db);
+    if (!cfg.enabled || !cfg.dailyBackup || !cfg.botToken || cfg.chatIds.length === 0) return;
+
+    const now = new Date();
+    const today = now.toISOString().slice(0, 10);
+    if (cfg.lastBackupDate === today) return;
+    // Envia a partir das 03:00 do dia (ou na primeira vez que o PC ligar no dia)
+    if (now.getHours() < 3) return;
+
+    await sendDatabaseBackupToTelegram(db);
+    await upsertSetting(db, "telegram_last_backup_date", today);
+    console.log(`✅ [Backup Telegram] Cópia diária do banco enviada (${today}).`);
+  } catch (err) {
+    console.warn("[Backup Telegram] Aviso:", err.message);
+  }
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+async function notifyTelegramEvent(db, ev, extra = {}) {
+  const cfg = await getTelegramConfig(db);
+  if (!cfg.enabled || !cfg.botToken || cfg.chatIds.length === 0) return;
+  if (cfg.vpnOnly && ev.event_type !== "VPN" && ev.event_type !== "VOIP") return;
+
+  const isRecovery = ev.status === "ONLINE" || ev.status === "SIP OK" || ev.status === "VPN OK" || ev.status === "VOIP OK";
+  const emoji = (ev.event_type === "VPN" || ev.event_type === "VOIP")
+    ? (isRecovery ? "✅" : "🚨")
+    : (isRecovery ? "✅" : "⚠️");
+
+  const timeStr = new Date().toLocaleString("pt-BR");
+  const lines = [
+    `${emoji} <b>${escapeHtml(ev.status || ev.event_type)} — ${escapeHtml(ev.condo_name)}</b>`,
+    `📍 <b>Dispositivo:</b> ${escapeHtml(ev.device_name)}`,
+    `🌐 <b>IP:</b> <code>${escapeHtml(ev.event_type === "VPN" || !ev.port || ev.port === "0" ? ev.ip : `${ev.ip}:${ev.port}`)}</code>`,
+  ];
+
+  if (ev.event_type === "SIP" && ev.sip_ramal) {
+    lines.push(`📞 <b>Ramal SIP:</b> ${escapeHtml(ev.sip_ramal)}`);
+  }
+  if (ev.event_type === "VPN" && !isRecovery && extra.affectedCount > 0) {
+    lines.push(`⚡ <b>Impacto:</b> ${extra.affectedCount} aparelho${extra.affectedCount > 1 ? "s" : ""} neste condomínio`);
+  }
+  if (isRecovery && ev.duration_seconds) {
+    lines.push(`⏱️ <b>Tempo fora do ar:</b> ${formatDuration(ev.duration_seconds)}`);
+  }
+  if (ev.details) {
+    lines.push(`ℹ️ ${escapeHtml(ev.details)}`);
+  }
+  lines.push(`🕒 ${timeStr}`);
+
+  const message = lines.join("\n");
+  for (const cid of cfg.chatIds) {
+    try {
+      await sendTelegramRaw(cfg.botToken, cid, message);
+    } catch (err) {
+      console.warn(`[Telegram] Falha ao enviar alerta para ${cid}:`, err.message);
+    }
+  }
+}
+
+async function notifyFlappingTelegram(db, ev, dropCount) {
+  const cfg = await getTelegramConfig(db);
+  if (!cfg.enabled || !cfg.botToken || cfg.chatIds.length === 0) return;
+
+  const message = [
+    `⚡ <b>INSTABILIDADE CRÔNICA DETECTADA</b>`,
+    `🏢 <b>Condomínio:</b> ${escapeHtml(ev.condo_name)}`,
+    `📍 <b>Equipamento:</b> ${escapeHtml(ev.device_name)} (<code>${escapeHtml(ev.ip)}</code>)`,
+    `🔁 <b>Ocorrências:</b> ${dropCount} quedas nas últimas 2 horas`,
+    `ℹ️ Verifique fonte de alimentação, cabo de rede ou oscilação de internet antes que o cliente reclame.`,
+    `🕒 ${new Date().toLocaleString("pt-BR")}`,
+  ].join("\n");
+
+  for (const cid of cfg.chatIds) {
+    try {
+      await sendTelegramRaw(cfg.botToken, cid, message);
+    } catch (err) {
+      console.warn(`[Telegram] Falha ao enviar alerta de instabilidade para ${cid}:`, err.message);
+    }
+  }
+}
+
+async function sendExecutivePdfToTelegram(db, days = 7, targetChatId = null) {
+  const { generateCallsPdf } = require("./pdfReport");
+  const { getAppSettings } = require("./appSettings");
+
+  const cfg = await getTelegramConfig(db);
+  if (!cfg.botToken) throw new Error("Bot Token do Telegram não configurado.");
+  const destinations = targetChatId ? [String(targetChatId)] : cfg.chatIds;
+  if (destinations.length === 0) throw new Error("Chat ID do Telegram não configurado.");
+
+  const now = new Date();
+  const since = new Date(now);
+  since.setDate(since.getDate() - days);
+  since.setHours(0, 0, 0, 0);
+
+  const res = await db.query("SELECT * FROM calls WHERE started_at >= $1 ORDER BY started_at DESC", [since]);
+  const rows = res.rows;
+
+  const byHour = Array.from({ length: 24 }, (_, hour) => ({ hour, count: 0 }));
+  const condoMap = new Map();
+  let totalDuration = 0;
+  let durationCount = 0;
+  let maxConcurrent = 0;
+  let maxConcurrentAt = null;
+
+  for (const c of rows) {
+    const dt = new Date(c.started_at);
+    if (!Number.isNaN(dt.getTime())) {
+      const hr = dt.getHours();
+      if (hr >= 0 && hr < 24) byHour[hr].count++;
+    }
+    const dur = Number(c.duration_seconds) || 0;
+    if (dur > 0) {
+      totalDuration += dur;
+      durationCount++;
+    }
+    const conc = Number(c.concurrent_peak) || 1;
+    if (conc > maxConcurrent) {
+      maxConcurrent = conc;
+      maxConcurrentAt = c.started_at;
+    }
+    const key = c.condo_id || c.condo_name || "Desconhecido";
+    if (!condoMap.has(key)) {
+      condoMap.set(key, { condoName: c.condo_name || "Desconhecido", count: 0, totalDur: 0, durCount: 0 });
+    }
+    const entry = condoMap.get(key);
+    entry.count++;
+    if (dur > 0) {
+      entry.totalDur += dur;
+      entry.durCount++;
+    }
+  }
+
+  let peakHour = { hour: 0, count: 0 };
+  for (const h of byHour) {
+    if (h.count > peakHour.count) peakHour = h;
+  }
+  const byCondo = Array.from(condoMap.values())
+    .map((c) => ({
+      condoName: c.condoName,
+      count: c.count,
+      avgDuration: c.durCount > 0 ? Math.round(c.totalDur / c.durCount) : 0,
+    }))
+    .sort((a, b) => b.count - a.count);
+
+  const appCfg = await getAppSettings(db);
+  const periodLabel = days <= 1 ? "Hoje" : `Últimos ${days} dias`;
+  const pdfBuf = await generateCallsPdf({
+    rows,
+    byHour,
+    byCondo,
+    peakHour,
+    maxConcurrent,
+    maxConcurrentAt,
+    avgDuration: durationCount > 0 ? Math.round(totalDuration / durationCount) : 0,
+    periodLabel,
+    scopeLabel: "Todos os condomínios",
+    companyName: appCfg.companyName,
+    customLogoBase64: appCfg.companyLogoBase64,
+  });
+
+  const dateTag = now.toISOString().slice(0, 10);
+  const filename = `relatorio_executivo_${days}d_${dateTag}.pdf`;
+  const caption = `📄 <b>Relatório Executivo de Atendimentos (${periodLabel})</b>\n📊 Total: ${rows.length} ligações • 🔥 Pico: ${peakHour.count > 0 ? `${String(peakHour.hour).padStart(2, "0")}h (${peakHour.count})` : "--"} • 👥 Máx. simultâneas: ${maxConcurrent}`;
+
+  for (const cid of destinations) {
+    await sendTelegramDocument(cfg.botToken, cid, pdfBuf, filename, caption);
+  }
+  return { filename, totalCalls: rows.length };
+}
+
+async function checkWeeklyPdfReport(db) {
+  try {
+    const cfg = await getTelegramConfig(db);
+    if (!cfg.enabled || !cfg.weeklyPdf || !cfg.botToken || cfg.chatIds.length === 0) return;
+
+    const now = new Date();
+    // Segunda-feira (getDay() === 1) a partir das 08:00
+    if (now.getDay() !== 1 || now.getHours() < 8) return;
+    const today = now.toISOString().slice(0, 10);
+    if (cfg.lastWeeklyPdfDate === today) return;
+    if (weeklyPdfRunning) return;
+
+    weeklyPdfRunning = true;
+    try {
+      await sendExecutivePdfToTelegram(db, 7);
+      await upsertSetting(db, "telegram_last_weekly_pdf_date", today);
+      console.log(`✅ [PDF Semanal Telegram] Relatório executivo enviado (${today}).`);
+    } finally {
+      weeklyPdfRunning = false;
+    }
+  } catch (err) {
+    console.warn("[PDF Semanal Telegram] Aviso:", err.message);
+  }
+}
+
+async function sendStatusReportPdfToTelegram(db, targetChatId = null) {
+  const { generateCondosStatusPdf } = require("./pdfReport");
+  const { getAppSettings } = require("./appSettings");
+  const { checkDevice } = require("./monitor");
+
+  const cfg = await getTelegramConfig(db);
+  if (!cfg.botToken) throw new Error("Bot Token do Telegram não configurado.");
+  const destinations = targetChatId ? [String(targetChatId)] : cfg.chatIds;
+  if (destinations.length === 0) throw new Error("Chat ID do Telegram não configurado.");
+
+  const condos = (await db.query("SELECT * FROM condos ORDER BY name")).rows;
+  let devices = (await db.query("SELECT * FROM devices ORDER BY type, name")).rows;
+
+  // Teste ao vivo de todos os equipamentos (VPNs, NVRs/DVRs, Faciais e Controladoras)
+  if (devices.length > 0) {
+    const condoNameById = new Map(condos.map((c) => [c.id, c.name]));
+    const updated = [];
+    let idx = 0;
+    const workers = Array.from({ length: Math.min(12, devices.length) }, async () => {
+      while (idx < devices.length) {
+        const cur = idx++;
+        const dev = { ...devices[cur], condo_name: condoNameById.get(devices[cur].condo_id) || "" };
+        try {
+          updated[cur] = (await checkDevice(db, dev)) || dev;
+        } catch {
+          updated[cur] = dev;
+        }
+      }
+    });
+    await Promise.all(workers);
+    devices = updated;
+  }
+
+  const orderWeight = { vpn: 0, nvr: 1, facial: 2, centralizadora: 3 };
+  const condosData = condos.map((c) => ({
+    id: c.id,
+    name: c.name,
+    city: c.city || "",
+    partner: c.partner || "",
+    devices: devices
+      .filter((d) => d.condo_id === c.id)
+      .sort((a, b) => (orderWeight[a.type] ?? 9) - (orderWeight[b.type] ?? 9)),
+  }));
+
+  const appCfg = await getAppSettings(db);
+  const pdfBuf = await generateCondosStatusPdf({
+    condosData,
+    scopeLabel: "Todos os condomínios",
+    liveChecked: true,
+    companyName: appCfg.companyName,
+    customLogoBase64: appCfg.companyLogoBase64,
+  });
+
+  const total = devices.length;
+  const online = devices.filter((d) => d.status === "online" && !(d.sip_enabled && d.sip_registered === false)).length;
+  const offline = total - online;
+  const nvrs = devices.filter((d) => d.type === "nvr");
+  const nvrOn = nvrs.filter((d) => d.status === "online").length;
+
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const filename = `relatorio_equipamentos_${dateTag}.pdf`;
+  const caption = [
+    `📋 <b>Relatório Diário de Equipamentos (Teste ao Vivo)</b>`,
+    `🏢 Condomínios: ${condos.length} • ✅ Online: ${online}/${total} • 🔴 Falha: ${offline}`,
+    nvrs.length > 0 ? `🎥 NVRs/DVRs: ${nvrOn}/${nvrs.length} online` : null,
+  ].filter(Boolean).join("\n");
+
+  for (const cid of destinations) {
+    await sendTelegramDocument(cfg.botToken, cid, pdfBuf, filename, caption);
+  }
+  return { filename, total, online, offline };
+}
+
+async function checkDailyStatusPdfReport(db) {
+  try {
+    const cfg = await getTelegramConfig(db);
+    if (!cfg.enabled || !cfg.dailyStatusPdf || !cfg.botToken || cfg.chatIds.length === 0) return;
+
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    if (cfg.lastDailyStatusDate === today) return;
+
+    const m = String(cfg.dailyStatusTime || "07:30").match(/^(\d{1,2}):(\d{2})$/);
+    const targetMin = m ? Number(m[1]) * 60 + Number(m[2]) : 7 * 60 + 30;
+    const nowMin = now.getHours() * 60 + now.getMinutes();
+    if (nowMin < targetMin) return;
+    if (dailyStatusPdfRunning) return;
+
+    dailyStatusPdfRunning = true;
+    try {
+      await sendStatusReportPdfToTelegram(db);
+      await upsertSetting(db, "telegram_last_daily_status_date", today);
+      console.log(`✅ [PDF Diário Equipamentos] Relatório enviado (${today} ${cfg.dailyStatusTime}).`);
+    } finally {
+      dailyStatusPdfRunning = false;
+    }
+  } catch (err) {
+    console.warn("[PDF Diário Equipamentos] Aviso:", err.message);
+  }
+}
+
+module.exports = {
+  getTelegramConfig,
+  upsertSetting,
+  parseChatIds,
+  sendTelegramRaw,
+  sendTelegramDocument,
+  sendDatabaseBackupToTelegram,
+  checkDailyTelegramBackup,
+  sendExecutivePdfToTelegram,
+  checkWeeklyPdfReport,
+  sendStatusReportPdfToTelegram,
+  checkDailyStatusPdfReport,
+  notifyTelegramEvent,
+  notifyFlappingTelegram,
+  formatDuration,
+  escapeHtml,
+};
