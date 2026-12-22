@@ -11,6 +11,8 @@ const DEFAULTS = {
   voipHost: "",
   voipPort: 5060,
   voipSuppressSip: true,
+  voipFailureThreshold: 3,
+  deviceFailureThreshold: 2,
 };
 
 const KEYS = [
@@ -24,6 +26,8 @@ const KEYS = [
   "app_voip_host",
   "app_voip_port",
   "app_voip_suppress_sip",
+  "app_voip_failure_threshold",
+  "app_device_failure_threshold",
 ];
 
 async function getAppSettings(db) {
@@ -40,6 +44,8 @@ async function getAppSettings(db) {
     const callPollingSec = map.app_call_polling_sec != null ? parseInt(map.app_call_polling_sec, 10) : DEFAULTS.callPollingSec;
     const concurrentAlertThreshold = parseInt(map.app_concurrent_threshold, 10);
     const highLatencyMs = map.app_high_latency_ms != null ? parseInt(map.app_high_latency_ms, 10) : DEFAULTS.highLatencyMs;
+    const voipFailureThreshold = parseInt(map.app_voip_failure_threshold, 10);
+    const deviceFailureThreshold = parseInt(map.app_device_failure_threshold, 10);
 
     return {
       pollingIntervalSec: Number.isFinite(pollingIntervalSec) && pollingIntervalSec >= 10 ? pollingIntervalSec : DEFAULTS.pollingIntervalSec,
@@ -54,6 +60,12 @@ async function getAppSettings(db) {
         ? parseInt(map.app_voip_port, 10)
         : DEFAULTS.voipPort,
       voipSuppressSip: map.app_voip_suppress_sip !== "false",
+      voipFailureThreshold: Number.isFinite(voipFailureThreshold) && voipFailureThreshold >= 1 && voipFailureThreshold <= 10
+        ? voipFailureThreshold
+        : DEFAULTS.voipFailureThreshold,
+      deviceFailureThreshold: Number.isFinite(deviceFailureThreshold) && deviceFailureThreshold >= 1 && deviceFailureThreshold <= 10
+        ? deviceFailureThreshold
+        : DEFAULTS.deviceFailureThreshold,
     };
   } catch {
     return { ...DEFAULTS };
@@ -99,6 +111,14 @@ async function saveAppSettings(db, input) {
   }
   if (input.voipSuppressSip != null) {
     await upsertSetting(db, "app_voip_suppress_sip", input.voipSuppressSip ? "true" : "false");
+  }
+  if (input.voipFailureThreshold != null) {
+    const v = Math.min(10, Math.max(1, parseInt(input.voipFailureThreshold, 10) || DEFAULTS.voipFailureThreshold));
+    await upsertSetting(db, "app_voip_failure_threshold", String(v));
+  }
+  if (input.deviceFailureThreshold != null) {
+    const v = Math.min(10, Math.max(1, parseInt(input.deviceFailureThreshold, 10) || DEFAULTS.deviceFailureThreshold));
+    await upsertSetting(db, "app_device_failure_threshold", String(v));
   }
   return getAppSettings(db);
 }

@@ -22,6 +22,8 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
   const [voipHost, setVoipHost] = useState('');
   const [voipPort, setVoipPort] = useState(5060);
   const [voipSuppressSip, setVoipSuppressSip] = useState(true);
+  const [voipFailureThreshold, setVoipFailureThreshold] = useState(3);
+  const [deviceFailureThreshold, setDeviceFailureThreshold] = useState(2);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   // Telegram & Backup
@@ -60,6 +62,8 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
         setVoipHost(g.voipHost || '');
         setVoipPort(g.voipPort ?? 5060);
         setVoipSuppressSip(g.voipSuppressSip !== false);
+        setVoipFailureThreshold(g.voipFailureThreshold ?? 3);
+        setDeviceFailureThreshold(g.deviceFailureThreshold ?? 2);
 
         setEnabled(Boolean(t.enabled));
         setHasToken(Boolean(t.hasToken));
@@ -97,6 +101,8 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
         voipHost: voipHost.trim(),
         voipPort: Number(voipPort) || 5060,
         voipSuppressSip,
+        voipFailureThreshold: Number(voipFailureThreshold) || 3,
+        deviceFailureThreshold: Number(deviceFailureThreshold) || 2,
       });
 
       const tgRes = await api.put('/settings/telegram', {
@@ -355,6 +361,39 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
                 </div>
                 <p style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
                   Quando um aparelho ou VPN ultrapassar o limite de latência configurado (ex.: 250ms), o card destaca a latência em âmbar para detectar internet lenta antes de cair.
+                </p>
+
+                <div className="form-grid-2">
+                  <div className="form-group">
+                    <label>Confirmações VoIP / SIP (anti-falso-alarme)</label>
+                    <select
+                      className="calls-select"
+                      value={voipFailureThreshold}
+                      onChange={(e) => setVoipFailureThreshold(Number(e.target.value))}
+                    >
+                      <option value={1}>1 ciclo (imediato)</option>
+                      <option value={2}>2 ciclos</option>
+                      <option value={3}>3 ciclos (padrão — ideal p/ MikroTik)</option>
+                      <option value={4}>4 ciclos</option>
+                      <option value={5}>5 ciclos</option>
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label>Confirmações Rede / Equipamentos (VPN/HTTP/NVR)</label>
+                    <select
+                      className="calls-select"
+                      value={deviceFailureThreshold}
+                      onChange={(e) => setDeviceFailureThreshold(Number(e.target.value))}
+                    >
+                      <option value={1}>1 ciclo (imediato)</option>
+                      <option value={2}>2 ciclos (padrão)</option>
+                      <option value={3}>3 ciclos</option>
+                      <option value={4}>4 ciclos</option>
+                    </select>
+                  </div>
+                </div>
+                <p style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
+                  Com 3 confirmações e checagem de 30s, o sistema aguarda ~60–90s de falha contínua antes de disparar alerta VoIP/SIP, evitando falsos positivos durante re-registro SIP e renovação de NAT UDP no MikroTik.
                 </p>
 
                 <div className="form-section sip-section" style={{ marginTop: '1rem', marginBottom: 0 }}>

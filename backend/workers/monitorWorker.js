@@ -7,6 +7,7 @@ const CONCURRENCY_LIMIT = 10;
 const MASS_OUTAGE_COOLDOWN_MS = 15 * 60 * 1000;
 let lastMassBaseAlertAt = 0;
 let lastMassVoipAlertAt = 0;
+let globalVoipFailureCount = 0;
 
 let globalVoipState = {
   enabled: false,
@@ -23,10 +24,11 @@ function getGlobalVoipStatus() {
   return { ...globalVoipState };
 }
 
-async function checkGlobalVoipServer(db) {
+async function checkGlobalVoipServer(db, options = {}) {
   try {
     const cfg = await getAppSettings(db);
     if (!cfg.voipEnabled || !cfg.voipHost) {
+      globalVoipFailureCount = 0;
       globalVoipState = {
         enabled: false,
         host: cfg.voipHost || "",
@@ -40,15 +42,41 @@ async function checkGlobalVoipServer(db) {
       return getGlobalVoipStatus();
     }
 
-    const prevStatus = globalVoipState.enabled && globalVoipState.host === cfg.voipHost
-      ? globalVoipState.status
-      : "checking";
-    const prevOfflineSince = globalVoipState.offlineSince;
+    const targetChanged =
+      !globalVoipState.enabled ||
+      globalVoipState.host !== cfg.voipHost ||
+      Number(globalVoipState.port || 5060) !== Number(cfg.voipPort || 5060);
+    if (targetChanged) {
+      globalVoipFailureCount = 0;
+    }
+
+    const prevStatus = targetChanged ? "checking" : globalVoipState.status;
+    const prevOfflineSince = targetChanged ? null : globalVoipState.offlineSince;
+    const voipThreshold = options.manual ? 1 : Math.max(1, Number(cfg.voipFailureThreshold) || 3);
 
     let res = await testDeviceVoip({ ip: cfg.voipHost, port: String(cfg.voipPort || 5060) });
     if (!res.online && prevStatus !== "offline") {
-      await new Promise((r) => setTimeout(r, 2000));
+      await new Promise((r) => setTimeout(r, 3000));
       res = await testDeviceVoip({ ip: cfg.voipHost, port: String(cfg.voipPort || 5060) });
+    }
+
+    if (res.online) {
+      globalVoipFailureCount = 0;
+    } else if (prevStatus === "online" && !options.manual) {
+      globalVoipFailureCount += 1;
+      if (globalVoipFailureCount < voipThreshold) {
+        console.log(`[Worker] Servidor VoIP Global: falha ${globalVoipFailureCount}/${voipThreshold} — aguardando confirmação`);
+        globalVoipState = {
+          ...globalVoipState,
+          enabled: true,
+          host: cfg.voipHost,
+          port: cfg.voipPort || 5060,
+          suppressSip: cfg.voipSuppressSip !== false,
+          status: "online",
+          lastChecked: new Date().toISOString(),
+        };
+        return getGlobalVoipStatus();
+      }
     }
 
     const newStatus = res.online ? "online" : "offline";
@@ -134,7 +162,13 @@ async function runMonitoringWorker(db) {
   console.log("🔄 [Worker] Iniciando ciclo de checagem dos dispositivos...");
   try {
     // 1. Checa o Servidor VoIP Global em nuvem (se habilitado)
+    const appCfg = await getAppSettings(db);
     await checkGlobalVoipServer(db);
+
+    const checkOpts = {
+      deviceFailureThreshold: appCfg.deviceFailureThreshold,
+      voipFailureThreshold: appCfg.voipFailureThreshold,
+    };
 
     const result = await db.query(
       `SELECT d.*, c.name AS condo_name
@@ -143,7 +177,7 @@ async function runMonitoringWorker(db) {
     );
     const devices = result.rows;
 
-    const results = await runWithConcurrency(devices, CONCURRENCY_LIMIT, (d) => checkDevice(db, d));
+    const results = await runWithConcurrency(devices, CONCURRENCY_LIMIT, (d) => checkDevice(db, d, checkOpts));
 
     let success = 0;
     let failed = 0;

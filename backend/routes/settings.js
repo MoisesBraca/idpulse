@@ -68,7 +68,7 @@ router.put("/general", express.json({ limit: "3mb" }), authRequired("admin"), as
 
 router.post("/voip/check", authRequired("viewer"), async (_req, res) => {
   try {
-    const voipStatus = await checkGlobalVoipServer(db);
+    const voipStatus = await checkGlobalVoipServer(db, { manual: true });
     res.json({ success: true, voipStatus });
   } catch (err) {
     res.status(500).json({ error: err.message || "Erro ao testar Servidor VoIP" });

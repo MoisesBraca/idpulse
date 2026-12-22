@@ -23,6 +23,7 @@ const handoverRoutes = require("./routes/handovers");
 const rtspRoutes = require("./routes/rtsp");
 const { authRequired } = require("./middleware/auth");
 const { stopRtspBridge } = require("./services/rtspBridge");
+const { closeVoipSocket } = require("./services/monitor");
 const { runMonitoringWorker, getGlobalVoipStatus } = require("./workers/monitorWorker");
 const { runCallWorker, getActiveCallDeviceIds, flushActiveCalls } = require("./workers/callWorker");
 const { startTelegramBot, stopTelegramBot } = require("./workers/telegramBot");
@@ -325,6 +326,7 @@ async function stopServer() {
     }
     stopTelegramBot();
     stopRtspBridge();
+    closeVoipSocket();
     await flushActiveCalls(db);
     if (serverInstance) {
       const srv = serverInstance;

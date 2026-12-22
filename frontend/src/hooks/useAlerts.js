@@ -310,9 +310,11 @@ export default function useAlerts(devices, condos, addToast, voipStatus = null) 
 
       devices.forEach(d => {
         const isVpn = d.type === 'vpn';
+        const isVoip = d.type === 'voip';
         const httpOffline = d.status === 'offline';
-        const sipOffline = !isVpn && d.sip_enabled && d.sip_registered === false;
-        const isSuppressedByVpn = !isVpn && suppressedCondoIds.has(d.condo_id);
+        const sipOffline = !isVpn && !isVoip && d.type !== 'nvr' && d.sip_enabled && d.sip_registered === false;
+        const isSuppressedByVpn = !isVpn && !isVoip && suppressedCondoIds.has(d.condo_id);
+        const isSuppressedByVoip = sipOffline && !httpOffline && voipSuppressingSip;
 
         if (httpOffline || sipOffline) {
           const serverSince = d.offline_since ? new Date(d.offline_since).getTime() : NaN;
@@ -336,15 +338,17 @@ export default function useAlerts(devices, condos, addToast, voipStatus = null) 
               silencedCondos.includes(String(d.condo_id)) ||
               silencedCondos.includes(Number(d.condo_id));
 
-            if (!isAck && !isSuppressedByVpn && now - lastAlarm >= 30000) {
+            if (!isAck && !isSuppressedByVpn && !isSuppressedByVoip && now - lastAlarm >= 30000) {
               lastAlarmAt.current[d.id] = now;
               if (!isSilenced) {
-                if (isVpn) playAlertSound('vpn');
+                if (isVpn || isVoip) playAlertSound('vpn');
                 else playAlertSound(sipOffline && !httpOffline ? 'sip' : 'http');
               }
               if (isVpn) {
                 const condoName = condoNameById[d.condo_id] || 'Local';
                 addToast('vpn', `VPN FORA HÁ ${Math.floor(elapsed / 1000)}S — ${condoName} (${d.ip})`, d.condo_id, d.id);
+              } else if (isVoip) {
+                addToast('vpn', `VOIP FORA HÁ ${Math.floor(elapsed / 1000)}S — ${d.name} (${d.ip}:${d.port || '5060'})`, d.condo_id, d.id);
               } else {
                 addToast('critical', `SINAL PERDIDO HÁ ${Math.floor(elapsed / 1000)}S: ${d.name}`, d.condo_id, d.id);
               }
@@ -368,7 +372,7 @@ export default function useAlerts(devices, condos, addToast, voipStatus = null) 
       setCriticalAlerts(newCritical);
     }, 5000);
     return () => clearInterval(interval);
-  }, [devices, acknowledgedAlerts, silencedCondos, suppressedCondoIds, condoNameById, addToast]);
+  }, [devices, acknowledgedAlerts, silencedCondos, suppressedCondoIds, voipSuppressingSip, condoNameById, addToast]);
 
   const acknowledgeAlert = (id) => {
     setAcknowledgedAlerts(prev => {

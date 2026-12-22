@@ -1,7 +1,7 @@
 const express = require("express");
 const db = require("../db");
 const { authRequired } = require("../middleware/auth");
-const { checkDevice, testDeviceSip, loginDevice, clearDeviceSession, rebootDevice, openDeviceDoor } = require("../services/monitor");
+const { checkDevice, testDeviceSip, loginDevice, clearDeviceSession, resetDeviceFailureCounters, rebootDevice, openDeviceDoor } = require("../services/monitor");
 const { logAudit } = require("../services/audit");
 const { encryptSecret } = require("../services/secrets");
 
@@ -129,6 +129,7 @@ router.put("/:id", authRequired("admin"), async (req, res) => {
     }
 
     clearDeviceSession(req.params.id);
+    resetDeviceFailureCounters(req.params.id);
     await logAudit(req, "EDITAR_DISPOSITIVO", name, `${type.toUpperCase()} • ${ip}`);
     res.json({ success: true, device: sanitizeDevice(result.rows[0]) });
   } catch (err) {
@@ -142,6 +143,7 @@ router.delete("/:id", authRequired("admin"), async (req, res) => {
     const existing = await db.query("SELECT name, ip FROM devices WHERE id=$1", [req.params.id]);
     await db.query("DELETE FROM devices WHERE id=$1", [req.params.id]);
     clearDeviceSession(req.params.id);
+    resetDeviceFailureCounters(req.params.id);
     await logAudit(req, "EXCLUIR_DISPOSITIVO", existing.rows[0]?.name || `#${req.params.id}`, existing.rows[0]?.ip || "");
     res.json({ success: true });
   } catch (err) {
@@ -186,7 +188,7 @@ router.post("/:id/refresh", authRequired("viewer"), async (req, res) => {
     if (deviceRes.rows.length === 0) {
       return res.status(404).json({ error: "Dispositivo não encontrado" });
     }
-    const device = await checkDevice(db, deviceRes.rows[0]);
+    const device = await checkDevice(db, deviceRes.rows[0], { manual: true });
     res.json({ success: true, device: sanitizeDevice(device) });
   } catch (err) {
     console.error(err);

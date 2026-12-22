@@ -1,15 +1,121 @@
 const axios = require("axios");
 const net = require("net");
 const dgram = require("dgram");
+const os = require("os");
 const crypto = require("crypto");
 const { execFile } = require("child_process");
 const { notifyTelegramEvent, notifyFlappingTelegram, formatDuration } = require("./telegram");
 const { decryptSecret } = require("./secrets");
 
 const sessionCache = new Map();
+const inFlightLogins = new Map();
+const httpFailureCounts = new Map();
+const sipFailureCounts = new Map();
 const flappingNotifiedAt = new Map();
 const FLAPPING_THRESHOLD = 4;
 const FLAPPING_WINDOW_MS = 2 * 60 * 60 * 1000;
+
+let voipUdpSocket = null;
+let voipUdpBindPromise = null;
+const pendingVoipProbes = new Map();
+
+function getLocalIpv4() {
+  const ifaces = os.networkInterfaces();
+  for (const name of Object.keys(ifaces)) {
+    for (const iface of ifaces[name] || []) {
+      if (!iface.internal && (iface.family === "IPv4" || iface.family === 4)) {
+        return iface.address;
+      }
+    }
+  }
+  return "127.0.0.1";
+}
+
+function cleanupVoipProbe(callId) {
+  const entry = pendingVoipProbes.get(callId);
+  if (!entry) return null;
+  pendingVoipProbes.delete(callId);
+  for (const t of entry.timers) clearTimeout(t);
+  return entry;
+}
+
+function resetVoipUdpSocket() {
+  voipUdpSocket = null;
+  voipUdpBindPromise = null;
+}
+
+function closeVoipSocket() {
+  for (const callId of Array.from(pendingVoipProbes.keys())) {
+    const entry = cleanupVoipProbe(callId);
+    if (entry && !entry.settled) {
+      entry.settled = true;
+      entry.resolve({ online: false, latency: null });
+    }
+  }
+  const sock = voipUdpSocket;
+  resetVoipUdpSocket();
+  if (sock) {
+    try { sock.close(); } catch { /* ignore */ }
+  }
+}
+
+function getVoipUdpSocket() {
+  if (voipUdpSocket && voipUdpBindPromise) return voipUdpBindPromise;
+
+  const sock = dgram.createSocket("udp4");
+  voipUdpSocket = sock;
+
+  sock.on("message", (msg) => {
+    const text = msg.toString("utf8");
+    if (!/^SIP\/2\.0\s+\d{3}/i.test(text)) return;
+
+    for (const [callId, entry] of pendingVoipProbes.entries()) {
+      if (text.includes(callId) || (entry.branch && text.includes(entry.branch))) {
+        cleanupVoipProbe(callId);
+        if (!entry.settled) {
+          entry.settled = true;
+          entry.resolve({ online: true, latency: Math.max(1, Date.now() - entry.lastSentAt) });
+        }
+        break;
+      }
+    }
+  });
+
+  sock.on("error", () => {
+    if (voipUdpSocket === sock) resetVoipUdpSocket();
+  });
+
+  sock.on("close", () => {
+    if (voipUdpSocket === sock) resetVoipUdpSocket();
+  });
+
+  voipUdpBindPromise = new Promise((resolve, reject) => {
+    const onBindError = (err) => {
+      if (voipUdpSocket === sock) resetVoipUdpSocket();
+      try { sock.close(); } catch { /* ignore */ }
+      reject(err);
+    };
+    sock.once("error", onBindError);
+    sock.bind(0, () => {
+      sock.removeListener("error", onBindError);
+      try { sock.unref(); } catch { /* ignore */ }
+      resolve(sock);
+    });
+  });
+
+  return voipUdpBindPromise;
+}
+
+function resetDeviceFailureCounters(deviceId) {
+  if (deviceId == null) {
+    httpFailureCounts.clear();
+    sipFailureCounts.clear();
+    return;
+  }
+  const key = String(deviceId);
+  httpFailureCounts.delete(key);
+  sipFailureCounts.delete(key);
+}
 
 function sanitizeHost(ip) {
   return String(ip || "").replace(/^https?:\/\//i, "").replace(/\/.*$/, "").trim();
@@ -87,84 +193,97 @@ function testDeviceTcp(d) {
 
 /**
  * Testa um servidor VoIP/PABX enviando pacote SIP OPTIONS via UDP (padrão porta 5060).
+ * Reutiliza um socket UDP persistente (evita flood de conntrack no MikroTik) e faz
+ * retransmissões no mesmo Call-ID/branch (RFC 3261) antes de recorrer ao fallback TCP.
  * Qualquer resposta SIP/2.0 (200, 401, 403, 404, 405...) confirma que o serviço SIP está vivo.
- * Se UDP não responder, tenta fallback TCP na mesma porta (para servidores SIP TCP/TLS).
  */
-function testDeviceVoip(d) {
+async function testDeviceVoip(d, options = {}) {
   const host = sanitizeHost(d.ip);
   const port = Number(String(d.port || "5060").replace(/[^\d]/g, "")) || 5060;
   if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
-    return Promise.resolve({ online: false, latency: null });
+    return { online: false, latency: null };
   }
 
-  return new Promise((resolve) => {
-    const t0 = Date.now();
-    let settled = false;
-    const sock = dgram.createSocket("udp4");
+  const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 4500;
+  const retryDelaysMs = Array.isArray(options.retryDelaysMs) ? options.retryDelaysMs : [1000, 2200];
+  const skipTcpFallback = Boolean(options.skipTcpFallback);
 
-    const finish = (online, latency = null) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      try { sock.close(); } catch { /* ignore */ }
-      resolve({ online, latency });
+  const fallback = async () => {
+    if (skipTcpFallback) return { online: false, latency: null };
+    return testDeviceTcp({ ip: host, port: String(port) });
+  };
+
+  let sock;
+  try {
+    sock = await getVoipUdpSocket();
+  } catch {
+    return fallback();
+  }
+
+  const localPort = sock.address().port;
+  const localIp = getLocalIpv4();
+  const branch = `z9hG4bK${crypto.randomBytes(6).toString("hex")}`;
+  const tag = crypto.randomBytes(4).toString("hex");
+  const callId = `${crypto.randomBytes(6).toString("hex")}@idpulse`;
+
+  const packet = Buffer.from(
+    [
+      `OPTIONS sip:${host}:${port} SIP/2.0`,
+      `Via: SIP/2.0/UDP ${localIp}:${localPort};branch=${branch};rport`,
+      `Max-Forwards: 70`,
+      `To: <sip:${host}:${port}>`,
+      `From: "IDPulse" <sip:monitor@idpulse.local>;tag=${tag}`,
+      `Call-ID: ${callId}`,
+      `CSeq: 1 OPTIONS`,
+      `Contact: <sip:monitor@${localIp}:${localPort}>`,
+      `Accept: application/sdp`,
+      `Content-Length: 0`,
+      "",
+      "",
+    ].join("\r\n"),
+    "utf8"
+  );
+
+  return new Promise((resolve) => {
+    const entry = {
+      resolve,
+      timers: [],
+      lastSentAt: Date.now(),
+      branch,
+      settled: false,
+    };
+    pendingVoipProbes.set(callId, entry);
+
+    const failAndFallback = () => {
+      cleanupVoipProbe(callId);
+      if (entry.settled) return;
+      entry.settled = true;
+      fallback().then(resolve);
     };
 
-    const timer = setTimeout(async () => {
-      if (settled) return;
-      settled = true;
-      try { sock.close(); } catch { /* ignore */ }
-      // Fallback TCP (ex: PABX configurado apenas em SIP TCP/TLS)
-      const tcpRes = await testDeviceTcp({ ip: host, port: String(port) });
-      resolve(tcpRes);
-    }, 3500);
-
-    sock.on("error", () => {
-      // Deixa o fallback TCP tentar caso UDP falhe imediatamente
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      try { sock.close(); } catch { /* ignore */ }
-      testDeviceTcp({ ip: host, port: String(port) }).then(resolve);
-    });
-
-    sock.on("message", (msg) => {
-      const text = msg.toString("utf8");
-      if (/^SIP\/2\.0\s+\d{3}/i.test(text)) {
-        finish(true, Math.max(1, Date.now() - t0));
+    const sendPacket = () => {
+      if (entry.settled || !voipUdpSocket || voipUdpSocket !== sock) return;
+      entry.lastSentAt = Date.now();
+      try {
+        sock.send(packet, port, host, (err) => {
+          if (err) failAndFallback();
+        });
+      } catch {
+        failAndFallback();
       }
-    });
+    };
 
-    const branch = `z9hG4bK${crypto.randomBytes(6).toString("hex")}`;
-    const tag = crypto.randomBytes(4).toString("hex");
-    const callId = `${crypto.randomBytes(6).toString("hex")}@idpulse`;
+    for (const delay of retryDelaysMs) {
+      if (delay > 0 && delay < timeoutMs) {
+        const t = setTimeout(sendPacket, delay);
+        entry.timers.push(t);
+      }
+    }
 
-    sock.bind(0, () => {
-      const localPort = sock.address().port;
-      const packet = [
-        `OPTIONS sip:${host}:${port} SIP/2.0`,
-        `Via: SIP/2.0/UDP 127.0.0.1:${localPort};branch=${branch};rport`,
-        `Max-Forwards: 70`,
-        `To: <sip:${host}:${port}>`,
-        `From: "IDPulse" <sip:monitor@idpulse.local>;tag=${tag}`,
-        `Call-ID: ${callId}`,
-        `CSeq: 1 OPTIONS`,
-        `Contact: <sip:monitor@127.0.0.1:${localPort}>`,
-        `Accept: application/sdp`,
-        `Content-Length: 0`,
-        "",
-        "",
-      ].join("\r\n");
+    const timeoutTimer = setTimeout(failAndFallback, timeoutMs);
+    entry.timers.push(timeoutTimer);
 
-      sock.send(Buffer.from(packet, "utf8"), port, host, (err) => {
-        if (err && !settled) {
-          settled = true;
-          clearTimeout(timer);
-          try { sock.close(); } catch { /* ignore */ }
-          testDeviceTcp({ ip: host, port: String(port) }).then(resolve);
-        }
-      });
-    });
+    sendPacket();
   });
 }
 
@@ -172,20 +291,32 @@ function clearDeviceSession(deviceId) {
   sessionCache.delete(String(deviceId));
 }
 
-/** Faz login no dispositivo e retorna um session token */
+/** Faz login no dispositivo e retorna um session token (com deduplicação de chamadas concorrentes) */
 async function loginDevice(d) {
-  const baseUrl = buildBaseUrl(d);
-  const url = `${baseUrl}/login.fcgi`;
-  try {
-    const res = await axios.post(url, { login: d.login, password: decryptSecret(d.senha) }, { timeout: 5000 });
-    if (res.data?.session) {
-      if (d.id != null) sessionCache.set(String(d.id), res.data.session);
-      return { success: true, session: res.data.session };
-    }
-    return { success: false, error: "Nenhum session token retornado" };
-  } catch (err) {
-    return { success: false, error: err.message };
+  const key = d.id != null ? String(d.id) : null;
+  if (key && inFlightLogins.has(key)) {
+    return inFlightLogins.get(key);
   }
+
+  const doLogin = (async () => {
+    const baseUrl = buildBaseUrl(d);
+    const url = `${baseUrl}/login.fcgi`;
+    try {
+      const res = await axios.post(url, { login: d.login, password: decryptSecret(d.senha) }, { timeout: 5000 });
+      if (res.data?.session) {
+        if (key) sessionCache.set(key, res.data.session);
+        return { success: true, session: res.data.session };
+      }
+      return { success: false, error: "Nenhum session token retornado" };
+    } catch (err) {
+      return { success: false, error: err.message };
+    } finally {
+      if (key) inFlightLogins.delete(key);
+    }
+  })();
+
+  if (key) inFlightLogins.set(key, doLogin);
+  return doLogin;
 }
 
 async function testDeviceHttp(d) {
@@ -221,6 +352,7 @@ async function fetchSipStatusWithSession(baseUrl, session) {
     registered: status === 200,
     sipStatus: status ?? -1,
     inCall: inCall ?? false,
+    queryFailed: false,
   };
 }
 
@@ -236,7 +368,7 @@ async function testDeviceSip(d, existingSession = null) {
     const loginResult = await loginDevice(d);
     if (!loginResult.success) {
       console.warn(`[SIP] Falha ao logar no dispositivo ${d.id || d.ip}: ${loginResult.error}`);
-      return { registered: false, sipStatus: -2, sipError: loginResult.error };
+      return { registered: false, sipStatus: -2, sipError: loginResult.error, queryFailed: true };
     }
     session = loginResult.session;
   }
@@ -249,17 +381,17 @@ async function testDeviceSip(d, existingSession = null) {
       clearDeviceSession(d.id);
       const relogin = await loginDevice(d);
       if (!relogin.success) {
-        return { registered: false, sipStatus: -2, sipError: relogin.error };
+        return { registered: false, sipStatus: -2, sipError: relogin.error, queryFailed: true };
       }
       try {
         return await fetchSipStatusWithSession(baseUrl, relogin.session);
       } catch (retryErr) {
         console.warn(`[SIP] Erro após relogin no dispositivo ${d.id || d.ip}: ${retryErr.message}`);
-        return { registered: false, sipStatus: -1, sipError: retryErr.message };
+        return { registered: false, sipStatus: -1, sipError: retryErr.message, queryFailed: true };
       }
     }
     console.warn(`[SIP] Erro ao consultar status do dispositivo ${d.id || d.ip}: ${err.message}`);
-    return { registered: false, sipStatus: -1, sipError: err.message };
+    return { registered: false, sipStatus: -1, sipError: err.message, queryFailed: true };
   }
 }
 
@@ -385,10 +517,16 @@ async function logTransition(db, d, newStatus, newSipRegistered, sipResult, dura
   }
 }
 
-async function checkDevice(db, d) {
+async function checkDevice(db, d, options = {}) {
   const isVpn = d.type === "vpn";
   const isNvr = d.type === "nvr";
   const isVoip = d.type === "voip";
+  const devKey = String(d.id);
+  const manual = Boolean(options.manual);
+  const deviceThreshold = manual ? 1 : Math.max(1, Number(options.deviceFailureThreshold) || 2);
+  const voipThreshold = manual ? 1 : Math.max(1, Number(options.voipFailureThreshold) || 3);
+  const retryDelayMs = options.retryDelayMs;
+
   const runProbe = () => {
     if (isVpn) return testDevicePing(d);
     if (isVoip) return testDeviceVoip(d);
@@ -398,28 +536,80 @@ async function checkDevice(db, d) {
 
   let httpResult = await runProbe();
 
-  // Rechecagem anti-falso-alarme:
-  // - VPN: aguarda 3s e confirma
-  // - Facial / Centralizadora / NVR / VoIP: aguarda 2s e confirma
+  // Rechecagem anti-falso-alarme intra-ciclo:
+  // - VPN / VoIP: aguarda 3s e confirma
+  // - Facial / Centralizadora / NVR: aguarda 2s e confirma
   if (!httpResult.online && d.status !== "offline") {
-    await new Promise((resolve) => setTimeout(resolve, isVpn ? 3000 : 2000));
+    const waitMs = Number.isFinite(retryDelayMs) ? retryDelayMs : (isVpn || isVoip ? 3000 : 2000);
+    if (waitMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
     httpResult = await runProbe();
   }
 
-  let sipResult = { registered: null, sipStatus: null };
+  let newStatus;
+  if (httpResult.online) {
+    httpFailureCounts.delete(devKey);
+    newStatus = "online";
+  } else if (d.status === "online" && !manual) {
+    const threshold = isVoip ? voipThreshold : deviceThreshold;
+    const count = (httpFailureCounts.get(devKey) || 0) + 1;
+    httpFailureCounts.set(devKey, count);
+    if (count < threshold) {
+      console.log(`[Monitor] ${d.name}: falha ${count}/${threshold} — aguardando confirmação`);
+      const touchRes = await db.query(
+        `UPDATE devices SET last_checked = NOW() WHERE id = $1 RETURNING *`,
+        [d.id]
+      );
+      return touchRes.rows[0] || d;
+    }
+    newStatus = "offline";
+  } else {
+    newStatus = "offline";
+  }
+
+  let sipResult = { registered: null, sipStatus: null, queryFailed: false };
+  let newSipRegistered = d.sip_enabled ? sipResult.registered : null;
+  let newSipStatus = d.sip_enabled ? sipResult.sipStatus : null;
 
   if (!isVpn && !isNvr && !isVoip && d.sip_enabled && httpResult.online) {
     sipResult = await testDeviceSip(d);
-    // Rechecagem anti-falso-alarme de SIP se estava registrado e falhou pela primeira vez
+    // Rechecagem anti-falso-alarme de SIP se estava registrado (ou indefinido) e falhou
     if (sipResult.registered === false && d.sip_registered !== false) {
-      await new Promise((resolve) => setTimeout(resolve, 2000));
+      const sipWaitMs = Number.isFinite(retryDelayMs)
+        ? retryDelayMs
+        : (sipResult.queryFailed || sipResult.sipStatus === 100 || sipResult.sipStatus === 0 ? 3500 : 2000);
+      if (sipWaitMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, sipWaitMs));
+      }
       sipResult = await testDeviceSip(d);
     }
-  }
 
-  const newStatus = httpResult.online ? "online" : "offline";
-  const newSipRegistered = d.sip_enabled ? sipResult.registered : null;
-  const newSipStatus = d.sip_enabled ? sipResult.sipStatus : null;
+    if (sipResult.registered === true) {
+      sipFailureCounts.delete(devKey);
+      newSipRegistered = true;
+      newSipStatus = sipResult.sipStatus;
+    } else if (sipResult.registered === false) {
+      if (d.sip_registered === true && !manual) {
+        const sipCount = (sipFailureCounts.get(devKey) || 0) + 1;
+        sipFailureCounts.set(devKey, sipCount);
+        if (sipCount < voipThreshold) {
+          console.log(`[Monitor] ${d.name} [SIP]: falha ${sipCount}/${voipThreshold} (código ${sipResult.sipStatus}) — aguardando confirmação`);
+          newSipRegistered = true;
+          newSipStatus = d.sip_status ?? 200;
+        } else {
+          newSipRegistered = false;
+          newSipStatus = sipResult.sipStatus;
+        }
+      } else if (d.sip_registered === null && sipResult.queryFailed && !manual) {
+        newSipRegistered = null;
+        newSipStatus = sipResult.sipStatus;
+      } else {
+        newSipRegistered = false;
+        newSipStatus = sipResult.sipStatus;
+      }
+    }
+  }
 
   const isNowFailing = newStatus === "offline" || (d.sip_enabled && newSipRegistered === false);
   let durationSeconds = null;
@@ -527,4 +717,17 @@ async function openDeviceDoor(d, door = 1) {
   }
 }
 
-module.exports = { loginDevice, testDeviceHttp, testDevicePing, testDeviceTcp, testDeviceVoip, testDeviceSip, checkDevice, clearDeviceSession, rebootDevice, openDeviceDoor };
+module.exports = {
+  loginDevice,
+  testDeviceHttp,
+  testDevicePing,
+  testDeviceTcp,
+  testDeviceVoip,
+  testDeviceSip,
+  checkDevice,
+  clearDeviceSession,
+  resetDeviceFailureCounters,
+  closeVoipSocket,
+  rebootDevice,
+  openDeviceDoor,
+};
