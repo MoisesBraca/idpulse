@@ -12,7 +12,7 @@ const {
 const { generateDigifortCftvPdf, generateUnifiedFinalPdf } = require("../services/pdfReport");
 const { checkDevice } = require("../services/monitor");
 const { getAppSettings } = require("../services/appSettings");
-const { sendDigifortPdfToTelegram } = require("../services/telegram");
+const { sendDigifortPdfToTelegram, sendUnifiedFinalPdfToTelegram } = require("../services/telegram");
 
 const router = express.Router();
 
@@ -25,6 +25,7 @@ function publicDigifortConfig(cfg) {
     hasPass: Boolean(cfg.pass),
     pingDvrs: cfg.pingDvrs,
     dailyPdf: cfg.dailyPdf,
+    dailyUnified: cfg.dailyUnified,
     dailyTime: cfg.dailyTime,
     dailyPartners: Array.isArray(cfg.dailyPartners) ? cfg.dailyPartners : [],
     lastDailyDate: cfg.lastDailyDate,
@@ -320,7 +321,10 @@ router.post("/telegram-now", authRequired("admin"), async (req, res) => {
       ? body.partner.trim()
       : null;
     const partnerFilters = parseListParam(body.partners);
-    const info = await sendDigifortPdfToTelegram(
+    const savedCfg = await getDigifortConfig(db);
+    const useUnified = body.unified != null ? Boolean(body.unified) : Boolean(savedCfg.dailyUnified);
+    const sender = useUnified ? sendUnifiedFinalPdfToTelegram : sendDigifortPdfToTelegram;
+    const info = await sender(
       db,
       null,
       partnerFilters.length > 0 ? null : partnerFilter,
@@ -328,7 +332,7 @@ router.post("/telegram-now", authRequired("admin"), async (req, res) => {
     );
     res.json({ success: true, ...info });
   } catch (err) {
-    res.status(400).json({ error: err.message || "Erro ao enviar PDF de CFTV no Telegram" });
+    res.status(400).json({ error: err.message || "Erro ao enviar PDF no Telegram" });
   }
 });
 

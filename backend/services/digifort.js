@@ -11,6 +11,7 @@ const DIGIFORT_KEYS = [
   "digifort_pass",
   "digifort_ping_dvrs",
   "digifort_daily_pdf",
+  "digifort_daily_unified",
   "digifort_daily_time",
   "digifort_daily_partners",
   "digifort_last_daily_date",
@@ -24,6 +25,7 @@ const DEFAULTS = {
   pass: "",
   pingDvrs: true,
   dailyPdf: false,
+  dailyUnified: false,
   dailyTime: "07:30",
   dailyPartners: [],
   lastDailyDate: "",
@@ -140,6 +142,7 @@ async function getDigifortConfig(db) {
       pass: decryptSecret(map.digifort_pass || ""),
       pingDvrs: map.digifort_ping_dvrs !== "false",
       dailyPdf: map.digifort_daily_pdf === "true",
+      dailyUnified: map.digifort_daily_unified === "true",
       dailyTime,
       dailyPartners: parseDailyPartners(map.digifort_daily_partners),
       lastDailyDate: map.digifort_last_daily_date || "",
@@ -172,6 +175,9 @@ async function saveDigifortConfig(db, input = {}) {
   }
   if (input.dailyPdf != null) {
     await upsertSetting(db, "digifort_daily_pdf", input.dailyPdf ? "true" : "false");
+  }
+  if (input.dailyUnified != null) {
+    await upsertSetting(db, "digifort_daily_unified", input.dailyUnified ? "true" : "false");
   }
   if (typeof input.dailyTime === "string") {
     const t = input.dailyTime.trim();

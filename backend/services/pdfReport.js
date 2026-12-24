@@ -1159,43 +1159,96 @@ async function generateUnifiedFinalPdf({
   };
 
   const condos = Array.isArray(data.condos) ? data.condos : [];
-  if (condos.length === 0 && (!data.unmatchedDvrs || data.unmatchedDvrs.length === 0)) {
+  const unmatched = Array.isArray(data.unmatchedDvrs) ? data.unmatchedDvrs : [];
+
+  if (condos.length === 0 && unmatched.length === 0) {
     drawSectionTitle(doc, "Nenhum condomínio ou DVR encontrado para os filtros selecionados");
-  } else {
-    const distinctPartners = new Set(condos.map((c) => (c.partner || "").trim().toLowerCase()));
-    if (groupByPartner && distinctPartners.size > 1) {
-      const groupMap = new Map();
-      for (const c of condos) {
-        const cleanP = (c.partner || "").trim();
-        const key = cleanP ? cleanP.toLowerCase() : "__none__";
-        const label = cleanP ? `Parceiro: ${cleanP}` : "Próprios / Sem Parceiro";
-        if (!groupMap.has(key)) groupMap.set(key, { key, label, isUnassigned: !cleanP, list: [] });
-        groupMap.get(key).list.push(c);
+  } else if (groupByPartner) {
+    const groupMap = new Map();
+    const ensureGroup = (rawPartner) => {
+      const cleanP = String(rawPartner || "").trim();
+      const key = cleanP ? cleanP.toLowerCase() : "__none__";
+      const label = cleanP ? `Parceiro: ${cleanP}` : "Próprios / Sem Parceiro";
+      if (!groupMap.has(key)) {
+        groupMap.set(key, { key, label, isUnassigned: !cleanP, condos: [], extraDvrs: [] });
       }
-      const groups = Array.from(groupMap.values()).sort((a, b) => {
-        if (a.isUnassigned !== b.isUnassigned) return a.isUnassigned ? 1 : -1;
-        return a.label.localeCompare(b.label, "pt-BR");
-      });
-      for (const grp of groups) {
-        if (doc.y > doc.page.height - 190) {
+      return groupMap.get(key);
+    };
+
+    for (const c of condos) ensureGroup(c.partner).condos.push(c);
+    for (const d of unmatched) ensureGroup(d.partner).extraDvrs.push(d);
+
+    const groups = Array.from(groupMap.values()).sort((a, b) => {
+      if (a.isUnassigned !== b.isUnassigned) return a.isUnassigned ? 1 : -1;
+      return a.label.localeCompare(b.label, "pt-BR");
+    });
+
+    for (const grp of groups) {
+      if (doc.y > doc.page.height - 190) {
+        doc.addPage();
+        doc.y = 44;
+      }
+
+      const parts = [];
+      if (grp.condos.length > 0) parts.push(`${grp.condos.length} condomínio${grp.condos.length !== 1 ? "s" : ""}`);
+      if (grp.extraDvrs.length > 0) parts.push(`${grp.extraDvrs.length} DVR${grp.extraDvrs.length !== 1 ? "s" : ""} avulso${grp.extraDvrs.length !== 1 ? "s" : ""}`);
+
+      // Faixa de seção do Parceiro (sempre exibida quando groupByPartner=true, mesmo com 1 parceiro)
+      const px = 40;
+      const pw = doc.page.width - 80;
+      const py = doc.y;
+      doc.save();
+      doc
+        .fillColor(COLORS.navy)
+        .font("Helvetica-Bold")
+        .fontSize(10.5)
+        .text(grp.label.toUpperCase(), px, py, { width: pw - 160, height: 14, lineBreak: false, ellipsis: true });
+      doc
+        .fillColor(COLORS.muted)
+        .font("Helvetica-Bold")
+        .fontSize(8)
+        .text(parts.join(" • "), px + pw - 155, py + 2, { width: 155, height: 12, align: "right", lineBreak: false, ellipsis: true });
+      doc
+        .moveTo(px, py + 16)
+        .lineTo(px + pw, py + 16)
+        .lineWidth(1.5)
+        .strokeColor(COLORS.primary)
+        .stroke();
+      doc.restore();
+      doc.y = py + 24;
+
+      for (const condo of grp.condos) renderCondoSection(condo);
+
+      if (grp.extraDvrs.length > 0) {
+        if (doc.y > doc.page.height - 115) {
           doc.addPage();
           doc.y = 44;
         }
-        drawSectionTitle(doc, `${grp.label}  —  ${grp.list.length} condomínio${grp.list.length !== 1 ? "s" : ""}`);
-        for (const condo of grp.list) renderCondoSection(condo);
+        doc
+          .fillColor("#b45309")
+          .font("Helvetica-Bold")
+          .fontSize(7.4)
+          .text(
+            `DVRs / NVRs ADICIONAIS DO PARCEIRO (SEM CONDOMÍNIO VINCULADO) — ${grp.extraDvrs.length} DVR${grp.extraDvrs.length !== 1 ? "s" : ""}`,
+            40,
+            doc.y,
+            { width: doc.page.width - 80, height: 11, lineBreak: false, ellipsis: true }
+          );
+        doc.y += 12;
+        drawTable(doc, cftvCols, formatDvrRowsForPdf(grp.extraDvrs));
+        doc.y += 14;
       }
-    } else {
-      for (const condo of condos) renderCondoSection(condo);
     }
-  }
-
-  if (Array.isArray(data.unmatchedDvrs) && data.unmatchedDvrs.length > 0) {
-    if (doc.y > doc.page.height - 135) {
-      doc.addPage();
-      doc.y = 44;
+  } else {
+    for (const condo of condos) renderCondoSection(condo);
+    if (unmatched.length > 0) {
+      if (doc.y > doc.page.height - 135) {
+        doc.addPage();
+        doc.y = 44;
+      }
+      drawSectionTitle(doc, `Outros DVRs (Digifort — sem condomínio vinculado)  —  ${unmatched.length} DVR${unmatched.length !== 1 ? "s" : ""}`);
+      drawTable(doc, cftvCols, formatDvrRowsForPdf(unmatched));
     }
-    drawSectionTitle(doc, `Outros DVRs (Digifort — sem condomínio vinculado)  —  ${data.unmatchedDvrs.length} DVR${data.unmatchedDvrs.length !== 1 ? "s" : ""}`);
-    drawTable(doc, cftvCols, formatDvrRowsForPdf(data.unmatchedDvrs));
   }
 
   addFooters(doc, companyName);

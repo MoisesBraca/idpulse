@@ -522,6 +522,131 @@ async function sendDigifortPdfToTelegram(db, targetChatId = null, partnerFilter 
   return { filename, summary: s };
 }
 
+async function sendUnifiedFinalPdfToTelegram(db, targetChatId = null, partnerFilter = null, partnerFilters = null) {
+  const { runDigifortCheck, getDigifortConfig, assembleUnifiedFinalReport } = require("./digifort");
+  const { generateUnifiedFinalPdf } = require("./pdfReport");
+  const { getAppSettings } = require("./appSettings");
+  const { checkDevice } = require("./monitor");
+
+  const cfg = await getTelegramConfig(db);
+  if (!cfg.botToken) throw new Error("Bot Token do Telegram não configurado.");
+  const destinations = targetChatId ? [String(targetChatId)] : cfg.chatIds;
+  if (destinations.length === 0) throw new Error("Chat ID do Telegram não configurado.");
+
+  const digiCfg = await getDigifortConfig(db);
+  const explicitFilters = Array.isArray(partnerFilters) && partnerFilters.length > 0
+    ? partnerFilters
+    : (!partnerFilter && Array.isArray(digiCfg.dailyPartners) && digiCfg.dailyPartners.length > 0
+        ? digiCfg.dailyPartners
+        : null);
+
+  let condos = (await db.query("SELECT * FROM condos ORDER BY name")).rows;
+  if (explicitFilters && explicitFilters.length > 0) {
+    const pSet = new Set(explicitFilters.map((p) => p.toLowerCase()));
+    const incNone = pSet.has("__none__");
+    condos = condos.filter((c) => {
+      const cp = String(c.partner || "").trim().toLowerCase();
+      return cp ? pSet.has(cp) : incNone;
+    });
+  } else if (partnerFilter) {
+    condos = condos.filter(
+      (c) => String(c.partner || "").trim().toLowerCase() === partnerFilter.toLowerCase()
+    );
+  }
+
+  const condoIds = new Set(condos.map((c) => Number(c.id)));
+  let devices = (await db.query("SELECT * FROM devices ORDER BY type, name")).rows
+    .filter((d) => condoIds.has(Number(d.condo_id)));
+
+  if (devices.length > 0) {
+    const condoNameById = new Map(condos.map((c) => [c.id, c.name]));
+    const updated = [];
+    let idx = 0;
+    const workers = Array.from({ length: Math.min(12, devices.length) }, async () => {
+      while (idx < devices.length) {
+        const cur = idx++;
+        const dev = { ...devices[cur], condo_name: condoNameById.get(devices[cur].condo_id) || "" };
+        try {
+          updated[cur] = (await checkDevice(db, dev)) || dev;
+        } catch {
+          updated[cur] = dev;
+        }
+      }
+    });
+    await Promise.all(workers);
+    devices = updated;
+  }
+
+  const orderWeight = { vpn: 0, voip: 1, facial: 2, centralizadora: 3, nvr: 4 };
+  const condosData = condos.map((c) => ({
+    id: c.id,
+    name: c.name,
+    city: c.city || "",
+    partner: c.partner || "",
+    devices: devices
+      .filter((d) => Number(d.condo_id) === Number(c.id))
+      .sort((a, b) => (orderWeight[a.type] ?? 9) - (orderWeight[b.type] ?? 9))
+      .map(({ senha: _ignored, ...safe }) => safe),
+  }));
+
+  let digifortData = null;
+  let digifortError = null;
+  if (digiCfg.host) {
+    try {
+      digifortData = await runDigifortCheck(db, {
+        doPing: digiCfg.pingDvrs,
+        partnerFilter: explicitFilters ? null : (partnerFilter || null),
+        partnerFilters: explicitFilters,
+        includeIgnored: false,
+      });
+    } catch (err) {
+      digifortError = err.message || "Falha ao consultar Digifort";
+    }
+  }
+
+  const unifiedData = assembleUnifiedFinalReport({
+    condosData,
+    digifortData,
+    digifortError,
+    onlyIssues: false,
+  });
+
+  const appCfg = await getAppSettings(db);
+  let scopeLabel = "Todos os parceiros";
+  if (explicitFilters && explicitFilters.length > 0) {
+    scopeLabel = explicitFilters.length === 1
+      ? (explicitFilters[0] === "__none__" ? "Próprios / Sem Parceiro" : `Parceiro: ${explicitFilters[0]}`)
+      : `${explicitFilters.length} parceiros selecionados`;
+  } else if (partnerFilter) {
+    scopeLabel = partnerFilter === "__none__" ? "Próprios / Sem Parceiro" : `Parceiro: ${partnerFilter}`;
+  }
+
+  const pdfBuf = await generateUnifiedFinalPdf({
+    unifiedData,
+    scopeLabel,
+    liveChecked: true,
+    showIp: false,
+    groupByPartner: true,
+    companyName: appCfg.companyName,
+    customLogoBase64: appCfg.companyLogoBase64,
+  });
+
+  const s = unifiedData.summary || {};
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const filename = `relatorio_final_acesso_cftv_${dateTag}.pdf`;
+  const caption = [
+    `📋 <b>Relatório Final Diário — Acesso e CFTV (Separado por Parceiro)</b>`,
+    `🏢 Condomínios: ${s.condosCount || 0} • 🔐 Acesso: ${s.accessOk || 0}/${s.accessTotal || 0} OK`,
+    `🎥 CFTV (Digifort): ${s.dvrsTotal || 0} DVRs • 📷 ${s.camerasOk || 0}/${s.camerasTotal || 0} câmeras OK`,
+    (s.pendingCount || 0) > 0 ? `⚠️ Pendências: ${s.pendingCount}` : `✅ Tudo operacional`,
+  ].join("\n");
+
+  for (const cid of destinations) {
+    await sendTelegramDocument(cfg.botToken, cid, pdfBuf, filename, caption);
+  }
+  return { filename, summary: s, unified: true };
+}
+
 async function checkDailyDigifortPdfReport(db) {
   try {
     const { getDigifortConfig } = require("./digifort");
@@ -543,9 +668,13 @@ async function checkDailyDigifortPdfReport(db) {
 
     dailyDigifortPdfRunning = true;
     try {
-      await sendDigifortPdfToTelegram(db);
+      if (digiCfg.dailyUnified) {
+        await sendUnifiedFinalPdfToTelegram(db);
+      } else {
+        await sendDigifortPdfToTelegram(db);
+      }
       await upsertSetting(db, "digifort_last_daily_date", today);
-      console.log(`✅ [PDF Diário Digifort] Relatório CFTV enviado (${today} ${digiCfg.dailyTime}).`);
+      console.log(`✅ [PDF Diário Digifort] Relatório ${digiCfg.dailyUnified ? "Final Unificado" : "CFTV"} enviado (${today} ${digiCfg.dailyTime}).`);
     } finally {
       dailyDigifortPdfRunning = false;
     }
@@ -567,6 +696,7 @@ module.exports = {
   sendStatusReportPdfToTelegram,
   checkDailyStatusPdfReport,
   sendDigifortPdfToTelegram,
+  sendUnifiedFinalPdfToTelegram,
   checkDailyDigifortPdfReport,
   notifyTelegramEvent,
   notifyFlappingTelegram,

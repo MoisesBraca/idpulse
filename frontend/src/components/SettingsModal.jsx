@@ -35,6 +35,7 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
   const [digifortHasPass, setDigifortHasPass] = useState(false);
   const [digifortPingDvrs, setDigifortPingDvrs] = useState(true);
   const [digifortDailyPdf, setDigifortDailyPdf] = useState(false);
+  const [digifortDailyUnified, setDigifortDailyUnified] = useState(false);
   const [digifortDailyTime, setDigifortDailyTime] = useState('07:30');
   const [digifortDailyPartners, setDigifortDailyPartners] = useState([]);
   const [availablePartners, setAvailablePartners] = useState([]);
@@ -95,6 +96,7 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
         setDigifortHasPass(Boolean(dc.hasPass));
         setDigifortPingDvrs(dc.pingDvrs !== false);
         setDigifortDailyPdf(Boolean(dc.dailyPdf));
+        setDigifortDailyUnified(Boolean(dc.dailyUnified));
         setDigifortDailyTime(dc.dailyTime || '07:30');
         setDigifortDailyPartners(Array.isArray(dc.dailyPartners) ? dc.dailyPartners : []);
         setDigifortLastDailyDate(dc.lastDailyDate || '');
@@ -157,6 +159,7 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
         pass: digifortPass || undefined,
         pingDvrs: digifortPingDvrs,
         dailyPdf: digifortDailyPdf,
+        dailyUnified: digifortDailyUnified,
         dailyTime: digifortDailyTime,
         dailyPartners: digifortDailyPartners,
       });
@@ -245,14 +248,19 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
     setSendingDigifortPdf(true);
     setFeedback(null);
     try {
-      const { data } = await api.post('/digifort/telegram-now');
+      const { data } = await api.post('/digifort/telegram-now', {
+        unified: digifortDailyUnified,
+        partners: digifortDailyPartners,
+      });
       const s = data?.summary || {};
       setFeedback({
         type: 'ok',
-        text: `PDF CFTV enviado no Telegram (${s.workingCameras || 0}/${s.activeCameras || 0} câmeras OK)!`,
+        text: data?.unified
+          ? `Relatório Final Unificado enviado no Telegram (${s.condosCount || 0} condomínios • ${s.camerasOk || 0}/${s.camerasTotal || 0} câm OK)!`
+          : `PDF CFTV enviado no Telegram (${s.workingCameras || 0}/${s.activeCameras || 0} câmeras OK)!`,
       });
     } catch (err) {
-      setFeedback({ type: 'error', text: err.response?.data?.error || 'Falha ao enviar PDF CFTV.' });
+      setFeedback({ type: 'error', text: err.response?.data?.error || 'Falha ao enviar PDF no Telegram.' });
     } finally {
       setSendingDigifortPdf(false);
     }
@@ -818,6 +826,17 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
                           </span>
                         )}
                       </div>
+
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.78rem', color: 'var(--text)', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={digifortDailyUnified}
+                          onChange={(e) => setDigifortDailyUnified(e.target.checked)}
+                        />
+                        <span>
+                          <strong>Relatório Final Unificado</strong> — incluir VPN, Faciais/SIP e Controladoras junto com o CFTV, tudo separado por Parceiro
+                        </span>
+                      </label>
 
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem', alignItems: 'center' }}>
                         <span style={{ fontSize: '0.74rem', color: 'var(--muted)' }}>

@@ -5,6 +5,7 @@ const {
   sendDatabaseBackupToTelegram,
   sendExecutivePdfToTelegram,
   sendDigifortPdfToTelegram,
+  sendUnifiedFinalPdfToTelegram,
   formatDuration,
   escapeHtml,
 } = require("../services/telegram");
@@ -205,6 +206,7 @@ async function handleIncomingMessage(db, botToken, chatId, text) {
       `• /picos — ligações e horário de pico de hoje`,
       `• /pdf — receber o relatório PDF executivo (7 dias)`,
       `• /cftv — receber o relatório PDF de DVRs e câmeras (Digifort)`,
+      `• /final — receber o relatório final unificado (Acesso + CFTV por parceiro)`,
       `• /backup — enviar cópia do banco SQLite agora`,
     ].join("\n");
   } else if (cmd === "/status" || cmd.includes("status")) {
@@ -230,6 +232,13 @@ async function handleIncomingMessage(db, botToken, chatId, text) {
       return;
     } catch (err) {
       reply = `⚠️ Não foi possível gerar/enviar o PDF de CFTV: ${escapeHtml(err.message)}`;
+    }
+  } else if (cmd === "/final" || cmd.includes("relatorio final")) {
+    try {
+      await sendUnifiedFinalPdfToTelegram(db, chatId);
+      return;
+    } catch (err) {
+      reply = `⚠️ Não foi possível gerar/enviar o Relatório Final: ${escapeHtml(err.message)}`;
     }
   } else if (cmd === "/backup" || cmd.includes("backup")) {
     try {

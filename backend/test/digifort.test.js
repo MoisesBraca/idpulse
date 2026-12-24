@@ -350,10 +350,43 @@ test("generateUnifiedFinalPdf gera PDF válido sem IP quando showIp=false", asyn
     scopeLabel: "Parceiro: FoxProtege",
     liveChecked: true,
     showIp: true,
+    groupByPartner: true,
     companyName: "Grupo FOX Protege",
   });
   assert.ok(Buffer.isBuffer(bufWithIp) && bufWithIp.length > 1000);
   assert.equal(bufWithIp.subarray(0, 5).toString("latin1"), "%PDF-");
+
+  // Com 1 único parceiro + DVR avulso do mesmo parceiro, mantém faixa do parceiro e renderiza sem erro
+  const withExtra = assembleUnifiedFinalReport({
+    condosData: [
+      {
+        id: 1,
+        name: "Residencial Quality",
+        city: "Sorocaba",
+        partner: "FoxProtege",
+        devices: [
+          { id: 10, type: "vpn", name: "MikroTik", ip: "10.8.0.14", port: "0", status: "online", latency: 14 },
+        ],
+      },
+    ],
+    digifortData: {
+      pingExecuted: true,
+      dvrs: [
+        { dvrKey: "pr - quality dvr1", dvrName: "PR - Quality DVR1", partner: "FoxProtege", condoId: 1, portariaType: "PR", connectionType: "cloud", pingOnline: null, pingLatency: null, activeCameras: 10, workingCameras: 10, offlineCameras: 0, status: "ok", failingCameras: [], ignored: false },
+        { dvrKey: "pf - avulso fox", dvrName: "PF - Avulso Fox", partner: "FoxProtege", condoId: null, portariaType: "PF", connectionType: "cloud", pingOnline: null, pingLatency: null, activeCameras: 4, workingCameras: 2, offlineCameras: 2, status: "partial", failingCameras: [{ shortLabel: "CAM 01", inactiveSeconds: 1200 }], ignored: false },
+      ],
+    },
+  });
+  const bufGrouped = await generateUnifiedFinalPdf({
+    unifiedData: withExtra,
+    scopeLabel: "Parceiro: FoxProtege",
+    liveChecked: true,
+    showIp: false,
+    groupByPartner: true,
+    companyName: "Grupo FOX Protege",
+  });
+  assert.ok(Buffer.isBuffer(bufGrouped) && bufGrouped.length > 1000);
+  assert.equal(bufGrouped.subarray(0, 5).toString("latin1"), "%PDF-");
 });
 
 test("checkDevicesCallStatusNow fecha chamada encerrada e preserva estado em queryFailed", async () => {

@@ -43,6 +43,7 @@ export default function PartnerReportModal({
   const [selectedIds, setSelectedIds] = useState(() => condos.map((c) => c.id));
   const [liveCheck, setLiveCheck] = useState(true);
   const [includeDigifort, setIncludeDigifort] = useState(true);
+  const [groupByPartner, setGroupByPartner] = useState(true);
   const [showIp, setShowIp] = useState(false);
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [loadingPdf, setLoadingPdf] = useState(false);
@@ -150,7 +151,7 @@ export default function PartnerReportModal({
               pingDvrs: true,
               showIp,
               onlyIssues,
-              groupByPartner: !partner,
+              groupByPartner,
             },
             { responseType: 'blob' }
           )
@@ -698,14 +699,18 @@ export default function PartnerReportModal({
               </div>
 
               {includeDigifort && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1rem', fontSize: '0.78rem', color: 'var(--muted-light)', paddingLeft: '0.25rem' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.85rem', fontSize: '0.78rem', color: 'var(--muted-light)', paddingLeft: '0.25rem' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={groupByPartner} onChange={(e) => setGroupByPartner(e.target.checked)} />
+                    Separar seções por Parceiro
+                  </label>
                   <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }}>
                     <input type="checkbox" checked={showIp} onChange={(e) => setShowIp(e.target.checked)} />
-                    Mostrar IP dos equipamentos de acesso
+                    Mostrar IP (acesso)
                   </label>
                   <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }}>
                     <input type="checkbox" checked={onlyIssues} onChange={(e) => setOnlyIssues(e.target.checked)} />
-                    Somente condomínios com pendências
+                    Só com pendências
                   </label>
                 </div>
               )}
