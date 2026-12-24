@@ -265,9 +265,10 @@ async function startServer(customPort) {
   await migrateSecrets(db);
   await closeStaleCalls(db);
   await syncLicenseWithServer(db).catch((err) => console.warn("[License] Aviso inicial:", err.message));
+  const licenseSyncMs = Math.max(15, Number(process.env.LICENSE_SYNC_INTERVAL_SEC) || 30) * 1000;
   licenseTimer = setInterval(() => {
     syncLicenseWithServer(db).catch((err) => console.warn("[License] Aviso sync:", err.message));
-  }, 15 * 60 * 1000);
+  }, licenseSyncMs);
 
   const app = createApp();
 

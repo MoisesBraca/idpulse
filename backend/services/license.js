@@ -279,11 +279,32 @@ async function syncLicenseWithServer(db, opts = {}) {
     }
 
     const payload = JSON.parse(res.data.payloadStr);
-    await upsertSetting(db, "license_key", licenseKey);
-    await upsertSetting(db, "license_server_url", serverUrl);
-    await upsertSetting(db, "license_cached_payload", res.data.payloadStr);
-    await upsertSetting(db, "license_cached_signature", res.data.signature);
-    await upsertSetting(db, "license_last_verified_at", String(Date.now()));
+    let prevCached = null;
+    try {
+      prevCached = settingsMap.license_cached_payload ? JSON.parse(settingsMap.license_cached_payload) : null;
+    } catch {
+      prevCached = null;
+    }
+    const lastSavedMs = Number(settingsMap.license_last_verified_at || 0);
+    const sameContent =
+      settingsMap.license_key === licenseKey &&
+      settingsMap.license_server_url === serverUrl &&
+      prevCached &&
+      prevCached.status === payload.status &&
+      prevCached.clientName === payload.clientName &&
+      prevCached.message === payload.message &&
+      prevCached.expiresAt === payload.expiresAt &&
+      JSON.stringify(prevCached.features || {}) === JSON.stringify(payload.features || {}) &&
+      JSON.stringify(prevCached.limits || {}) === JSON.stringify(payload.limits || {});
+
+    const shouldPersist = !sameContent || !lastSavedMs || Date.now() - lastSavedMs > 10 * 60 * 1000;
+    if (shouldPersist) {
+      await upsertSetting(db, "license_key", licenseKey);
+      await upsertSetting(db, "license_server_url", serverUrl);
+      await upsertSetting(db, "license_cached_payload", res.data.payloadStr);
+      await upsertSetting(db, "license_cached_signature", res.data.signature);
+      await upsertSetting(db, "license_last_verified_at", String(Date.now()));
+    }
 
     return applyPayloadToState(payload, { serverUrl, offlineMode: false, enforced });
   } catch (err) {

@@ -114,13 +114,33 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    api.get('/license/status')
-      .then(({ data }) => {
-        if (!cancelled && data?.license) setBootLicense(data.license);
-      })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, []);
+    const fetchStatus = () => {
+      api.get('/license/status')
+        .then(({ data }) => {
+          if (cancelled || !data?.license) return;
+          const lic = data.license;
+          setBootLicense(lic);
+          setLicenseInfo(lic);
+          if (lic.enforced) {
+            const f = lic.features || {};
+            if (f.sip_calls === false) setViewMode((v) => (v === 'calls' ? 'condos' : v));
+            if (f.agents === false) setViewMode((v) => (v === 'agents' ? 'condos' : v));
+            if (f.tv_mode === false) setTvMode(false);
+            if (f.partner_reports === false) setShowPartnerReportModal(false);
+            if (f.handover === false) setShowHandoverModal(false);
+            if (f.rtsp_popup === false) setVideoPopups([]);
+          }
+        })
+        .catch(() => {});
+    };
+    fetchStatus();
+    // Reconsulta a cada 15s para refletir privilégios/desbloqueios automaticamente
+    const id = setInterval(fetchStatus, 15000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [setLicenseInfo, setViewMode]);
   const MAX_VIDEO_POPUPS = 3;
   const [updateState, setUpdateState] = useState({ status: 'idle', version: null, percent: 0, error: null });
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
