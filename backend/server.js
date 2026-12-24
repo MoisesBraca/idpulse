@@ -22,7 +22,16 @@ const partnerRoutes = require("./routes/partners");
 const handoverRoutes = require("./routes/handovers");
 const rtspRoutes = require("./routes/rtsp");
 const digifortRoutes = require("./routes/digifort");
+const licenseRoutes = require("./routes/license");
 const { authRequired } = require("./middleware/auth");
+const {
+  syncLicenseWithServer,
+  getLicenseState,
+  licenseGuardMiddleware,
+  featureRequired,
+  isLicenseActive,
+  hasFeature,
+} = require("./services/license");
 const { stopRtspBridge } = require("./services/rtspBridge");
 const { closeVoipSocket } = require("./services/monitor");
 const { runMonitoringWorker, getGlobalVoipStatus } = require("./workers/monitorWorker");
@@ -108,21 +117,22 @@ function createApp() {
   const frontendDist = process.env.FRONTEND_DIST_PATH || path.join(__dirname, "../frontend/dist");
   app.use(express.static(frontendDist));
 
+  app.use("/api/license", licenseRoutes);
   app.use("/api", authRoutes);
-  app.use("/api/users", userRoutes);
-  app.use("/api/condos", condoRoutes);
-  app.use("/api/devices", deviceRoutes);
-  app.use("/api/events", eventRoutes);
-  app.use("/api/settings", settingsRoutes);
-  app.use("/api/calls", callRoutes);
-  app.use("/api/audit", auditRoutes);
-  app.use("/api/agents", agentRoutes);
-  app.use("/api/partners", partnerRoutes);
-  app.use("/api/handovers", handoverRoutes);
-  app.use("/api/rtsp", rtspRoutes);
-  app.use("/api/digifort", digifortRoutes);
+  app.use("/api/users", licenseGuardMiddleware, userRoutes);
+  app.use("/api/condos", licenseGuardMiddleware, condoRoutes);
+  app.use("/api/devices", licenseGuardMiddleware, deviceRoutes);
+  app.use("/api/events", licenseGuardMiddleware, eventRoutes);
+  app.use("/api/settings", licenseGuardMiddleware, settingsRoutes);
+  app.use("/api/calls", licenseGuardMiddleware, featureRequired("sip_calls"), callRoutes);
+  app.use("/api/audit", licenseGuardMiddleware, auditRoutes);
+  app.use("/api/agents", licenseGuardMiddleware, featureRequired("agents"), agentRoutes);
+  app.use("/api/partners", licenseGuardMiddleware, featureRequired("partner_reports"), partnerRoutes);
+  app.use("/api/handovers", licenseGuardMiddleware, featureRequired("handover"), handoverRoutes);
+  app.use("/api/rtsp", licenseGuardMiddleware, featureRequired("rtsp_popup"), rtspRoutes);
+  app.use("/api/digifort", licenseGuardMiddleware, featureRequired("digifort"), digifortRoutes);
 
-  app.get("/api/data", authRequired("viewer"), async (req, res) => {
+  app.get("/api/data", authRequired("viewer"), licenseGuardMiddleware, async (req, res) => {
     try {
       const condos = await db.query("SELECT * FROM condos ORDER BY created_at");
       const devicesRes = await db.query(`SELECT ${DEVICE_PUBLIC_COLUMNS} FROM devices ORDER BY created_at`);
@@ -152,6 +162,7 @@ function createApp() {
         agents: agentsRes.rows,
         partners: partnersRes.rows,
         voipStatus: getGlobalVoipStatus(),
+        license: getLicenseState(),
         settings: {
           concurrentAlertThreshold: appCfg.concurrentAlertThreshold,
           highLatencyMs: appCfg.highLatencyMs,
@@ -194,6 +205,7 @@ let monitorTimer = null;
 let callTimer = null;
 let prunerTimer = null;
 let backupTimer = null;
+let licenseTimer = null;
 let stoppingPromise = null;
 
 /**
@@ -252,6 +264,10 @@ async function startServer(customPort) {
   await initDatabase();
   await migrateSecrets(db);
   await closeStaleCalls(db);
+  await syncLicenseWithServer(db).catch((err) => console.warn("[License] Aviso inicial:", err.message));
+  licenseTimer = setInterval(() => {
+    syncLicenseWithServer(db).catch((err) => console.warn("[License] Aviso sync:", err.message));
+  }, 15 * 60 * 1000);
 
   const app = createApp();
 
@@ -294,16 +310,17 @@ async function startServer(customPort) {
   prunerTimer = setInterval(() => runLogPruning(db), 24 * 60 * 60 * 1000);
 
   startTelegramBot(db);
-  checkDailyTelegramBackup(db).catch(() => {});
-  checkWeeklyPdfReport(db).catch(() => {});
-  checkDailyStatusPdfReport(db).catch(() => {});
-  checkDailyDigifortPdfReport(db).catch(() => {});
-  backupTimer = setInterval(() => {
+  const runScheduledTelegramJobs = () => {
+    if (!isLicenseActive() || !hasFeature("telegram")) return;
     checkDailyTelegramBackup(db).catch(() => {});
     checkWeeklyPdfReport(db).catch(() => {});
     checkDailyStatusPdfReport(db).catch(() => {});
-    checkDailyDigifortPdfReport(db).catch(() => {});
-  }, 5 * 60 * 1000);
+    if (hasFeature("digifort")) {
+      checkDailyDigifortPdfReport(db).catch(() => {});
+    }
+  };
+  runScheduledTelegramJobs();
+  backupTimer = setInterval(runScheduledTelegramJobs, 5 * 60 * 1000);
 
   return { server: serverInstance, port: PORT };
 }
@@ -327,6 +344,10 @@ async function stopServer() {
     if (backupTimer) {
       clearInterval(backupTimer);
       backupTimer = null;
+    }
+    if (licenseTimer) {
+      clearInterval(licenseTimer);
+      licenseTimer = null;
     }
     stopTelegramBot();
     stopRtspBridge();

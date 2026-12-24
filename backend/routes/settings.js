@@ -16,6 +16,7 @@ const { getAppSettings, saveAppSettings } = require("../services/appSettings");
 const { checkGlobalVoipServer } = require("../workers/monitorWorker");
 const { logAudit } = require("../services/audit");
 const { encryptSecret, decryptBuffer, migrateSecrets } = require("../services/secrets");
+const { featureRequired } = require("../services/license");
 
 const router = express.Router();
 
@@ -93,7 +94,7 @@ router.get("/telegram", authRequired("admin"), async (_req, res) => {
   }
 });
 
-router.put("/telegram", authRequired("admin"), async (req, res) => {
+router.put("/telegram", authRequired("admin"), featureRequired("telegram"), async (req, res) => {
   const enabled = Boolean(req.body.enabled);
   const botToken = typeof req.body.botToken === "string" ? req.body.botToken.trim() : "";
   const chatId = typeof req.body.chatId === "string" ? req.body.chatId.trim() : "";
@@ -142,7 +143,7 @@ router.put("/telegram", authRequired("admin"), async (req, res) => {
   }
 });
 
-router.post("/telegram/test", authRequired("admin"), async (req, res) => {
+router.post("/telegram/test", authRequired("admin"), featureRequired("telegram"), async (req, res) => {
   try {
     const saved = await getTelegramConfig(db);
     const botToken = (typeof req.body.botToken === "string" && req.body.botToken.trim()) || saved.botToken;
@@ -167,7 +168,7 @@ router.post("/telegram/test", authRequired("admin"), async (req, res) => {
   }
 });
 
-router.post("/telegram/backup-now", authRequired("admin"), async (_req, res) => {
+router.post("/telegram/backup-now", authRequired("admin"), featureRequired("telegram"), async (_req, res) => {
   try {
     const info = await sendDatabaseBackupToTelegram(db);
     res.json({ success: true, ...info });
@@ -176,7 +177,7 @@ router.post("/telegram/backup-now", authRequired("admin"), async (_req, res) => 
   }
 });
 
-router.post("/telegram/pdf-now", authRequired("admin"), async (_req, res) => {
+router.post("/telegram/pdf-now", authRequired("admin"), featureRequired("telegram"), async (_req, res) => {
   try {
     const info = await sendExecutivePdfToTelegram(db, 7);
     res.json({ success: true, ...info });
@@ -185,7 +186,7 @@ router.post("/telegram/pdf-now", authRequired("admin"), async (_req, res) => {
   }
 });
 
-router.post("/telegram/status-pdf-now", authRequired("admin"), async (_req, res) => {
+router.post("/telegram/status-pdf-now", authRequired("admin"), featureRequired("telegram"), async (_req, res) => {
   try {
     const info = await sendStatusReportPdfToTelegram(db);
     res.json({ success: true, ...info });

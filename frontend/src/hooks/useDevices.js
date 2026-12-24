@@ -7,6 +7,7 @@ export default function useDevices(token, addToast) {
   const [agents, setAgents] = useState([]);
   const [partners, setPartners] = useState([]);
   const [voipStatus, setVoipStatus] = useState(null);
+  const [licenseInfo, setLicenseInfo] = useState(null);
   const [appSettings, setAppSettings] = useState({
     concurrentAlertThreshold: 3,
     highLatencyMs: 250,
@@ -34,11 +35,16 @@ export default function useDevices(token, addToast) {
         setAgents(res.data.agents || []);
         setPartners(res.data.partners || []);
         if (res.data.voipStatus) setVoipStatus(res.data.voipStatus);
+        if (res.data.license) setLicenseInfo(res.data.license);
         if (res.data.settings) setAppSettings(res.data.settings);
         setLastUpdatedAt(Date.now());
         setDataLoaded(true);
       } catch (e) {
         if (cancelled) return;
+        if (e.response?.status === 402 && e.response?.data?.license) {
+          setLicenseInfo(e.response.data.license);
+          return;
+        }
         if (e.response?.status === 403 && e.response?.data?.code === 'PASSWORD_CHANGE_REQUIRED') {
           return;
         }
@@ -229,6 +235,8 @@ export default function useDevices(token, addToast) {
     agents,
     partners,
     voipStatus,
+    licenseInfo,
+    setLicenseInfo,
     appSettings,
     dataLoaded,
     lastUpdatedAt,

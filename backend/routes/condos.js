@@ -2,6 +2,7 @@ const express = require("express");
 const db = require("../db");
 const { authRequired } = require("../middleware/auth");
 const { logAudit } = require("../services/audit");
+const { getLimits } = require("../services/license");
 
 const router = express.Router();
 const TIME_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -44,6 +45,17 @@ router.post("/", authRequired("admin"), async (req, res) => {
   const { name, city, partner, notes, hybrid_enabled, remote_start, remote_end, remote_weekends_24h } = parsed.data;
 
   try {
+    const { maxCondos } = getLimits();
+    if (maxCondos > 0) {
+      const cntRes = await db.query("SELECT COUNT(*) AS cnt FROM condos");
+      const current = Number(cntRes.rows[0]?.cnt || 0);
+      if (current >= maxCondos) {
+        return res.status(403).json({
+          error: `Limite da licença atingido: máximo de ${maxCondos} condomínio${maxCondos !== 1 ? "s" : ""}.`,
+          code: "LIMIT_REACHED",
+        });
+      }
+    }
     const result = await db.query(
       `INSERT INTO condos (name, city, partner, notes, hybrid_enabled, remote_start, remote_end, remote_weekends_24h)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,

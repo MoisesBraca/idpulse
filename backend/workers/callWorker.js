@@ -1,4 +1,5 @@
 const { testDeviceSip } = require("../services/monitor");
+const { isLicenseActive, hasFeature } = require("../services/license");
 
 let isRunning = false;
 const CONCURRENCY_LIMIT = 12;
@@ -83,6 +84,7 @@ async function startCall(db, d) {
 }
 
 async function runCallWorker(db) {
+  if (!isLicenseActive() || !hasFeature("sip_calls")) return;
   if (isRunning) return;
   isRunning = true;
 

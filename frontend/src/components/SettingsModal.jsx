@@ -1,8 +1,12 @@
 import { useState, useEffect, useRef } from 'react';
-import { Settings, Send, Database, Download, Upload, Sliders, Image, X, FileText, Radio, RefreshCw, Camera } from 'lucide-react';
+import { Settings, Send, Database, Download, Upload, Sliders, Image, X, FileText, Radio, RefreshCw, Camera, KeyRound } from 'lucide-react';
 import api from '../api/client';
 
-export default function SettingsModal({ onClose, onSaved, updateState }) {
+export default function SettingsModal({ onClose, onSaved, updateState, license, onLicenseUpdated }) {
+  const hasFeat = (key) => {
+    if (!license || !license.enforced || !license.features) return true;
+    return Boolean(license.features[key]);
+  };
   const [tab, setTab] = useState('monitoring');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -59,6 +63,12 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
   const [sendingPdf, setSendingPdf] = useState(false);
   const [sendingStatusPdf, setSendingStatusPdf] = useState(false);
 
+  // Licença
+  const [licInfo, setLicInfo] = useState(license || null);
+  const [licKeyInput, setLicKeyInput] = useState('');
+  const [licServerInput, setLicServerInput] = useState(license?.serverUrl || '');
+  const [licBusy, setLicBusy] = useState(false);
+
   const restoreInputRef = useRef(null);
   const logoInputRef = useRef(null);
 
@@ -68,13 +78,18 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
       api.get('/settings/general'),
       api.get('/digifort/config').catch(() => ({ data: {} })),
       api.get('/partners').catch(() => ({ data: { partners: [] } })),
+      api.get('/license/status').catch(() => ({ data: null })),
     ])
-      .then(([genRes, digiRes, partRes]) => {
+      .then(([genRes, digiRes, partRes, licRes]) => {
         if (!active) return;
         const data = genRes.data || {};
         const g = data.general || {};
         const t = data.telegram || {};
         const dc = digiRes.data?.config || {};
+        if (licRes?.data?.license) {
+          setLicInfo(licRes.data.license);
+          setLicServerInput(licRes.data.license.serverUrl || '');
+        }
         setAvailablePartners((partRes.data?.partners || []).map((p) => p.name).filter(Boolean));
         setPollingIntervalSec(g.pollingIntervalSec ?? 30);
         setCallPollingSec(g.callPollingSec ?? 5);
@@ -141,33 +156,37 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
         deviceFailureThreshold: Number(deviceFailureThreshold) || 2,
       });
 
-      const tgRes = await api.put('/settings/telegram', {
-        enabled,
-        botToken: botToken.trim() || undefined,
-        chatId: chatId.trim(),
-        vpnOnly,
-        dailyBackup,
-        weeklyPdf,
-        dailyStatusPdf,
-        dailyStatusTime,
-      });
-      const digiRes = await api.put('/digifort/config', {
-        enabled: digifortEnabled,
-        host: digifortHost.trim(),
-        port: Number(digifortPort) || 8601,
-        user: digifortUser.trim(),
-        pass: digifortPass || undefined,
-        pingDvrs: digifortPingDvrs,
-        dailyPdf: digifortDailyPdf,
-        dailyUnified: digifortDailyUnified,
-        dailyTime: digifortDailyTime,
-        dailyPartners: digifortDailyPartners,
-      });
-      setDigifortHasPass(Boolean(digiRes.data?.config?.hasPass));
-      setDigifortPass('');
+      if (hasFeat('telegram')) {
+        const tgRes = await api.put('/settings/telegram', {
+          enabled,
+          botToken: botToken.trim() || undefined,
+          chatId: chatId.trim(),
+          vpnOnly,
+          dailyBackup,
+          weeklyPdf,
+          dailyStatusPdf,
+          dailyStatusTime,
+        });
+        setHasToken(Boolean(tgRes.data?.config?.hasToken));
+        setBotToken('');
+      }
+      if (hasFeat('digifort')) {
+        const digiRes = await api.put('/digifort/config', {
+          enabled: digifortEnabled,
+          host: digifortHost.trim(),
+          port: Number(digifortPort) || 8601,
+          user: digifortUser.trim(),
+          pass: digifortPass || undefined,
+          pingDvrs: digifortPingDvrs,
+          dailyPdf: digifortDailyPdf,
+          dailyUnified: digifortDailyUnified,
+          dailyTime: digifortDailyTime,
+          dailyPartners: digifortDailyPartners,
+        });
+        setDigifortHasPass(Boolean(digiRes.data?.config?.hasPass));
+        setDigifortPass('');
+      }
 
-      setHasToken(Boolean(tgRes.data?.config?.hasToken));
-      setBotToken('');
       setFeedback({ type: 'ok', text: 'Todas as configurações foram salvas e aplicadas!' });
       if (onSaved) onSaved();
     } catch (err) {
@@ -330,6 +349,62 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
     reader.readAsDataURL(file);
   };
 
+  const handleActivateLicense = async () => {
+    const cleanKey = licKeyInput.trim().toUpperCase();
+    if (!cleanKey) {
+      setFeedback({ type: 'error', text: 'Informe a chave de licença para ativar.' });
+      return;
+    }
+    setLicBusy(true);
+    setFeedback(null);
+    try {
+      const { data } = await api.post('/license/activate', {
+        licenseKey: cleanKey,
+        serverUrl: licServerInput.trim() || undefined,
+      });
+      const lic = data?.license || data;
+      setLicInfo(lic);
+      setLicKeyInput('');
+      if (onLicenseUpdated) onLicenseUpdated(lic);
+      setFeedback({
+        type: lic?.active ? 'ok' : 'error',
+        text: lic?.active
+          ? `Licença ativada para ${lic.clientName || 'Cliente'}!`
+          : (lic?.message || 'Chave salva, mas a licença não está ativa.'),
+      });
+    } catch (err) {
+      const errLic = err.response?.data?.license;
+      if (errLic) {
+        setLicInfo(errLic);
+        if (onLicenseUpdated) onLicenseUpdated(errLic);
+      }
+      setFeedback({ type: 'error', text: err.response?.data?.error || 'Falha ao ativar licença.' });
+    } finally {
+      setLicBusy(false);
+    }
+  };
+
+  const handleRefreshLicense = async () => {
+    setLicBusy(true);
+    setFeedback(null);
+    try {
+      const { data } = await api.post('/license/refresh');
+      const lic = data?.license || data;
+      setLicInfo(lic);
+      if (onLicenseUpdated) onLicenseUpdated(lic);
+      setFeedback({
+        type: lic?.active ? 'ok' : 'error',
+        text: lic?.active
+          ? `Licença sincronizada (${lic.offlineMode ? 'modo offline' : 'online'}).`
+          : (lic?.message || 'Licença inativa.'),
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.response?.data?.error || 'Falha ao sincronizar licença.' });
+    } finally {
+      setLicBusy(false);
+    }
+  };
+
   const handleLogoUpload = (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -365,26 +440,39 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
           >
             <Sliders size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} /> Monitoramento
           </button>
+          {hasFeat('telegram') && (
+            <button
+              type="button"
+              className={`filter-chip ${tab === 'telegram' ? 'active' : ''}`}
+              onClick={() => setTab('telegram')}
+            >
+              <Send size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} /> Telegram &amp; Backup
+            </button>
+          )}
+          {hasFeat('digifort') && (
+            <button
+              type="button"
+              className={`filter-chip ${tab === 'digifort' ? 'active' : ''}`}
+              onClick={() => setTab('digifort')}
+            >
+              <Camera size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} /> Digifort (CFTV)
+            </button>
+          )}
+          {hasFeat('branding') && (
+            <button
+              type="button"
+              className={`filter-chip ${tab === 'branding' ? 'active' : ''}`}
+              onClick={() => setTab('branding')}
+            >
+              <Image size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} /> Marca / PDF
+            </button>
+          )}
           <button
             type="button"
-            className={`filter-chip ${tab === 'telegram' ? 'active' : ''}`}
-            onClick={() => setTab('telegram')}
+            className={`filter-chip ${tab === 'license' ? 'active' : ''}`}
+            onClick={() => setTab('license')}
           >
-            <Send size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} /> Telegram &amp; Backup
-          </button>
-          <button
-            type="button"
-            className={`filter-chip ${tab === 'digifort' ? 'active' : ''}`}
-            onClick={() => setTab('digifort')}
-          >
-            <Camera size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} /> Digifort (CFTV)
-          </button>
-          <button
-            type="button"
-            className={`filter-chip ${tab === 'branding' ? 'active' : ''}`}
-            onClick={() => setTab('branding')}
-          >
-            <Image size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} /> Marca / PDF
+            <KeyRound size={12} style={{ marginRight: 4, verticalAlign: '-1px' }} /> Licença
           </button>
         </div>
 
@@ -930,6 +1018,108 @@ export default function SettingsModal({ onClose, onSaved, updateState }) {
                   <p style={{ fontSize: '0.74rem', color: 'var(--muted)', marginTop: '0.35rem' }}>
                     Se nenhuma imagem nova for enviada, o sistema usa automaticamente o escudo padrão da Grupo FOX Protege.
                   </p>
+                </div>
+              </>
+            )}
+
+            {tab === 'license' && (
+              <>
+                <div style={{
+                  padding: '0.85rem 1rem',
+                  borderRadius: 10,
+                  background: 'rgba(15, 23, 42, 0.55)',
+                  border: '1px solid var(--border)',
+                  marginBottom: '1rem',
+                  display: 'grid',
+                  gap: '0.4rem',
+                  fontSize: '0.84rem',
+                }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <strong>Status da Licença:</strong>
+                    <span style={{
+                      padding: '2px 10px',
+                      borderRadius: 999,
+                      fontSize: '0.75rem',
+                      fontWeight: 600,
+                      background: !licInfo?.enforced
+                        ? 'rgba(59,130,246,0.18)'
+                        : licInfo.active
+                          ? (licInfo.status === 'warning' ? 'rgba(245,158,11,0.2)' : 'rgba(16,185,129,0.2)')
+                          : 'rgba(239,68,68,0.2)',
+                      color: !licInfo?.enforced
+                        ? '#60a5fa'
+                        : licInfo.active
+                          ? (licInfo.status === 'warning' ? '#fbbf24' : '#34d399')
+                          : '#f87171',
+                    }}>
+                      {!licInfo?.enforced
+                        ? 'Livre (sem chave vinculada)'
+                        : licInfo.active
+                          ? (licInfo.status === 'warning' ? 'Aviso / Carência' : 'Ativa')
+                          : `Bloqueada (${licInfo.status || 'inativa'})`}
+                    </span>
+                  </div>
+                  {licInfo?.clientName && (
+                    <div><span style={{ color: 'var(--muted)' }}>Cliente:</span> <strong>{licInfo.clientName}</strong></div>
+                  )}
+                  {licInfo?.licenseKeyMasked && (
+                    <div><span style={{ color: 'var(--muted)' }}>Chave:</span> <code>{licInfo.licenseKeyMasked}</code></div>
+                  )}
+                  {licInfo?.expiresAt && (
+                    <div><span style={{ color: 'var(--muted)' }}>Validade:</span> {new Date(licInfo.expiresAt).toLocaleDateString('pt-BR')}</div>
+                  )}
+                  {licInfo?.limits && (
+                    <div>
+                      <span style={{ color: 'var(--muted)' }}>Limites:</span>{' '}
+                      Condomínios: <strong>{licInfo.limits.maxCondos > 0 ? licInfo.limits.maxCondos : 'Ilimitado'}</strong> •{' '}
+                      Usuários: <strong>{licInfo.limits.maxUsers > 0 ? licInfo.limits.maxUsers : 'Ilimitado'}</strong>
+                    </div>
+                  )}
+                  {licInfo?.offlineMode && (
+                    <div style={{ color: '#fbbf24', fontSize: '0.78rem' }}>
+                      Modo offline ativo{licInfo.validUntil ? ` — válido até ${new Date(licInfo.validUntil).toLocaleString('pt-BR')}` : ''}
+                    </div>
+                  )}
+                </div>
+
+                <div className="form-group">
+                  <label>Chave de Licença (para ativar ou trocar)</label>
+                  <input
+                    type="text"
+                    placeholder="Ex: IDP-ABCD-EFGH-IJKL"
+                    value={licKeyInput}
+                    onChange={(e) => setLicKeyInput(e.target.value)}
+                    style={{ fontFamily: 'monospace' }}
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label>URL do Servidor de Licenças</label>
+                  <input
+                    type="text"
+                    placeholder="https://painel.taild919a9.ts.net/api/license"
+                    value={licServerInput}
+                    onChange={(e) => setLicServerInput(e.target.value)}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    onClick={handleActivateLicense}
+                    disabled={licBusy}
+                  >
+                    <KeyRound size={14} /> {licBusy ? 'Validando...' : 'Ativar Chave'}
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={handleRefreshLicense}
+                    disabled={licBusy}
+                  >
+                    <RefreshCw size={14} /> Sincronizar Licença Agora
+                  </button>
                 </div>
               </>
             )}

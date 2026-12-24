@@ -3,6 +3,7 @@ const bcrypt = require("bcryptjs");
 const db = require("../db");
 const { authRequired } = require("../middleware/auth");
 const { logAudit } = require("../services/audit");
+const { getLimits } = require("../services/license");
 
 const router = express.Router();
 const ALLOWED_ROLES = new Set(["admin", "operator", "viewer"]);
@@ -34,6 +35,17 @@ router.post("/", authRequired("admin"), async (req, res) => {
   }
 
   try {
+    const { maxUsers } = getLimits();
+    if (maxUsers > 0) {
+      const cntRes = await db.query("SELECT COUNT(*) AS cnt FROM users WHERE active = TRUE");
+      const current = Number(cntRes.rows[0]?.cnt || 0);
+      if (current >= maxUsers) {
+        return res.status(403).json({
+          error: `Limite da licença atingido: máximo de ${maxUsers} funcionário${maxUsers !== 1 ? "s" : ""} ativo${maxUsers !== 1 ? "s" : ""}.`,
+          code: "LIMIT_REACHED",
+        });
+      }
+    }
     const hash = await bcrypt.hash(password, 10);
     const mustChange = password === DEFAULT_ADMIN_PASSWORD;
     const result = await db.query(

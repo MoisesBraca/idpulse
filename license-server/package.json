@@ -1,0 +1,15 @@
+{
+  "name": "idpulse-license-server",
+  "version": "1.0.0",
+  "description": "Painel Central de Licencas e Privilegios (Multi-Produto) com assinatura Ed25519",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "helmet": "^8.1.0",
+    "sql.js": "^1.17.0"
+  }
+}

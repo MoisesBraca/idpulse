@@ -27,6 +27,7 @@ import AgentsManager from './components/AgentsManager';
 import RtspPopupModal from './components/RtspPopupModal';
 import PartnerReportModal from './components/PartnerReportModal';
 import ShiftHandoverModal from './components/ShiftHandoverModal';
+import LicenseGate from './components/LicenseGate';
 import { CondoModal, DeviceModal, SipDiagModal } from './components/Modals';
 
 function parseTimeMinutes(hhmm, fallbackMin) {
@@ -59,7 +60,7 @@ export default function App() {
   // Enquanto o usuário precisa trocar a senha, não carrega o painel (o servidor recusaria)
   const mustChangePassword = Boolean(user?.mustChangePassword);
   const {
-    condos, devices, agents, partners, voipStatus, appSettings, dataLoaded, lastUpdatedAt, isLoading,
+    condos, devices, agents, partners, voipStatus, licenseInfo, setLicenseInfo, appSettings, dataLoaded, lastUpdatedAt, isLoading,
     activeCondoId, setActiveCondoId,
     viewMode, setViewMode,
     refreshDeviceStatus,
@@ -104,7 +105,22 @@ export default function App() {
   const [statusFilter, setStatusFilter] = useState('all');
   const [layoutMode, setLayoutMode] = useState(() => localStorage.getItem('idpulse_layout_mode') || 'cards');
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [bootLicense, setBootLicense] = useState(null);
   const [videoPopups, setVideoPopups] = useState([]); // [{ deviceId, isAutoCall }] (max 3 lado a lado)
+
+  const activeLicense = licenseInfo || bootLicense;
+  const feat = activeLicense?.features || {};
+  const hasFeat = (k) => feat[k] !== false;
+
+  useEffect(() => {
+    let cancelled = false;
+    api.get('/license/status')
+      .then(({ data }) => {
+        if (!cancelled && data?.license) setBootLicense(data.license);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
   const MAX_VIDEO_POPUPS = 3;
   const [updateState, setUpdateState] = useState({ status: 'idle', version: null, percent: 0, error: null });
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
@@ -152,7 +168,9 @@ export default function App() {
   }, []);
 
   // Pop-up automático de vídeo RTSP quando uma facial com rtsp_popup_enabled entra em chamada SIP (acumula até 3 lado a lado)
+  const rtspAllowed = feat.rtsp_popup !== false;
   useEffect(() => {
+    if (!rtspAllowed) return;
     const currentInCall = new Set(devices.filter(d => d.in_call).map(d => d.id));
 
     // Limpa lista de "fechados manualmente" quando a ligação daquela facial termina
@@ -182,7 +200,7 @@ export default function App() {
     }
 
     prevInCallIdsRef.current = currentInCall;
-  }, [devices, condos, openVideoPopup]);
+  }, [devices, condos, openVideoPopup, rtspAllowed]);
 
   // Auto-fechamento rápido (~1,5s): enquanto houver pop-up aberto por chamada, consulta apenas os 1-3 aparelhos ativos
   const autoPopupIdsKey = videoPopups
@@ -315,6 +333,18 @@ export default function App() {
     setSipDiagLoading(false);
   };
 
+  if (activeLicense?.enforced && !activeLicense?.active) {
+    return (
+      <LicenseGate
+        license={activeLicense}
+        onUpdated={(next) => {
+          setBootLicense(next);
+          setLicenseInfo(next);
+          if (next?.active) window.location.reload();
+        }}
+      />
+    );
+  }
   if (!user || !token) return <Login onLogin={handleLogin} />;
   if (mustChangePassword) {
     return (
@@ -509,25 +539,33 @@ export default function App() {
                 <div className="condo-item-inner"><UserSquare2 size={14} /> Funcionários</div>
               </li>
             )}
-            <li
-              className={`condo-item ${viewMode === 'calls' ? 'active' : ''}`}
-              onClick={() => nav(() => setViewMode('calls'))}
-            >
-              <div className="condo-item-inner"><PhoneCall size={14} /> Atendimentos (Picos)</div>
-            </li>
-            <li
-              className={`condo-item ${viewMode === 'agents' ? 'active' : ''}`}
-              onClick={() => nav(() => setViewMode('agents'))}
-            >
-              <div className="condo-item-inner"><Headphones size={14} /> Mesas / Agentes</div>
-              {agents.length > 0 && <span className="condo-count">{agents.length}</span>}
-            </li>
-            <li className="condo-item" onClick={() => nav(() => setShowPartnerReportModal(true))}>
-              <div className="condo-item-inner"><ClipboardCheck size={14} /> Relatório Parceiros</div>
-            </li>
-            <li className="condo-item" onClick={() => nav(() => setShowHandoverModal(true))}>
-              <div className="condo-item-inner"><ClipboardList size={14} /> Passagem de Plantão</div>
-            </li>
+            {hasFeat('sip_calls') && (
+              <li
+                className={`condo-item ${viewMode === 'calls' ? 'active' : ''}`}
+                onClick={() => nav(() => setViewMode('calls'))}
+              >
+                <div className="condo-item-inner"><PhoneCall size={14} /> Atendimentos (Picos)</div>
+              </li>
+            )}
+            {hasFeat('agents') && (
+              <li
+                className={`condo-item ${viewMode === 'agents' ? 'active' : ''}`}
+                onClick={() => nav(() => setViewMode('agents'))}
+              >
+                <div className="condo-item-inner"><Headphones size={14} /> Mesas / Agentes</div>
+                {agents.length > 0 && <span className="condo-count">{agents.length}</span>}
+              </li>
+            )}
+            {hasFeat('partner_reports') && (
+              <li className="condo-item" onClick={() => nav(() => setShowPartnerReportModal(true))}>
+                <div className="condo-item-inner"><ClipboardCheck size={14} /> Relatório Parceiros</div>
+              </li>
+            )}
+            {hasFeat('handover') && (
+              <li className="condo-item" onClick={() => nav(() => setShowHandoverModal(true))}>
+                <div className="condo-item-inner"><ClipboardList size={14} /> Passagem de Plantão</div>
+              </li>
+            )}
             <li className="condo-item" onClick={() => nav(() => setShowEventsModal(true))}>
               <div className="condo-item-inner"><FileText size={14} /> Histórico (Logs)</div>
             </li>
@@ -667,16 +705,18 @@ export default function App() {
                 <span style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text)' }}>{user.username}</span>
                 <span style={{ fontSize: '0.7rem', color: 'var(--muted)', textTransform: 'uppercase' }}>{user.role}</span>
               </div>
-              <button
-                className="icon-btn"
-                onClick={() => {
-                  setTvMode(true);
-                  document.documentElement.requestFullscreen?.().catch(() => {});
-                }}
-                title="Modo TV / Videowall (Tela Cheia)"
-              >
-                <Tv size={15} />
-              </button>
+              {hasFeat('tv_mode') && (
+                <button
+                  className="icon-btn"
+                  onClick={() => {
+                    setTvMode(true);
+                    document.documentElement.requestFullscreen?.().catch(() => {});
+                  }}
+                  title="Modo TV / Videowall (Tela Cheia)"
+                >
+                  <Tv size={15} />
+                </button>
+              )}
               <button className="icon-btn" onClick={() => setShowChangePassword(true)} title="Trocar senha">
                 <KeyRound size={15} />
               </button>
@@ -686,6 +726,27 @@ export default function App() {
             </div>
           </div>
         </header>
+
+        {activeLicense?.status === 'warning' && (
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.75rem',
+            padding: '0.6rem 1rem',
+            marginBottom: '0.85rem',
+            borderRadius: 'var(--radius-sm)',
+            background: 'rgba(245, 158, 11, 0.14)',
+            border: '1px solid rgba(245, 158, 11, 0.45)',
+            color: '#fbbf24',
+            fontSize: '0.82rem',
+          }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+              <AlertTriangle size={15} />
+              <strong>Aviso da Licença:</strong> {activeLicense.message || 'Regularize sua licença junto ao suporte.'}
+            </span>
+          </div>
+        )}
 
         {!updateBannerDismissed && (updateState.status === 'downloading' || updateState.status === 'downloaded') && (
           <div className="update-banner">
@@ -985,7 +1046,7 @@ export default function App() {
                           action: handleDeleteDevice(id),
                         })}
                         onEdit={setEditingDevice}
-                        onOpenVideo={(dev) => openVideoPopup(dev.id, Boolean(dev.in_call))}
+                        onOpenVideo={hasFeat('rtsp_popup') ? (dev) => openVideoPopup(dev.id, Boolean(dev.in_call)) : undefined}
                         onReboot={(dev) => setConfirmDialog({
                           message: `Tem certeza que deseja reiniciar remotamente "${dev.name}" (${dev.ip}:${dev.port})?`,
                           action: handleRebootDevice(dev),
@@ -1017,7 +1078,7 @@ export default function App() {
                         action: handleDeleteDevice(id),
                       })}
                       onEdit={setEditingDevice}
-                      onOpenVideo={(dev) => openVideoPopup(dev.id, Boolean(dev.in_call))}
+                      onOpenVideo={hasFeat('rtsp_popup') ? (dev) => openVideoPopup(dev.id, Boolean(dev.in_call)) : undefined}
                       onReboot={(dev) => setConfirmDialog({
                         message: `Tem certeza que deseja reiniciar remotamente "${dev.name}" (${dev.ip}:${dev.port})?`,
                         action: handleRebootDevice(dev),
@@ -1105,6 +1166,11 @@ export default function App() {
       {showSettingsModal && (
         <SettingsModal
           updateState={updateState}
+          license={activeLicense}
+          onLicenseUpdated={(next) => {
+            setBootLicense(next);
+            setLicenseInfo(next);
+          }}
           onClose={() => setShowSettingsModal(false)}
           onSaved={() => {
             addToast('online', 'Configurações salvas e aplicadas!');

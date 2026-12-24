@@ -1,6 +1,7 @@
 const express = require("express");
 const db = require("../db");
 const { authRequired } = require("../middleware/auth");
+const { featureRequired } = require("../services/license");
 const { checkDevice, testDeviceSip, loginDevice, clearDeviceSession, resetDeviceFailureCounters, rebootDevice, openDeviceDoor } = require("../services/monitor");
 const { logAudit } = require("../services/audit");
 const { encryptSecret } = require("../services/secrets");
@@ -219,7 +220,7 @@ router.post("/:id/reboot", authRequired("admin"), async (req, res) => {
   }
 });
 
-router.post("/:id/open-door", authRequired("operator"), async (req, res) => {
+router.post("/:id/open-door", authRequired("operator"), featureRequired("rtsp_popup"), async (req, res) => {
   const { id } = req.params;
   const reason = typeof req.body?.reason === "string" ? req.body.reason.trim().slice(0, 120) : "";
   try {

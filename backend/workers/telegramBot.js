@@ -10,6 +10,7 @@ const {
   escapeHtml,
 } = require("../services/telegram");
 const { getActiveCalls } = require("./callWorker");
+const { isLicenseActive, hasFeature } = require("../services/license");
 
 let pollingActive = false;
 let lastUpdateId = 0;
@@ -259,6 +260,10 @@ async function pollOnce(db) {
 
   let nextDelay = 4000;
   try {
+    if (!isLicenseActive() || !hasFeature("telegram")) {
+      if (pollingActive) pollTimeout = setTimeout(() => pollOnce(db), 15000);
+      return;
+    }
     const cfg = await getTelegramConfig(db);
     if (cfg.enabled && cfg.botToken && cfg.chatIds.length > 0) {
       const allowedChats = new Set(cfg.chatIds.map(String));

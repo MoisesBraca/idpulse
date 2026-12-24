@@ -1,0 +1,15 @@
+services:
+  license-server:
+    build: .
+    container_name: idpulse-license-server
+    restart: unless-stopped
+    ports:
+      - "4000:4000"
+    environment:
+      - PORT=4000
+      - DATA_DIR=/app/data
+      - ADMIN_USER=${ADMIN_USER:-admin}
+      - ADMIN_PASS=${ADMIN_PASS:-TroqueEstaSenha123!}
+      - GRACE_DAYS=${GRACE_DAYS:-3}
+    volumes:
+      - ./data:/app/data

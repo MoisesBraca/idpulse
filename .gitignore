@@ -14,3 +14,4 @@ frontend/.env
 *.log
 .DS_Store
 Thumbs.db
+license-server/data/

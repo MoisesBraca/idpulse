@@ -1,6 +1,7 @@
 const { checkDevice, testDevicePing, testDeviceVoip } = require("../services/monitor");
 const { getAppSettings } = require("../services/appSettings");
 const { notifyTelegramEvent, formatDuration, getTelegramConfig, sendTelegramRaw } = require("../services/telegram");
+const { isLicenseActive, hasFeature } = require("../services/license");
 
 let isRunning = false;
 const CONCURRENCY_LIMIT = 10;
@@ -153,6 +154,7 @@ async function runWithConcurrency(items, limit, workerFn) {
 }
 
 async function runMonitoringWorker(db) {
+  if (!isLicenseActive()) return;
   if (isRunning) {
     console.warn("[Worker] Ciclo anterior ainda em execução — pulando sobreposição.");
     return;
@@ -212,7 +214,7 @@ async function runMonitoringWorker(db) {
 
       const nowMs = Date.now();
       const cfg = await getTelegramConfig(db);
-      if (cfg.enabled && cfg.botToken && cfg.chatIds.length > 0) {
+      if (hasFeature("telegram") && cfg.enabled && cfg.botToken && cfg.chatIds.length > 0) {
         if ((offlineVpnsCount >= 3 || offlineNetCondos.size >= 4) && nowMs - lastMassBaseAlertAt >= MASS_OUTAGE_COOLDOWN_MS) {
           lastMassBaseAlertAt = nowMs;
           const msg = [
