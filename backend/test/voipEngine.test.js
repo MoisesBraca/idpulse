@@ -12,6 +12,8 @@ const {
 } = require("../services/voipEngine");
 const { encryptSecret } = require("../services/secrets");
 const { featureRequired, resetLicenseStateForTests } = require("../services/license");
+const { parseWavToPcm8k, pcm8kToWavBuffer, generateComfortChimePcm8k } = require("../services/voipAiAudio");
+const { generateVoipReportPdf } = require("../services/pdfReport");
 
 function createMockVoipDb(accounts, devices = []) {
   const logs = [];
@@ -29,6 +31,11 @@ function createMockVoipDb(accounts, devices = []) {
           condoName: params[5],
           status: params[11],
           note: params[12],
+          disposition: params[13],
+          via_ai: params[14],
+          sla_met: params[15],
+          rtp_jitter_ms: params[16],
+          rtp_loss_pct: params[17],
         });
         return { rows: [{ id: logs.length }] };
       }
@@ -316,4 +323,242 @@ test("VoipEngine suporta transporte SIP TCP com rinstance e registro estavel", a
     await engine.stopAll();
     await new Promise((r) => tcpServer.close(r));
   }
+});
+
+test("voipAiAudio converte WAV stereo 44.1kHz para PCM 8kHz mono e empacota de volta", () => {
+  const sampleRate = 44100;
+  const numChannels = 2;
+  const inputFrames = 4410; // 0.1s
+  const dataSize = inputFrames * numChannels * 2;
+  const wav = Buffer.alloc(44 + dataSize);
+  wav.write("RIFF", 0, "ascii");
+  wav.writeUInt32LE(36 + dataSize, 4);
+  wav.write("WAVE", 8, "ascii");
+  wav.write("fmt ", 12, "ascii");
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(numChannels, 22);
+  wav.writeUInt32LE(sampleRate, 24);
+  wav.writeUInt32LE(sampleRate * numChannels * 2, 28);
+  wav.writeUInt16LE(numChannels * 2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36, "ascii");
+  wav.writeUInt32LE(dataSize, 40);
+  for (let i = 0; i < inputFrames; i++) {
+    const val = Math.round(Math.sin((i / sampleRate) * 440 * Math.PI * 2) * 10000);
+    wav.writeInt16LE(val, 44 + i * 4);
+    wav.writeInt16LE(val, 44 + i * 4 + 2);
+  }
+
+  const pcm8k = parseWavToPcm8k(wav);
+  assert.equal(pcm8k.length, 800 * 2); // 0.1s @ 8kHz mono Int16LE
+
+  const backWav = pcm8kToWavBuffer(pcm8k);
+  assert.equal(backWav.toString("ascii", 0, 4), "RIFF");
+  assert.equal(backWav.toString("ascii", 8, 12), "WAVE");
+  assert.equal(backWav.readUInt32LE(24), 8000);
+  assert.equal(backWav.length, 44 + pcm8k.length);
+});
+
+test("VoipEngine: IA pre-atende 2a chamada ocupada, assume sem cair, tabula e registra BYE em espera IA", async () => {
+  const pabx = dgram.createSocket("udp4");
+  const rtpListener = dgram.createSocket("udp4");
+  const engine = new VoipEngine();
+  try {
+    let clientRinfo = null;
+    let aiRtpPackets = 0;
+    rtpListener.on("message", (pkt) => {
+      if (pkt.length > 12 && (pkt[1] & 0x7f) === 0) aiRtpPackets += 1;
+    });
+    await new Promise((r) => rtpListener.bind(0, "127.0.0.1", r));
+    const rtpPort = rtpListener.address().port;
+
+    pabx.on("message", (buf, rinfo) => {
+      const text = buf.toString("utf8");
+      if (text === "\r\n\r\n") return;
+      const msg = parseSipMessage(text);
+      if (!msg) return;
+      clientRinfo = rinfo;
+      if (!msg.isResponse && (msg.method === "REGISTER" || msg.method === "INVITE" || msg.method === "BYE")) {
+        const res = [
+          "SIP/2.0 200 OK",
+          `Via: ${msg.headers.via}`,
+          `From: ${msg.headers.from}`,
+          `To: ${msg.headers.to};tag=srv`,
+          `Call-ID: ${msg.callId}`,
+          `CSeq: ${msg.headers.cseq}`,
+          "Content-Length: 0",
+          "",
+          "",
+        ].join("\r\n");
+        pabx.send(Buffer.from(res), rinfo.port, rinfo.address);
+      }
+    });
+    await new Promise((r) => pabx.bind(0, "127.0.0.1", r));
+    const pabxPort = pabx.address().port;
+
+    const db = createMockVoipDb(
+      [
+        {
+          id: 1,
+          label: "Atend. 04",
+          partner: "Próprio",
+          server: "127.0.0.1",
+          port: pabxPort,
+          transport: "UDP",
+          username: "6439449417",
+          auth_user: "6439449417",
+          password: encryptSecret("pw"),
+          display_name: "Atend. 04",
+          color: "#10b981",
+          enabled: true,
+        },
+      ],
+      [
+        {
+          id: 10,
+          name: "Base FoxProtege",
+          ip: "10.0.0.10",
+          sip_ramal: "111",
+          status: "online",
+          rtsp_url: "rtsp://10.0.0.10/main",
+          condo_id: 5,
+          condo_name: "Cond. FoxProtege",
+          condo_partner: "Próprio",
+          voip_instructions: "Confirmar apto antes de liberar.",
+          voip_contacts_json: JSON.stringify([{ role: "Síndico", name: "Carlos", ext: "2001" }]),
+        },
+      ]
+    );
+
+    await engine.init(db);
+    // Usa áudio chime direto para não depender de PowerShell TTS em testes unitários
+    engine.aiGreetingPcm = generateComfortChimePcm8k();
+    engine.aiConfig = { ...engine.aiConfig, enabled: true, mode: "busy_instant", audioSource: "custom_wav" };
+    await new Promise((r) => setTimeout(r, 100));
+
+    const sendInvite = (callId, fromUser) => {
+      const sdp = [
+        "v=0",
+        "o=px 1 1 IN IP4 127.0.0.1",
+        "s=Call",
+        "c=IN IP4 127.0.0.1",
+        "t=0 0",
+        `m=audio ${rtpPort} RTP/AVP 0 101`,
+        "a=rtpmap:0 PCMU/8000",
+        "",
+      ].join("\r\n");
+      const inv = [
+        `INVITE sip:6439449417@127.0.0.1:${clientRinfo.port} SIP/2.0`,
+        `Via: SIP/2.0/UDP 127.0.0.1:${pabxPort};branch=z9hG4bK-${callId}`,
+        "Max-Forwards: 70",
+        `From: "Facial" <sip:${fromUser}@127.0.0.1>;tag=t-${callId}`,
+        "To: <sip:6439449417@127.0.0.1>",
+        `Call-ID: ${callId}`,
+        "CSeq: 1 INVITE",
+        `Contact: <sip:${fromUser}@127.0.0.1:${pabxPort}>`,
+        "Content-Type: application/sdp",
+        `Content-Length: ${Buffer.byteLength(sdp)}`,
+        "",
+        sdp,
+      ].join("\r\n");
+      pabx.send(Buffer.from(inv), clientRinfo.port, clientRinfo.address);
+    };
+
+    // Chamada #1 atendida pelo operador (verifica procedimentos/contatos carregados)
+    sendInvite("ai-c1", "111");
+    await new Promise((r) => setTimeout(r, 80));
+    await engine.answerCall("ai-c1");
+    let snap = engine.getSnapshot();
+    const c1 = snap.calls.find((c) => c.callId === "ai-c1");
+    assert.equal(c1.voipInstructions, "Confirmar apto antes de liberar.");
+    assert.equal(c1.voipContacts.length, 1);
+
+    // Chamada #2 chega enquanto operador está ocupado -> IA atende automaticamente!
+    sendInvite("ai-c2", "111");
+    await new Promise((r) => setTimeout(r, 460));
+    snap = engine.getSnapshot();
+    const c2 = snap.calls.find((c) => c.callId === "ai-c2");
+    assert.ok(c2);
+    assert.equal(c2.state, "ai_held");
+    assert.equal(c2.handledByAi, true);
+    assert.ok(aiRtpPackets >= 1, "IA deve transmitir pacotes RTP G.711");
+
+    // Assume atendimento da IA -> c1 vai para held, c2 fica ativa!
+    snap = await engine.assumeAiCall("ai-c2");
+    assert.equal(snap.activeCallId, "ai-c2");
+    assert.equal(snap.calls.find((c) => c.callId === "ai-c1").state, "held");
+    assert.equal(snap.calls.find((c) => c.callId === "ai-c2").state, "active");
+
+    // Tabulação 1-clique e encerramento
+    engine.setDisposition("ai-c2", "entrega");
+    await engine.hangupCall("ai-c2");
+    const log2 = db.logs.find((l) => l.disposition === "entrega");
+    assert.ok(log2);
+    assert.equal(log2.via_ai, true);
+    assert.equal(log2.status, "answered");
+
+    // Retoma ai-c1 (operador volta a ficar ocupado) -> Chamada #3 entra em ai_held e chamador desliga (BYE) -> missed + via_ai=true
+    await engine.resumeCall("ai-c1");
+    sendInvite("ai-c3", "111");
+    await new Promise((r) => setTimeout(r, 420));
+    assert.equal(engine.getSnapshot().calls.find((c) => c.callId === "ai-c3").state, "ai_held");
+    const bye = [
+      `BYE sip:6439449417@127.0.0.1:${clientRinfo.port} SIP/2.0`,
+      `Via: SIP/2.0/UDP 127.0.0.1:${pabxPort};branch=z9hG4bK-bye-c3`,
+      "Max-Forwards: 70",
+      "From: <sip:111@127.0.0.1>;tag=t-ai-c3",
+      "To: <sip:6439449417@127.0.0.1>",
+      "Call-ID: ai-c3",
+      "CSeq: 2 BYE",
+      "Content-Length: 0",
+      "",
+      "",
+    ].join("\r\n");
+    pabx.send(Buffer.from(bye), clientRinfo.port, clientRinfo.address);
+    await new Promise((r) => setTimeout(r, 80));
+    const log3 = db.logs.find((l) => l.note.includes("espera da IA"));
+    assert.ok(log3);
+    assert.equal(log3.status, "missed");
+    assert.equal(log3.via_ai, true);
+  } finally {
+    await engine.stopAll();
+    pabx.close();
+    rtpListener.close();
+  }
+});
+
+test("generateVoipReportPdf gera buffer PDF valido com SLA, IA e tabulacao", async () => {
+  const buf = await generateVoipReportPdf({
+    logs: [
+      {
+        ended_at: new Date().toISOString(),
+        condo_name: "Cond. FoxProtege",
+        caller_id: "111",
+        wait_seconds: 8,
+        duration_seconds: 65,
+        via_ai: true,
+        disposition: "entrega",
+        status: "answered",
+        note: "iFood apto 302",
+      },
+      {
+        ended_at: new Date().toISOString(),
+        condo_name: "Res. Solar",
+        caller_id: "104",
+        wait_seconds: 24,
+        duration_seconds: 0,
+        via_ai: false,
+        disposition: "",
+        status: "missed",
+        note: "Perdida",
+      },
+    ],
+    periodLabel: "Últimos 7 dias",
+    scopeLabel: "Todos os condomínios",
+    companyName: "FOX PROTEGE",
+  });
+  assert.ok(Buffer.isBuffer(buf));
+  assert.ok(buf.length > 500);
+  assert.equal(buf.subarray(0, 5).toString("ascii"), "%PDF-");
 });

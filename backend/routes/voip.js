@@ -6,6 +6,8 @@ const { authRequired } = require("../middleware/auth");
 const { encryptSecret } = require("../services/secrets");
 const { isLicenseActive, hasFeature } = require("../services/license");
 const { voipEngine } = require("../services/voipEngine");
+const { getAppSettings } = require("../services/appSettings");
+const { generateVoipReportPdf } = require("../services/pdfReport");
 
 const router = express.Router();
 
@@ -196,6 +198,82 @@ router.post("/calls/:callId/note", authRequired("operator"), (req, res) => {
   res.json({ ok: true });
 });
 
+router.post("/calls/:callId/disposition", authRequired("operator"), (req, res) => {
+  try {
+    res.json(voipEngine.setDisposition(decodeURIComponent(req.params.callId), req.body?.disposition));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post("/calls/:callId/assume", authRequired("operator"), async (req, res) => {
+  try {
+    res.json(await voipEngine.assumeAiCall(decodeURIComponent(req.params.callId)));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post("/auto-answer", authRequired("operator"), async (req, res) => {
+  try {
+    res.json(await voipEngine.setAutoAnswer(Boolean(req.body?.enabled)));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.get("/ai-config", authRequired("operator"), (_req, res) => {
+  const snap = voipEngine.getSnapshot();
+  res.json({
+    aiConfig: snap.aiConfig,
+    autoAnswer: snap.autoAnswer,
+    quickDirectory: snap.quickDirectory,
+    voiceName: snap.aiVoiceName || "",
+    hasAudio: Boolean(voipEngine.aiGreetingPcm),
+  });
+});
+
+router.put("/ai-config", authRequired("operator"), async (req, res) => {
+  try {
+    const snap = await voipEngine.updateAiConfig(req.body || {});
+    res.json(snap);
+  } catch (err) {
+    res.status(400).json({ error: err.message || "Erro ao salvar configuração da IA." });
+  }
+});
+
+router.post("/ai-config/audio", authRequired("admin"), async (req, res) => {
+  try {
+    const raw = String(req.body?.wavBase64 || "").replace(/^data:audio\/[^;]+;base64,/, "").trim();
+    if (!raw) return res.status(400).json({ error: "Envie um arquivo .WAV em base64." });
+    const wavBuf = Buffer.from(raw, "base64");
+    const snap = await voipEngine.setCustomAiWav(wavBuf);
+    res.json(snap);
+  } catch (err) {
+    res.status(400).json({ error: err.message || "Arquivo .WAV inválido." });
+  }
+});
+
+router.get("/ai-config/preview", authRequired("operator"), async (_req, res) => {
+  try {
+    const wavBuf = await voipEngine.getAiPreviewWav();
+    res.setHeader("Content-Type", "audio/wav");
+    res.setHeader("Cache-Control", "no-store");
+    res.send(wavBuf);
+  } catch (err) {
+    res.status(500).json({ error: err.message || "Erro ao gerar prévia de áudio." });
+  }
+});
+
+router.put("/directory", authRequired("admin"), async (req, res) => {
+  try {
+    const snap = await voipEngine.updateQuickDirectory(req.body?.directory || []);
+    res.json(snap);
+  } catch (err) {
+    res.status(400).json({ error: err.message || "Erro ao atualizar diretório rápido." });
+  }
+});
+
 router.post("/calls/:callId/hangup", authRequired("operator"), async (req, res) => {
   try {
     res.json(await voipEngine.hangupCall(decodeURIComponent(req.params.callId)));
@@ -206,28 +284,81 @@ router.post("/calls/:callId/hangup", authRequired("operator"), async (req, res) 
 
 // Histórico e Métricas
 router.get("/history", authRequired("operator"), async (req, res) => {
-  const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 100));
+  const limit = Math.min(300, Math.max(10, Number(req.query.limit) || 120));
+  const days = Number(req.query.days) || 0;
+  const condo = String(req.query.condo || "").trim();
   try {
+    const where = [];
+    const params = [];
+    if (days > 0 && days <= 90) {
+      params.push(new Date(Date.now() - days * 86400 * 1000));
+      where.push(`ended_at >= $${params.length}`);
+    }
+    if (condo) {
+      params.push(condo);
+      where.push(`condo_name = $${params.length}`);
+    }
+    params.push(limit);
+    const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const r = await db.query(
-      "SELECT * FROM voip_call_logs ORDER BY ended_at DESC LIMIT $1",
-      [limit]
+      `SELECT * FROM voip_call_logs ${whereSql} ORDER BY ended_at DESC LIMIT $${params.length}`,
+      params
     );
     const logs = r.rows || [];
     const total = logs.length;
-    const answered = logs.filter((l) => l.status === "answered" || l.status === "transferred").length;
+    const answeredList = logs.filter((l) => l.status === "answered" || l.status === "transferred");
+    const answered = answeredList.length;
     const missed = total - answered;
+    const viaAiCount = logs.filter((l) => Boolean(l.via_ai)).length;
+    const slaOkCount = answeredList.filter((l) => Number(l.wait_seconds) <= 15).length;
+    const slaPct = answered ? Math.round((slaOkCount / answered) * 100) : 100;
     const avgWaitSec = total ? Math.round(logs.reduce((s, l) => s + (Number(l.wait_seconds) || 0), 0) / total) : 0;
     const answeredLogs = logs.filter((l) => Number(l.duration_seconds) > 0);
     const avgDurationSec = answeredLogs.length
       ? Math.round(answeredLogs.reduce((s, l) => s + Number(l.duration_seconds), 0) / answeredLogs.length)
       : 0;
+    const dispositions = {};
+    for (const l of answeredList) {
+      const k = l.disposition || "nao_tabulado";
+      dispositions[k] = (dispositions[k] || 0) + 1;
+    }
 
     res.json({
       logs,
-      metrics: { total, answered, missed, avgWaitSec, avgDurationSec },
+      metrics: { total, answered, missed, avgWaitSec, avgDurationSec, slaPct, viaAiCount, dispositions },
     });
   } catch (err) {
     res.status(500).json({ error: err.message || "Erro ao carregar histórico VoIP." });
+  }
+});
+
+// Relatório PDF executivo para o síndico (SLA + IA + Tabulações)
+router.get("/report/pdf", authRequired("operator"), async (req, res) => {
+  const days = Math.min(90, Math.max(1, Number(req.query.days) || 7));
+  const condo = String(req.query.condo || "").trim();
+  try {
+    const since = new Date(Date.now() - days * 86400 * 1000);
+    const params = [since];
+    let sql = "SELECT * FROM voip_call_logs WHERE ended_at >= $1";
+    if (condo) {
+      params.push(condo);
+      sql += ` AND condo_name = $${params.length}`;
+    }
+    sql += " ORDER BY ended_at DESC LIMIT 500";
+    const r = await db.query(sql, params);
+    const appCfg = await getAppSettings(db);
+    const pdfBuffer = await generateVoipReportPdf({
+      logs: r.rows || [],
+      periodLabel: days === 1 ? "Últimas 24h" : `Últimos ${days} dias`,
+      scopeLabel: condo || "Todos os condomínios",
+      companyName: appCfg.companyName,
+      customLogoBase64: appCfg.companyLogoBase64 || "",
+    });
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", 'attachment; filename="relatorio-voip-idpulse.pdf"');
+    res.send(pdfBuffer);
+  } catch (err) {
+    res.status(500).json({ error: err.message || "Erro ao gerar relatório PDF VoIP." });
   }
 });
 

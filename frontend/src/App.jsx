@@ -58,10 +58,14 @@ function isWithinRemoteSchedule(condo, now = new Date()) {
   return nowMin >= startMin || nowMin < endMin;
 }
 
+const EMPTY_LIST = [];
+const NOOP_TOAST = () => {};
+
 export default function App() {
   const { user, token, handleLogin, handleLogout, updateUser, updateToken } = useAuth();
   const { toasts, addToast, dismissToast } = useToast();
-  // Enquanto o usuário precisa trocar a senha, não carrega o painel (o servidor recusaria)
+  const isVoipStandalone = new URLSearchParams(window.location.search).get('window') === 'voip';
+  // Enquanto o usuário precisa trocar a senha (ou na janela dedicada VoIP), não carrega o painel de monitoramento
   const mustChangePassword = Boolean(user?.mustChangePassword);
   const {
     condos, devices, agents, partners, voipStatus, licenseInfo, setLicenseInfo, appSettings, dataLoaded, lastUpdatedAt, isLoading,
@@ -80,13 +84,18 @@ export default function App() {
     handleSavePartner,
     handleDeletePartner,
     handleCheckGlobalVoip,
-  } = useDevices(mustChangePassword ? null : token, addToast);
+  } = useDevices(mustChangePassword || isVoipStandalone ? null : token, isVoipStandalone ? NOOP_TOAST : addToast);
 
   const {
     criticalAlerts, acknowledgedAlerts, silencedCondos,
     offlineVpns, offlineVoipServers, massOutage, suppressedCondoIds,
     acknowledgeAlert, toggleSilenceCondo,
-  } = useAlerts(devices, condos, addToast, voipStatus);
+  } = useAlerts(
+    isVoipStandalone ? EMPTY_LIST : devices,
+    isVoipStandalone ? EMPTY_LIST : condos,
+    isVoipStandalone ? NOOP_TOAST : addToast,
+    isVoipStandalone ? null : voipStatus
+  );
 
   const [showCondoModal, setShowCondoModal] = useState(false);
   const [editingCondo, setEditingCondo] = useState(null);
@@ -112,7 +121,6 @@ export default function App() {
   const [bootLicense, setBootLicense] = useState(null);
   const [videoPopups, setVideoPopups] = useState([]); // [{ deviceId, isAutoCall }] (max 3 lado a lado)
 
-  const isVoipStandalone = new URLSearchParams(window.location.search).get('window') === 'voip';
   const activeLicense = licenseInfo || bootLicense;
   const feat = activeLicense?.features || {};
   const hasFeat = (k) => feat[k] !== false;
@@ -219,7 +227,7 @@ export default function App() {
   // Pop-up automático de vídeo RTSP quando uma facial com rtsp_popup_enabled entra em chamada SIP (acumula até 3 lado a lado)
   const rtspAllowed = feat.rtsp_popup !== false;
   useEffect(() => {
-    if (!rtspAllowed) return;
+    if (isVoipStandalone || !rtspAllowed) return;
     const currentInCall = new Set(devices.filter(d => d.in_call).map(d => d.id));
 
     // Limpa lista de "fechados manualmente" quando a ligação daquela facial termina
@@ -249,7 +257,7 @@ export default function App() {
     }
 
     prevInCallIdsRef.current = currentInCall;
-  }, [devices, condos, openVideoPopup, rtspAllowed]);
+  }, [isVoipStandalone, devices, condos, openVideoPopup, rtspAllowed]);
 
   // Auto-fechamento rápido (~1,5s): enquanto houver pop-up aberto por chamada, consulta apenas os 1-3 aparelhos ativos
   const autoPopupIdsKey = videoPopups
@@ -543,7 +551,7 @@ export default function App() {
           onOpenVoip={() => window.focus()}
           addToast={addToast}
         />
-        <ToastContainer toasts={toasts} onDismiss={dismissToast} onClickToast={handleToastClick} />
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       </div>
     );
   }

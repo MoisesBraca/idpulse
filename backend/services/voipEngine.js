@@ -6,6 +6,54 @@ const crypto = require("crypto");
 const { EventEmitter } = require("events");
 const { decryptSecret } = require("./secrets");
 const { isLicenseActive, hasFeature } = require("./license");
+const {
+  parseWavToPcm8k,
+  pcm8kToWavBuffer,
+  generateComfortChimePcm8k,
+  synthesizePtBrTtsToPcm8k,
+  buildAiLoopFrames,
+} = require("./voipAiAudio");
+
+const DEFAULT_AI_GREETING =
+  "Olá! Todos os nossos operadores estão em atendimento no momento. Aguarde só um minutinho que você já será atendido.";
+
+const DEFAULT_QUICK_DIRECTORY = [
+  { name: "Posto 2", ext: "1002" },
+  { name: "Posto 3", ext: "1003" },
+  { name: "Supervisão", ext: "1099" },
+  { name: "Ronda", ext: "1088" },
+];
+
+const ALLOWED_DISPOSITIONS = new Set([
+  "",
+  "entrega",
+  "visitante",
+  "prestador",
+  "morador",
+  "emergencia",
+  "outro",
+]);
+
+function parseContactsJsonSafe(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter((c) => c && typeof c === "object")
+          .map((c) => ({
+            role: String(c.role || "").trim().slice(0, 40),
+            name: String(c.name || "").trim().slice(0, 60),
+            ext: String(c.ext || "").trim().slice(0, 30),
+          }))
+          .filter((c) => c.role || c.name || c.ext)
+          .slice(0, 12);
+      }
+    } catch { /* ignora */ }
+  }
+  return [];
+}
 
 // ============================================================================
 // G.711 Codecs (PCMU / u-law PT=0 & PCMA / A-law PT=8) — 8kHz, 160B / 20ms
@@ -339,14 +387,201 @@ class VoipEngine extends EventEmitter {
     this.audioClients = new Set(); // WebSockets recebendo/enviando áudio PCM16
     this.deviceLookupCache = { ts: 0, list: [] };
     this.pendingInvites = new Set(); // evita duplicação durante lookup assíncrono
+
+    // Automação: Pré-atendimento IA, Auto-Atender & Diretório Rápido
+    this.aiConfig = {
+      enabled: false,
+      mode: "busy_delay", // busy_delay | always_delay | busy_instant
+      delaySec: 5,
+      repeatSec: 25,
+      greetingText: DEFAULT_AI_GREETING,
+      audioSource: "neural", // neural | custom_wav
+    };
+    this.autoAnswerEnabled = false;
+    this.quickDirectory = DEFAULT_QUICK_DIRECTORY.map((d) => ({ ...d }));
+    this.aiVoiceName = "";
+    this.aiGreetingPcm = null;
+    this.aiLoopCache = new Map();
+    this.aiHeldTodayCount = 0;
   }
 
   async init(db) {
     this.db = db;
+    await this._loadRuntimeSettings();
     if (!isLicenseActive() || !hasFeature("voip_center")) {
       return;
     }
     await this.reloadAccountsFromDb();
+  }
+
+  invalidateDeviceCache() {
+    this.deviceLookupCache = { ts: 0, list: [] };
+  }
+
+  async _upsertSetting(key, value) {
+    if (!this.db) return;
+    try {
+      const existing = await this.db.query("SELECT key FROM settings WHERE key = $1", [key]);
+      if (existing.rows && existing.rows.length > 0) {
+        await this.db.query("UPDATE settings SET value = $1 WHERE key = $2", [String(value), key]);
+      } else {
+        await this.db.query("INSERT INTO settings (key, value) VALUES ($1, $2)", [key, String(value)]);
+      }
+    } catch (err) {
+      console.warn(`[VoIP] Aviso ao persistir setting ${key}:`, err.message);
+    }
+  }
+
+  async _loadRuntimeSettings() {
+    if (!this.db) return;
+    try {
+      const res = await this.db.query(
+        "SELECT key, value FROM settings WHERE key IN ('voip_ai_config', 'voip_ai_custom_wav_b64', 'voip_auto_answer', 'voip_quick_directory')"
+      );
+      const map = new Map((res.rows || []).map((r) => [r.key, r.value]));
+
+      if (map.has("voip_auto_answer")) {
+        this.autoAnswerEnabled = map.get("voip_auto_answer") === "true";
+      }
+
+      if (map.has("voip_quick_directory")) {
+        try {
+          const parsed = JSON.parse(map.get("voip_quick_directory"));
+          if (Array.isArray(parsed)) {
+            this.quickDirectory = parsed
+              .filter((d) => d && typeof d === "object")
+              .map((d) => ({
+                name: String(d.name || "").trim().slice(0, 40),
+                ext: String(d.ext || "").trim().slice(0, 30),
+              }))
+              .filter((d) => d.name && d.ext)
+              .slice(0, 12);
+          }
+        } catch { /* mantém default */ }
+      }
+
+      if (map.has("voip_ai_config")) {
+        try {
+          const parsed = JSON.parse(map.get("voip_ai_config"));
+          if (parsed && typeof parsed === "object") {
+            this.aiConfig = {
+              enabled: Boolean(parsed.enabled),
+              mode: ["busy_delay", "always_delay", "busy_instant"].includes(parsed.mode) ? parsed.mode : "busy_delay",
+              delaySec: Math.min(20, Math.max(2, Number(parsed.delaySec) || 5)),
+              repeatSec: Math.min(60, Math.max(10, Number(parsed.repeatSec) || 25)),
+              greetingText: String(parsed.greetingText || DEFAULT_AI_GREETING).trim().slice(0, 600) || DEFAULT_AI_GREETING,
+              audioSource: parsed.audioSource === "custom_wav" ? "custom_wav" : "neural",
+            };
+          }
+        } catch { /* mantém default */ }
+      }
+
+      if (this.aiConfig.audioSource === "custom_wav" && map.get("voip_ai_custom_wav_b64")) {
+        try {
+          const buf = Buffer.from(map.get("voip_ai_custom_wav_b64"), "base64");
+          this.aiGreetingPcm = parseWavToPcm8k(buf);
+          this.aiVoiceName = "Áudio .WAV personalizado";
+          this.aiLoopCache.clear();
+        } catch {
+          this.aiGreetingPcm = null;
+        }
+      } else if (this.aiConfig.enabled && this.aiConfig.audioSource === "neural") {
+        // Pré-gera áudio neural em segundo plano sem bloquear startup
+        synthesizePtBrTtsToPcm8k(this.aiConfig.greetingText)
+          .then((resTts) => {
+            this.aiGreetingPcm = resTts.pcm;
+            this.aiVoiceName = resTts.voiceName;
+            this.aiLoopCache.clear();
+            this._emitState();
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // Bancos de teste/mock sem tabela settings continuam funcionando normalmente
+    }
+  }
+
+  _getAiLoopFrames(payloadType = 0) {
+    const pt = payloadType === 8 ? 8 : 0;
+    if (!this.aiLoopCache.has(pt)) {
+      const pcm = this.aiGreetingPcm || generateComfortChimePcm8k();
+      const built = buildAiLoopFrames(pcm, this.aiConfig.repeatSec, pt, pcm16ToG711);
+      this.aiLoopCache.set(pt, built);
+    }
+    return this.aiLoopCache.get(pt);
+  }
+
+  _clearCallTimers(call) {
+    if (!call) return;
+    if (call.aiTriggerTimer) {
+      clearTimeout(call.aiTriggerTimer);
+      call.aiTriggerTimer = null;
+    }
+    if (call.autoAnswerTimer) {
+      clearTimeout(call.autoAnswerTimer);
+      call.autoAnswerTimer = null;
+    }
+    if (call.aiPacerTimer) {
+      clearInterval(call.aiPacerTimer);
+      call.aiPacerTimer = null;
+    }
+    call.aiScheduledAtMs = null;
+  }
+
+  _scheduleInboundAutomation(call) {
+    if (!call || call.state !== "ringing" || this.operatorStatus !== "available") return;
+    const isBusy = Boolean(this.activeCallId);
+
+    // 1. Auto-Atender direto no headset quando posto está livre
+    if (this.autoAnswerEnabled && !isBusy) {
+      call.autoAnswerTimer = setTimeout(() => {
+        call.autoAnswerTimer = null;
+        if (!this.calls.has(call.callId)) return;
+        const cur = this.calls.get(call.callId);
+        if (cur && cur.state === "ringing" && !this.activeCallId && this.operatorStatus === "available") {
+          this.answerCall(call.callId).catch(() => {});
+        }
+      }, 1000);
+      if (call.autoAnswerTimer.unref) call.autoAnswerTimer.unref();
+    }
+
+    // 2. Pré-Atendimento Automático com IA
+    if (this.aiConfig.enabled) {
+      const mode = this.aiConfig.mode || "busy_delay";
+      const delayMs = Math.min(20, Math.max(2, Number(this.aiConfig.delaySec) || 5)) * 1000;
+
+      if (mode === "busy_instant" && isBusy) {
+        call.aiScheduledAtMs = Date.now() + 300;
+        call.aiTriggerTimer = setTimeout(() => {
+          call.aiTriggerTimer = null;
+          const cur = this.calls.get(call.callId);
+          if (cur && cur.state === "ringing") {
+            this.answerCallByAi(call.callId).catch(() => {});
+          }
+        }, 300);
+        if (call.aiTriggerTimer.unref) call.aiTriggerTimer.unref();
+      } else if (mode === "busy_delay" && isBusy) {
+        call.aiScheduledAtMs = Date.now() + delayMs;
+        call.aiTriggerTimer = setTimeout(() => {
+          call.aiTriggerTimer = null;
+          const cur = this.calls.get(call.callId);
+          if (cur && cur.state === "ringing" && this.activeCallId) {
+            this.answerCallByAi(call.callId).catch(() => {});
+          }
+        }, delayMs);
+        if (call.aiTriggerTimer.unref) call.aiTriggerTimer.unref();
+      } else if (mode === "always_delay") {
+        call.aiScheduledAtMs = Date.now() + delayMs;
+        call.aiTriggerTimer = setTimeout(() => {
+          call.aiTriggerTimer = null;
+          const cur = this.calls.get(call.callId);
+          if (cur && cur.state === "ringing") {
+            this.answerCallByAi(call.callId).catch(() => {});
+          }
+        }, delayMs);
+        if (call.aiTriggerTimer.unref) call.aiTriggerTimer.unref();
+      }
+    }
   }
 
   async reloadAccountsFromDb() {
@@ -793,7 +1028,8 @@ class VoipEngine extends EventEmitter {
       try {
         const res = await this.db.query(`
           SELECT d.id, d.name, d.ip, d.sip_ramal, d.status, d.rtsp_url,
-                 c.name AS condo_name, c.partner AS condo_partner
+                 c.id AS condo_id, c.name AS condo_name, c.partner AS condo_partner,
+                 c.voip_instructions, c.voip_contacts_json
           FROM devices d
           LEFT JOIN condos c ON c.id = d.condo_id
         `);
@@ -993,7 +1229,10 @@ class VoipEngine extends EventEmitter {
         state: "ringing",
         callerId: fromParsed.user || "Desconhecido",
         callerName: fromParsed.displayName || fromParsed.user || "Chamada recebida",
+        condoId: matched?.condo_id || null,
         condoName: matched?.condo_name || fromParsed.displayName || `Ramal ${fromParsed.user}`,
+        voipInstructions: String(matched?.voip_instructions || ""),
+        voipContacts: parseContactsJsonSafe(matched?.voip_contacts_json),
         deviceName: matched?.name || "Interfone / Facial",
         deviceId: matched?.id || null,
         hasRtsp: Boolean(matched?.rtsp_url || matched?.ip),
@@ -1012,15 +1251,31 @@ class VoipEngine extends EventEmitter {
         rtpSeq: Math.floor(Math.random() * 65535),
         rtpTs: Math.floor(Math.random() * 0x7fffffff),
         rtpSsrc: crypto.randomBytes(4).readUInt32BE(0),
+        rtpLastSeq: null,
+        rtpRxPackets: 0,
+        rtpLostPackets: 0,
+        rtpLastArrivalMs: 0,
+        rtpJitterMs: 0,
+        rtpLossPct: 0,
+        rtpLastEmitMs: 0,
         muted: false,
         dtmfHistory: "",
         note: "",
+        disposition: "",
+        handledByAi: false,
+        aiStartMs: null,
+        aiPhase: null,
+        aiScheduledAtMs: null,
+        aiTriggerTimer: null,
+        autoAnswerTimer: null,
+        aiPacerTimer: null,
         waitStartMs: Date.now(),
         answerStartMs: null,
       };
 
       this.calls.set(call.callId, call);
       this._sendSimpleResponse(rt, msg, 180, "Ringing", "", call.localTag);
+      this._scheduleInboundAutomation(call);
       this._emitState();
       return;
     }
@@ -1043,7 +1298,11 @@ class VoipEngine extends EventEmitter {
       const call = this.calls.get(msg.callId);
       this._sendSimpleResponse(rt, msg, 200, "OK", "", call?.localTag || "");
       if (call) {
-        this._finalizeCall(call, call.answerStartMs ? "answered" : "missed");
+        if (call.state === "ai_held" && !call.answerStartMs) {
+          this._finalizeCall(call, "missed", "Desligou durante espera da IA");
+        } else {
+          this._finalizeCall(call, call.answerStartMs ? "answered" : "missed");
+        }
       }
       return;
     }
@@ -1088,10 +1347,35 @@ class VoipEngine extends EventEmitter {
         call.remoteRtpIp = rinfo.address;
         call.remoteRtpPort = rinfo.port;
       }
-      // Só entrega áudio ao headset se esta for a chamada ativa!
-      if (this.activeCallId !== call.callId || call.state !== "active") return;
       const pt = pkt[1] & 0x7f;
       if (pt !== 0 && pt !== 8) return; // ignora DTMF/keepalive
+
+      // Telemetria RTP custo-zero (perda % + jitter ms pelo cabeçalho RTP de 12 bytes)
+      const seq = pkt.readUInt16BE(2);
+      const nowMs = Date.now();
+      if (call.rtpLastSeq !== null && call.rtpLastSeq !== undefined) {
+        const delta = (seq - call.rtpLastSeq) & 0xffff;
+        if (delta > 1 && delta < 500) {
+          call.rtpLostPackets = (call.rtpLostPackets || 0) + (delta - 1);
+        }
+      }
+      call.rtpLastSeq = seq;
+      call.rtpRxPackets = (call.rtpRxPackets || 0) + 1;
+      if (call.rtpLastArrivalMs) {
+        const diff = Math.abs((nowMs - call.rtpLastArrivalMs) - 20);
+        call.rtpJitterMs = Math.max(0, Math.round((call.rtpJitterMs || 0) + (diff - (call.rtpJitterMs || 0)) / 16));
+      }
+      call.rtpLastArrivalMs = nowMs;
+      const totalExpected = Math.max(1, call.rtpRxPackets + (call.rtpLostPackets || 0));
+      call.rtpLossPct = Number((((call.rtpLostPackets || 0) / totalExpected) * 100).toFixed(1));
+
+      if (this.activeCallId === call.callId && nowMs - (call.rtpLastEmitMs || 0) >= 2000) {
+        call.rtpLastEmitMs = nowMs;
+        this._emitState();
+      }
+
+      // Só entrega áudio ao headset se esta for a chamada ativa!
+      if (this.activeCallId !== call.callId || call.state !== "active") return;
       const csrcCount = pkt[0] & 0x0f;
       const headerLen = 12 + csrcCount * 4;
       if (pkt.length <= headerLen) return;
@@ -1138,17 +1422,13 @@ class VoipEngine extends EventEmitter {
   // ==========================================================================
   // Ações da Central (Atender, Desviar, Hold, Retomar, Mudo, DTMF, Transfer, Discar)
   // ==========================================================================
-  async answerCall(callId) {
+  async answerCallByAi(callId) {
     const call = this.calls.get(callId);
-    if (!call || call.state !== "ringing") throw new Error("Chamada não está tocando.");
+    if (!call || call.state !== "ringing") return this.getSnapshot();
     const rt = this.accounts.get(call.accountId);
-    if (!this._hasTransport(rt)) throw new Error("Conta SIP desconectada.");
+    if (!this._hasTransport(rt)) return this.getSnapshot();
 
-    // Se já há outra chamada ativa, coloca ela em espera automaticamente (multi-linha!)
-    if (this.activeCallId && this.activeCallId !== callId) {
-      await this.holdCall(this.activeCallId).catch(() => {});
-    }
-
+    this._clearCallTimers(call);
     await this._openRtpSocket(call);
     const sdp = buildSdp({
       localIp: this._advIp(rt),
@@ -1157,7 +1437,92 @@ class VoipEngine extends EventEmitter {
       payloadType: call.payloadType,
     });
     this._sendSimpleResponse(rt, call.inviteMsg, 200, "OK", sdp, call.localTag);
+
+    call.state = "ai_held";
+    call.handledByAi = true;
+    call.aiStartMs = Date.now();
+    call.aiPhase = "speaking";
+    this.aiHeldTodayCount += 1;
+
+    // Pacer RTP 20ms independente do headset do operador
+    let frameIdx = 0;
+    call.aiPacerTimer = setInterval(() => {
+      if (call.state !== "ai_held" || !call.rtpSocket) {
+        if (call.aiPacerTimer) {
+          clearInterval(call.aiPacerTimer);
+          call.aiPacerTimer = null;
+        }
+        return;
+      }
+      const loop = this._getAiLoopFrames(call.payloadType);
+      if (!loop.frames.length) return;
+
+      const idx = frameIdx % loop.frames.length;
+      const nextPhase = idx < loop.greetingFrameCount ? "speaking" : "waiting";
+      if (nextPhase !== call.aiPhase) {
+        call.aiPhase = nextPhase;
+        this._emitState();
+      }
+
+      const g711 = loop.frames[idx];
+      frameIdx += 1;
+      if (call.remoteRtpIp && call.remoteRtpPort) {
+        const header = Buffer.alloc(12);
+        header[0] = 0x80;
+        header[1] = call.payloadType & 0x7f;
+        header.writeUInt16BE(call.rtpSeq & 0xffff, 2);
+        header.writeUInt32BE(call.rtpTs >>> 0, 4);
+        header.writeUInt32BE(call.rtpSsrc >>> 0, 8);
+        call.rtpSeq = (call.rtpSeq + 1) & 0xffff;
+        call.rtpTs = (call.rtpTs + g711.length) >>> 0;
+        try {
+          call.rtpSocket.send(Buffer.concat([header, g711]), call.remoteRtpPort, call.remoteRtpIp);
+        } catch { /* ignora */ }
+      }
+    }, 20);
+    if (call.aiPacerTimer.unref) call.aiPacerTimer.unref();
+
+    this._emitState();
+    return this.getSnapshot();
+  }
+
+  async assumeAiCall(callId) {
+    const call = this.calls.get(callId);
+    if (!call || (call.state !== "ai_held" && call.state !== "ringing")) {
+      throw new Error("Chamada não está aguardando atendimento.");
+    }
+    return this.answerCall(callId);
+  }
+
+  async answerCall(callId) {
+    const call = this.calls.get(callId);
+    if (!call || (call.state !== "ringing" && call.state !== "ai_held")) {
+      throw new Error("Chamada não está tocando.");
+    }
+    const rt = this.accounts.get(call.accountId);
+    if (!this._hasTransport(rt)) throw new Error("Conta SIP desconectada.");
+
+    const wasAiHeld = call.state === "ai_held";
+    this._clearCallTimers(call);
+
+    // Se já há outra chamada ativa, coloca ela em espera automaticamente (multi-linha!)
+    if (this.activeCallId && this.activeCallId !== callId) {
+      await this.holdCall(this.activeCallId).catch(() => {});
+    }
+
+    if (!wasAiHeld) {
+      await this._openRtpSocket(call);
+      const sdp = buildSdp({
+        localIp: this._advIp(rt),
+        rtpPort: call.rtpPort,
+        direction: "sendrecv",
+        payloadType: call.payloadType,
+      });
+      this._sendSimpleResponse(rt, call.inviteMsg, 200, "OK", sdp, call.localTag);
+    }
+
     call.state = "active";
+    call.aiPhase = null;
     call.answerStartMs = Date.now();
     this.activeCallId = call.callId;
     this._emitState();
@@ -1217,6 +1582,98 @@ class VoipEngine extends EventEmitter {
     if (call) {
       call.note = String(note || "").slice(0, 300);
     }
+  }
+
+  setDisposition(callId, disposition) {
+    const call = this.calls.get(callId);
+    if (!call) throw new Error("Chamada não encontrada.");
+    const val = String(disposition || "").trim().toLowerCase();
+    if (!ALLOWED_DISPOSITIONS.has(val)) {
+      throw new Error("Tabulação inválida.");
+    }
+    call.disposition = val;
+    this._emitState();
+    return this.getSnapshot();
+  }
+
+  async setAutoAnswer(enabled) {
+    this.autoAnswerEnabled = Boolean(enabled);
+    await this._upsertSetting("voip_auto_answer", this.autoAnswerEnabled ? "true" : "false");
+    this._emitState();
+    return this.getSnapshot();
+  }
+
+  async updateAiConfig(partial = {}) {
+    const prevGreeting = this.aiConfig.greetingText;
+    const prevSource = this.aiConfig.audioSource;
+
+    const next = {
+      enabled: partial.enabled !== undefined ? Boolean(partial.enabled) : this.aiConfig.enabled,
+      mode: ["busy_delay", "always_delay", "busy_instant"].includes(partial.mode) ? partial.mode : this.aiConfig.mode,
+      delaySec: partial.delaySec !== undefined ? Math.min(20, Math.max(2, Number(partial.delaySec) || 5)) : this.aiConfig.delaySec,
+      repeatSec: partial.repeatSec !== undefined ? Math.min(60, Math.max(10, Number(partial.repeatSec) || 25)) : this.aiConfig.repeatSec,
+      greetingText: partial.greetingText !== undefined
+        ? (String(partial.greetingText || "").trim().slice(0, 600) || DEFAULT_AI_GREETING)
+        : this.aiConfig.greetingText,
+      audioSource: partial.audioSource === "custom_wav" || partial.audioSource === "neural"
+        ? partial.audioSource
+        : this.aiConfig.audioSource,
+    };
+
+    this.aiConfig = next;
+    await this._upsertSetting("voip_ai_config", JSON.stringify(next));
+
+    // Re-gera áudio TTS se estiver no modo neural e texto/origem mudou ou não há cache ainda
+    if (next.audioSource === "neural" && (!this.aiGreetingPcm || next.greetingText !== prevGreeting || prevSource !== "neural")) {
+      const tts = await synthesizePtBrTtsToPcm8k(next.greetingText);
+      this.aiGreetingPcm = tts.pcm;
+      this.aiVoiceName = tts.voiceName;
+    }
+
+    this.aiLoopCache.clear();
+    this._emitState();
+    return this.getSnapshot();
+  }
+
+  async setCustomAiWav(wavBuf) {
+    const pcm = parseWavToPcm8k(wavBuf);
+    this.aiGreetingPcm = pcm;
+    this.aiVoiceName = "Áudio .WAV personalizado";
+    this.aiConfig = { ...this.aiConfig, audioSource: "custom_wav" };
+    this.aiLoopCache.clear();
+    await this._upsertSetting("voip_ai_custom_wav_b64", wavBuf.toString("base64"));
+    await this._upsertSetting("voip_ai_config", JSON.stringify(this.aiConfig));
+    this._emitState();
+    return this.getSnapshot();
+  }
+
+  async getAiPreviewWav() {
+    if (!this.aiGreetingPcm) {
+      if (this.aiConfig.audioSource === "neural") {
+        const tts = await synthesizePtBrTtsToPcm8k(this.aiConfig.greetingText);
+        this.aiGreetingPcm = tts.pcm;
+        this.aiVoiceName = tts.voiceName;
+        this.aiLoopCache.clear();
+      } else {
+        this.aiGreetingPcm = generateComfortChimePcm8k();
+      }
+    }
+    return pcm8kToWavBuffer(this.aiGreetingPcm);
+  }
+
+  async updateQuickDirectory(list) {
+    if (!Array.isArray(list)) throw new Error("Diretório inválido.");
+    this.quickDirectory = list
+      .filter((d) => d && typeof d === "object")
+      .map((d) => ({
+        name: String(d.name || "").trim().slice(0, 40),
+        ext: String(d.ext || "").trim().slice(0, 30),
+      }))
+      .filter((d) => d.name && d.ext)
+      .slice(0, 12);
+    await this._upsertSetting("voip_quick_directory", JSON.stringify(this.quickDirectory));
+    this._emitState();
+    return this.getSnapshot();
   }
 
   sendDtmf(callId, digit) {
@@ -1311,7 +1768,10 @@ class VoipEngine extends EventEmitter {
       state: "dialing",
       callerId: cleanTarget,
       callerName: matched?.name || cleanTarget,
+      condoId: matched?.condo_id || null,
       condoName: matched?.condo_name || `Discagem — ${cleanTarget}`,
+      voipInstructions: String(matched?.voip_instructions || ""),
+      voipContacts: parseContactsJsonSafe(matched?.voip_contacts_json),
       deviceName: matched?.name || "Ligação de Saída",
       deviceId: matched?.id || null,
       hasRtsp: Boolean(matched?.rtsp_url || matched?.ip),
@@ -1331,9 +1791,24 @@ class VoipEngine extends EventEmitter {
       rtpSeq: Math.floor(Math.random() * 65535),
       rtpTs: Math.floor(Math.random() * 0x7fffffff),
       rtpSsrc: crypto.randomBytes(4).readUInt32BE(0),
+      rtpLastSeq: null,
+      rtpRxPackets: 0,
+      rtpLostPackets: 0,
+      rtpLastArrivalMs: 0,
+      rtpJitterMs: 0,
+      rtpLossPct: 0,
+      rtpLastEmitMs: 0,
       muted: false,
       dtmfHistory: "",
       note: "",
+      disposition: "",
+      handledByAi: false,
+      aiStartMs: null,
+      aiPhase: null,
+      aiScheduledAtMs: null,
+      aiTriggerTimer: null,
+      autoAnswerTimer: null,
+      aiPacerTimer: null,
       operatorName: operatorName || this.operatorName,
       waitStartMs: Date.now(),
       answerStartMs: null,
@@ -1478,12 +1953,17 @@ class VoipEngine extends EventEmitter {
       }
     }
 
-    await this._finalizeCall(call, call.answerStartMs ? "answered" : "missed");
+    if (call.state === "ai_held" && !call.answerStartMs) {
+      await this._finalizeCall(call, "missed", "Desligada durante espera da IA");
+    } else {
+      await this._finalizeCall(call, call.answerStartMs ? "answered" : "missed");
+    }
     return this.getSnapshot();
   }
 
   async _finalizeCall(call, finalStatus, extraNote = "") {
     if (!this.calls.has(call.callId)) return;
+    this._clearCallTimers(call);
     this.calls.delete(call.callId);
     if (this.activeCallId === call.callId) {
       this.activeCallId = null;
@@ -1501,13 +1981,18 @@ class VoipEngine extends EventEmitter {
       : Math.max(0, Math.round((nowMs - call.waitStartMs) / 1000));
     const durSec = call.answerStartMs ? Math.max(1, Math.round((nowMs - call.answerStartMs) / 1000)) : 0;
     const note = [call.note, extraNote].filter(Boolean).join(" • ").slice(0, 300);
+    const slaMet = (finalStatus === "answered" || finalStatus === "transferred") ? waitSec <= 15 : false;
+    const viaAi = Boolean(call.handledByAi);
+    const disposition = String(call.disposition || "").slice(0, 40);
+    const rtpJitterMs = Number(call.rtpJitterMs) || 0;
+    const rtpLossPct = Number(call.rtpLossPct) || 0;
 
     if (this.db) {
       try {
         await this.db.query(
           `INSERT INTO voip_call_logs
-           (account_id, account_label, direction, caller_id, caller_name, condo_name, device_name, partner, operator_name, wait_seconds, duration_seconds, status, note, started_at, ended_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+           (account_id, account_label, direction, caller_id, caller_name, condo_name, device_name, partner, operator_name, wait_seconds, duration_seconds, status, note, disposition, via_ai, sla_met, rtp_jitter_ms, rtp_loss_pct, started_at, ended_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`,
           [
             call.accountId,
             call.accountLabel,
@@ -1522,6 +2007,11 @@ class VoipEngine extends EventEmitter {
             durSec,
             finalStatus,
             note,
+            disposition,
+            viaAi,
+            slaMet,
+            rtpJitterMs,
+            rtpLossPct,
             new Date(call.waitStartMs),
             new Date(nowMs),
           ]
@@ -1568,7 +2058,10 @@ class VoipEngine extends EventEmitter {
       state: c.state,
       callerId: c.callerId,
       callerName: c.callerName,
+      condoId: c.condoId || null,
       condoName: c.condoName,
+      voipInstructions: c.voipInstructions || "",
+      voipContacts: Array.isArray(c.voipContacts) ? c.voipContacts : [],
       deviceName: c.deviceName,
       deviceId: c.deviceId,
       hasRtsp: c.hasRtsp,
@@ -1576,6 +2069,13 @@ class VoipEngine extends EventEmitter {
       muted: c.muted,
       dtmfHistory: c.dtmfHistory,
       note: c.note,
+      disposition: c.disposition || "",
+      handledByAi: Boolean(c.handledByAi),
+      aiStartMs: c.aiStartMs || null,
+      aiPhase: c.aiPhase || null,
+      aiScheduledAtMs: c.aiScheduledAtMs || null,
+      rtpJitterMs: Number(c.rtpJitterMs) || 0,
+      rtpLossPct: Number(c.rtpLossPct) || 0,
       waitStartMs: c.waitStartMs,
       answerStartMs: c.answerStartMs,
     }));
@@ -1583,6 +2083,11 @@ class VoipEngine extends EventEmitter {
     return {
       operatorStatus: this.operatorStatus,
       activeCallId: this.activeCallId,
+      autoAnswer: this.autoAnswerEnabled,
+      aiConfig: { ...this.aiConfig },
+      aiVoiceName: this.aiVoiceName,
+      aiHeldTodayCount: this.aiHeldTodayCount,
+      quickDirectory: this.quickDirectory,
       accounts,
       calls,
     };

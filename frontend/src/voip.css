@@ -710,3 +710,274 @@
 .voip-corner-reject:hover {
   background: rgba(239, 68, 68, 0.24);
 }
+
+/* ============================================================================
+   Pré-Atendimento IA, SLA Semáforo, Procedimentos, Tabulação & Diretório Rápido
+   ============================================================================ */
+
+@keyframes voipAiPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(139, 92, 246, 0.35); }
+  50% { box-shadow: 0 0 0 6px rgba(139, 92, 246, 0); }
+}
+
+@keyframes voipSlaCritPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.42); }
+  50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
+}
+
+.voip-kpis-5 {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+
+@media (max-width: 1120px) {
+  .voip-kpis-5 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .voip-kpis-5 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.voip-toggle-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0.36rem 0.68rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--muted);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.voip-toggle-pill:hover {
+  border-color: var(--primary);
+  color: var(--text);
+}
+
+.voip-toggle-pill.is-ai-on {
+  background: rgba(139, 92, 246, 0.18);
+  border-color: rgba(139, 92, 246, 0.55);
+  color: #c4b5fd;
+}
+
+.voip-toggle-pill.is-auto-on {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.55);
+  color: #34d399;
+}
+
+.voip-ai-card {
+  padding: 0.72rem;
+  border-radius: 11px;
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.16), rgba(15, 23, 42, 0.9));
+  border: 1px solid rgba(139, 92, 246, 0.55);
+  animation: voipAiPulse 2s infinite;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.voip-ai-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  background: rgba(139, 92, 246, 0.22);
+  border: 1px solid rgba(139, 92, 246, 0.5);
+  color: #ddd6fe;
+}
+
+.voip-ai-phase {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0.32rem 0.5rem;
+  border-radius: 8px;
+  background: rgba(11, 15, 23, 0.75);
+  border: 1px solid rgba(139, 92, 246, 0.28);
+  font-size: 0.71rem;
+  color: #e9d5ff;
+}
+
+.voip-assume-btn {
+  width: 100%;
+  border: none;
+  border-radius: 9px;
+  padding: 0.48rem 0.65rem;
+  background: linear-gradient(135deg, #7c3aed, #6366f1);
+  color: #fff;
+  font-weight: 700;
+  font-size: 0.76rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(124, 58, 237, 0.35);
+}
+
+.voip-assume-btn:hover {
+  filter: brightness(1.08);
+}
+
+/* Semáforo SLA na fila */
+.voip-sla-ok {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.1), rgba(15, 23, 42, 0.85));
+  animation: none;
+}
+
+.voip-sla-warn {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.12), rgba(15, 23, 42, 0.85));
+}
+
+.voip-sla-crit {
+  border-color: rgba(239, 68, 68, 0.75);
+  background: linear-gradient(135deg, rgba(239, 68, 68, 0.15), rgba(15, 23, 42, 0.9));
+  animation: voipSlaCritPulse 1.2s infinite;
+}
+
+/* Diretório Rápido 1-Clique */
+.voip-dir-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+
+.voip-dir-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 0.45rem 0.6rem;
+  border-radius: 9px;
+  background: #0b0f17;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  color: var(--text);
+  font-size: 0.74rem;
+  cursor: pointer;
+  transition: all 0.14s ease;
+  text-align: left;
+}
+
+.voip-dir-btn:hover {
+  border-color: var(--primary);
+  background: rgba(163, 230, 53, 0.08);
+}
+
+.voip-dir-ext {
+  font-family: monospace;
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+
+/* Box de Procedimentos & Contatos do Condomínio */
+.voip-proc-box {
+  background: #0b0f17;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 10px;
+  padding: 0.55rem 0.7rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  font-size: 0.73rem;
+}
+
+.voip-contact-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0.24rem 0.55rem;
+  border-radius: 8px;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: #6ee7b7;
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.voip-contact-chip:hover {
+  background: rgba(16, 185, 129, 0.22);
+}
+
+/* Tabulação 1-Clique */
+.voip-disp-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.38rem;
+}
+
+@media (max-width: 560px) {
+  .voip-disp-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.voip-disp-btn {
+  padding: 0.38rem 0.5rem;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: #0b0f17;
+  color: var(--text);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.voip-disp-btn:hover {
+  border-color: var(--primary);
+}
+
+.voip-disp-btn.is-selected {
+  background: rgba(163, 230, 53, 0.18);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+/* Barras de BI no Histórico */
+.voip-bi-bar-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: #0b0f17;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  overflow: hidden;
+}
+
+.voip-bi-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.voip-history-grid {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  gap: 0.85rem;
+  align-items: start;
+}
+
+@media (max-width: 960px) {
+  .voip-history-grid {
+    grid-template-columns: 1fr;
+  }
+}

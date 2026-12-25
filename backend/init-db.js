@@ -86,6 +86,8 @@ async function initDatabase() {
       remote_start VARCHAR(5) DEFAULT '19:00',
       remote_end VARCHAR(5) DEFAULT '07:00',
       remote_weekends_24h BOOLEAN DEFAULT FALSE,
+      voip_instructions TEXT DEFAULT '',
+      voip_contacts_json TEXT DEFAULT '[]',
       created_at  TIMESTAMP DEFAULT NOW()
     );
   `);
@@ -254,6 +256,11 @@ async function initDatabase() {
       duration_seconds INTEGER DEFAULT 0,
       status           VARCHAR(25) DEFAULT 'answered',
       note             TEXT DEFAULT '',
+      disposition      VARCHAR(40) DEFAULT '',
+      via_ai           BOOLEAN DEFAULT FALSE,
+      sla_met          BOOLEAN DEFAULT TRUE,
+      rtp_jitter_ms    INTEGER DEFAULT 0,
+      rtp_loss_pct     REAL DEFAULT 0,
       started_at       TIMESTAMP DEFAULT NOW(),
       ended_at         TIMESTAMP DEFAULT NOW()
     );
@@ -273,6 +280,8 @@ async function initDatabase() {
         ["remote_start", "VARCHAR(5) DEFAULT '19:00'"],
         ["remote_end", "VARCHAR(5) DEFAULT '07:00'"],
         ["remote_weekends_24h", "BOOLEAN DEFAULT 0"],
+        ["voip_instructions", "TEXT DEFAULT ''"],
+        ["voip_contacts_json", "TEXT DEFAULT '[]'"],
       ]);
       await ensureSqliteColumns("devices", [
         ["sip_enabled", "BOOLEAN DEFAULT 0"],
@@ -294,6 +303,13 @@ async function initDatabase() {
       await ensureSqliteColumns("digifort_dvr_partners", [
         ["condo_id", "INTEGER DEFAULT NULL"],
       ]);
+      await ensureSqliteColumns("voip_call_logs", [
+        ["disposition", "VARCHAR(40) DEFAULT ''"],
+        ["via_ai", "BOOLEAN DEFAULT 0"],
+        ["sla_met", "BOOLEAN DEFAULT 1"],
+        ["rtp_jitter_ms", "INTEGER DEFAULT 0"],
+        ["rtp_loss_pct", "REAL DEFAULT 0"],
+      ]);
     } else {
       await db.query(`
         ALTER TABLE users
@@ -307,7 +323,9 @@ async function initDatabase() {
         ADD COLUMN IF NOT EXISTS hybrid_enabled BOOLEAN DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS remote_start VARCHAR(5) DEFAULT '19:00',
         ADD COLUMN IF NOT EXISTS remote_end VARCHAR(5) DEFAULT '07:00',
-        ADD COLUMN IF NOT EXISTS remote_weekends_24h BOOLEAN DEFAULT FALSE;
+        ADD COLUMN IF NOT EXISTS remote_weekends_24h BOOLEAN DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS voip_instructions TEXT DEFAULT '',
+        ADD COLUMN IF NOT EXISTS voip_contacts_json TEXT DEFAULT '[]';
       `);
       await db.query(`
         ALTER TABLE devices
@@ -331,6 +349,14 @@ async function initDatabase() {
       await db.query(`
         ALTER TABLE digifort_dvr_partners
         ADD COLUMN IF NOT EXISTS condo_id INTEGER DEFAULT NULL;
+      `);
+      await db.query(`
+        ALTER TABLE voip_call_logs
+        ADD COLUMN IF NOT EXISTS disposition VARCHAR(40) DEFAULT '',
+        ADD COLUMN IF NOT EXISTS via_ai BOOLEAN DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS sla_met BOOLEAN DEFAULT TRUE,
+        ADD COLUMN IF NOT EXISTS rtp_jitter_ms INTEGER DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS rtp_loss_pct REAL DEFAULT 0;
       `);
     }
   } catch (migErr) {

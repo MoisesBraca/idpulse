@@ -3,9 +3,35 @@ const db = require("../db");
 const { authRequired } = require("../middleware/auth");
 const { logAudit } = require("../services/audit");
 const { getLimits } = require("../services/license");
+const { voipEngine } = require("../services/voipEngine");
 
 const router = express.Router();
 const TIME_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+function sanitizeVoipContacts(raw) {
+  let list = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch {
+      list = [];
+    }
+  }
+  const cleaned = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const role = String(item.role || "").trim().slice(0, 40);
+    const name = String(item.name || "").trim().slice(0, 60);
+    const ext = String(item.ext || "").trim().slice(0, 30);
+    if (!role && !name && !ext) continue;
+    cleaned.push({ role, name, ext });
+    if (cleaned.length >= 12) break;
+  }
+  return JSON.stringify(cleaned);
+}
 
 function parseCondoBody(body) {
   const name = typeof body.name === "string" ? body.name.trim() : "";
@@ -20,6 +46,10 @@ function parseCondoBody(body) {
     ? body.remote_end.trim()
     : "07:00";
   const remote_weekends_24h = Boolean(body.remote_weekends_24h);
+  const voip_instructions = typeof body.voip_instructions === "string"
+    ? body.voip_instructions.trim().slice(0, 2000)
+    : "";
+  const voip_contacts_json = sanitizeVoipContacts(body.voip_contacts_json ?? body.voip_contacts);
 
   if (!name || name.length > 100) {
     return { error: "Nome do condomínio é obrigatório (máx. 100 caracteres)" };
@@ -35,6 +65,8 @@ function parseCondoBody(body) {
       remote_start,
       remote_end,
       remote_weekends_24h,
+      voip_instructions,
+      voip_contacts_json,
     },
   };
 }
@@ -42,7 +74,10 @@ function parseCondoBody(body) {
 router.post("/", authRequired("admin"), async (req, res) => {
   const parsed = parseCondoBody(req.body);
   if (parsed.error) return res.status(400).json({ error: parsed.error });
-  const { name, city, partner, notes, hybrid_enabled, remote_start, remote_end, remote_weekends_24h } = parsed.data;
+  const {
+    name, city, partner, notes, hybrid_enabled, remote_start, remote_end, remote_weekends_24h,
+    voip_instructions, voip_contacts_json,
+  } = parsed.data;
 
   try {
     const { maxCondos } = getLimits();
@@ -57,10 +92,11 @@ router.post("/", authRequired("admin"), async (req, res) => {
       }
     }
     const result = await db.query(
-      `INSERT INTO condos (name, city, partner, notes, hybrid_enabled, remote_start, remote_end, remote_weekends_24h)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
-      [name, city, partner, notes, hybrid_enabled, remote_start, remote_end, remote_weekends_24h]
+      `INSERT INTO condos (name, city, partner, notes, hybrid_enabled, remote_start, remote_end, remote_weekends_24h, voip_instructions, voip_contacts_json)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
+      [name, city, partner, notes, hybrid_enabled, remote_start, remote_end, remote_weekends_24h, voip_instructions, voip_contacts_json]
     );
+    voipEngine.invalidateDeviceCache();
     await logAudit(req, "CRIAR_CONDOMINIO", name, partner || city);
     res.json({ success: true, condo: result.rows[0] });
   } catch (err) {
@@ -72,18 +108,22 @@ router.post("/", authRequired("admin"), async (req, res) => {
 router.put("/:id", authRequired("admin"), async (req, res) => {
   const parsed = parseCondoBody(req.body);
   if (parsed.error) return res.status(400).json({ error: parsed.error });
-  const { name, city, partner, notes, hybrid_enabled, remote_start, remote_end, remote_weekends_24h } = parsed.data;
+  const {
+    name, city, partner, notes, hybrid_enabled, remote_start, remote_end, remote_weekends_24h,
+    voip_instructions, voip_contacts_json,
+  } = parsed.data;
 
   try {
     const result = await db.query(
       `UPDATE condos
-       SET name=$1, city=$2, partner=$3, notes=$4, hybrid_enabled=$5, remote_start=$6, remote_end=$7, remote_weekends_24h=$8
-       WHERE id=$9 RETURNING *`,
-      [name, city, partner, notes, hybrid_enabled, remote_start, remote_end, remote_weekends_24h, req.params.id]
+       SET name=$1, city=$2, partner=$3, notes=$4, hybrid_enabled=$5, remote_start=$6, remote_end=$7, remote_weekends_24h=$8, voip_instructions=$9, voip_contacts_json=$10
+       WHERE id=$11 RETURNING *`,
+      [name, city, partner, notes, hybrid_enabled, remote_start, remote_end, remote_weekends_24h, voip_instructions, voip_contacts_json, req.params.id]
     );
     if (result.rows.length === 0) {
       return res.status(404).json({ error: "Condomínio não encontrado" });
     }
+    voipEngine.invalidateDeviceCache();
     await logAudit(req, "EDITAR_CONDOMINIO", name, hybrid_enabled ? `Híbrido ${remote_start}-${remote_end}` : city);
     res.json({ success: true, condo: result.rows[0] });
   } catch (err) {

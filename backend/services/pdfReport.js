@@ -1255,4 +1255,115 @@ async function generateUnifiedFinalPdf({
   return renderDocToBuffer(doc);
 }
 
-module.exports = { generateCallsPdf, generateEventsPdf, generateCondosStatusPdf, generateDigifortCftvPdf, generateUnifiedFinalPdf };
+const VOIP_DISP_LABELS = {
+  entrega: "Entrega / iFood",
+  visitante: "Visitante",
+  prestador: "Prestador",
+  morador: "Morador",
+  emergencia: "Emergência",
+  outro: "Outro / Engano",
+};
+
+function generateVoipReportPdf({ logs = [], periodLabel = "Últimos 7 dias", scopeLabel = "Todos os condomínios", companyName, customLogoBase64 }) {
+  const doc = createDoc();
+  drawHeader(doc, {
+    title: "Relatório de Atendimentos VoIP",
+    subtitle: "Central de Atendimento Multi-Conta • SLA, IA e Tabulações",
+    periodLabel,
+    scopeLabel,
+    companyName,
+    customLogoBase64,
+  });
+
+  const total = logs.length;
+  const answered = logs.filter((l) => l.status === "answered" || l.status === "transferred");
+  const missed = total - answered.length;
+  const viaAi = logs.filter((l) => Boolean(l.via_ai)).length;
+  const slaOk = answered.filter((l) => Number(l.wait_seconds) <= 15).length;
+  const slaPct = answered.length ? Math.round((slaOk / answered.length) * 100) : 100;
+  const avgWait = total ? Math.round(logs.reduce((s, l) => s + (Number(l.wait_seconds) || 0), 0) / total) : 0;
+  const avgDur = answered.length ? Math.round(answered.reduce((s, l) => s + (Number(l.duration_seconds) || 0), 0) / answered.length) : 0;
+
+  drawKpiCards(doc, [
+    { label: "Total Chamadas", value: String(total), sub: `${answered.length} atendidas`, color: COLORS.primary },
+    { label: "SLA <= 15s", value: `${slaPct}%`, sub: `${slaOk} no prazo`, color: slaPct >= 85 ? COLORS.green : COLORS.amber },
+    { label: "Retidas pela IA", value: String(viaAi), sub: "Pré-atendimento", color: COLORS.purple },
+    { label: "TME / TMA", value: `${avgWait}s`, sub: `Conv.: ${formatDuration(avgDur)}`, color: COLORS.slate },
+    { label: "Perdidas", value: String(missed), sub: "P/ retorno", color: missed > 0 ? COLORS.red : COLORS.green },
+  ]);
+
+  drawSectionTitle(doc, "Distribuição por Tabulação / Motivo");
+  const dispCounts = {};
+  for (const l of answered) {
+    const k = l.disposition || "nao_tabulado";
+    dispCounts[k] = (dispCounts[k] || 0) + 1;
+  }
+  const dispRows = Object.entries(dispCounts)
+    .sort((a, b) => b[1] - a[1])
+    .map(([key, count]) => {
+      const pct = answered.length ? Math.round((count / answered.length) * 100) : 0;
+      return {
+        motivo: VOIP_DISP_LABELS[key] || "Não tabulado",
+        qtd: String(count),
+        pct: `${pct}%`,
+      };
+    });
+  if (dispRows.length === 0) {
+    dispRows.push({ motivo: "Sem atendimentos tabulados no período", qtd: "0", pct: "0%" });
+  }
+  drawTable(
+    doc,
+    [
+      { key: "motivo", label: "Motivo / Tabulação", width: 320 },
+      { key: "qtd", label: "Qtd.", width: 100, align: "center" },
+      { key: "pct", label: "Participação", width: 95, align: "center" },
+    ],
+    dispRows
+  );
+  doc.y += 14;
+
+  drawSectionTitle(doc, `Detalhamento de Chamadas (${Math.min(logs.length, 150)} exibidas)`);
+  const detailRows = logs.slice(0, 150).map((l) => {
+    const dt = l.ended_at ? new Date(l.ended_at).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "--";
+    const local = `${l.condo_name || "—"} (${l.caller_id || "-"})`;
+    const waitSec = Number(l.wait_seconds) || 0;
+    const waitStr = `${waitSec}s${waitSec <= 15 ? " OK" : " >15s"}`;
+    const durStr = formatDuration(Number(l.duration_seconds) || 0);
+    const aiStr = l.via_ai ? "Sim" : "Não";
+    const motivo = VOIP_DISP_LABELS[l.disposition] || (l.status === "missed" ? "Perdida" : "—");
+    const statusLabel = l.status === "answered" ? "Atendida" : l.status === "transferred" ? "Transf." : l.status === "rejected" ? "Desviada" : "Perdida";
+    const statusBadge = l.status === "answered" || l.status === "transferred"
+      ? { badge: true, text: statusLabel, bg: COLORS.greenBg, color: COLORS.green }
+      : { badge: true, text: statusLabel, bg: COLORS.redBg, color: COLORS.red };
+    return {
+      dt,
+      local,
+      wait: waitStr,
+      dur: durStr,
+      ia: aiStr,
+      motivo,
+      status: statusBadge,
+      obs: l.note || "—",
+    };
+  });
+
+  drawTable(
+    doc,
+    [
+      { key: "dt", label: "Data/Hora", width: 68 },
+      { key: "local", label: "Condomínio / Ramal", width: 120 },
+      { key: "wait", label: "Espera", width: 48, align: "center" },
+      { key: "dur", label: "Dur.", width: 40, align: "center" },
+      { key: "ia", label: "IA", width: 26, align: "center" },
+      { key: "motivo", label: "Motivo", width: 68 },
+      { key: "status", label: "Status", width: 52, align: "center" },
+      { key: "obs", label: "Obs.", width: 93 },
+    ],
+    detailRows
+  );
+
+  addFooters(doc, companyName);
+  return renderDocToBuffer(doc);
+}
+
+module.exports = { generateCallsPdf, generateEventsPdf, generateCondosStatusPdf, generateDigifortCftvPdf, generateUnifiedFinalPdf, generateVoipReportPdf };

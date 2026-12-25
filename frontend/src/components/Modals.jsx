@@ -1,8 +1,21 @@
 import { useState } from 'react';
 import {
-  Building2, Plus, Pencil, Tag, Network, KeyRound, Lock, Hash, UserSquare2, Cpu, Phone,
+  Building2, Plus, Pencil, Tag, Network, KeyRound, Lock, Hash, UserSquare2, Cpu, Phone, Trash2,
   Bug, RefreshCw, CheckCircle, XCircle, HelpCircle, ShieldAlert, Eye, EyeOff, Video, Clock, HardDrive, Radio,
 } from 'lucide-react';
+
+function parseVoipContactsJson(raw) {
+  if (Array.isArray(raw)) return raw.map((c) => ({ role: c?.role || '', name: c?.name || '', ext: c?.ext || '' }));
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.map((c) => ({ role: c?.role || '', name: c?.name || '', ext: c?.ext || '' }));
+      }
+    } catch { /* ignore */ }
+  }
+  return [];
+}
 
 const IPV4_REGEX = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 const HOSTNAME_REGEX = /^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
@@ -20,6 +33,8 @@ export function CondoModal({ condo, existingPartners = [], onClose, onSave }) {
           remote_start: condo.remote_start || '19:00',
           remote_end: condo.remote_end || '07:00',
           remote_weekends_24h: Boolean(condo.remote_weekends_24h),
+          voip_instructions: condo.voip_instructions || '',
+          voip_contacts: parseVoipContactsJson(condo.voip_contacts_json),
         }
       : {
           name: '',
@@ -30,6 +45,8 @@ export function CondoModal({ condo, existingPartners = [], onClose, onSave }) {
           remote_start: '19:00',
           remote_end: '07:00',
           remote_weekends_24h: false,
+          voip_instructions: '',
+          voip_contacts: [],
         }
   );
   const [error, setError] = useState('');
@@ -39,13 +56,44 @@ export function CondoModal({ condo, existingPartners = [], onClose, onSave }) {
     setForm({ ...form, [k]: val });
   };
 
+  const addVoipContact = () => {
+    if ((form.voip_contacts || []).length >= 12) return;
+    setForm({
+      ...form,
+      voip_contacts: [...(form.voip_contacts || []), { role: '', name: '', ext: '' }],
+    });
+  };
+
+  const updateVoipContact = (idx, field, val) => {
+    const next = (form.voip_contacts || []).map((c, i) => (i === idx ? { ...c, [field]: val } : c));
+    setForm({ ...form, voip_contacts: next });
+  };
+
+  const removeVoipContact = (idx) => {
+    setForm({
+      ...form,
+      voip_contacts: (form.voip_contacts || []).filter((_, i) => i !== idx),
+    });
+  };
+
   const submit = () => {
     setError('');
     if (!form.name.trim()) {
       setError('Preencha o nome do condomínio.');
       return;
     }
-    onSave(form);
+    const cleanContacts = (form.voip_contacts || [])
+      .map((c) => ({
+        role: String(c.role || '').trim(),
+        name: String(c.name || '').trim(),
+        ext: String(c.ext || '').trim(),
+      }))
+      .filter((c) => c.role || c.name || c.ext);
+    onSave({
+      ...form,
+      voip_instructions: String(form.voip_instructions || '').trim(),
+      voip_contacts_json: JSON.stringify(cleanContacts),
+    });
   };
 
   return (
@@ -162,6 +210,79 @@ export function CondoModal({ condo, existingPartners = [], onClose, onSave }) {
                   </label>
                 </div>
               </>
+            )}
+          </div>
+
+          <div className="form-section sip-section" style={{ marginTop: '0.5rem', marginBottom: 0 }}>
+            <div className="form-section-title">
+              <Phone size={13} /> Central VoIP — Procedimentos &amp; Contatos Rápidos
+            </div>
+            <p style={{ fontSize: '0.75rem', color: 'var(--muted)', marginBottom: '0.6rem' }}>
+              Exibido automaticamente na Central VoIP quando uma facial deste condomínio ligar (1 regra por linha).
+            </p>
+            <div className="form-group" style={{ marginBottom: '0.65rem' }}>
+              <label>Procedimentos do Condomínio</label>
+              <textarea
+                rows={3}
+                maxLength={2000}
+                placeholder={'Ex:\nEntregas iFood: confirmar nome e apto antes de liberar.\nPrestadores: exigir documento com foto.\nApós 22h: direcionar ocorrências ao Síndico ou Ronda.'}
+                value={form.voip_instructions || ''}
+                onChange={handle('voip_instructions')}
+                className="form-textarea"
+              />
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.4rem' }}>
+              <label style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--muted)' }}>
+                Contatos de Discagem Rápida ({(form.voip_contacts || []).length}/12)
+              </label>
+              <button
+                type="button"
+                className="secondary-btn"
+                style={{ fontSize: '0.72rem', padding: '0.24rem 0.55rem' }}
+                onClick={addVoipContact}
+                disabled={(form.voip_contacts || []).length >= 12}
+              >
+                <Plus size={12} /> Adicionar contato
+              </button>
+            </div>
+
+            {(form.voip_contacts || []).length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                {form.voip_contacts.map((ct, idx) => (
+                  <div key={idx} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr auto', gap: '0.35rem', alignItems: 'center' }}>
+                    <input
+                      type="text"
+                      placeholder="Cargo (Síndico)"
+                      value={ct.role}
+                      maxLength={40}
+                      onChange={(e) => updateVoipContact(idx, 'role', e.target.value)}
+                    />
+                    <input
+                      type="text"
+                      placeholder="Nome"
+                      value={ct.name}
+                      maxLength={60}
+                      onChange={(e) => updateVoipContact(idx, 'name', e.target.value)}
+                    />
+                    <input
+                      type="text"
+                      placeholder="Ramal / Tel"
+                      value={ct.ext}
+                      maxLength={30}
+                      onChange={(e) => updateVoipContact(idx, 'ext', e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="icon-btn icon-btn-sm danger"
+                      title="Remover contato"
+                      onClick={() => removeVoipContact(idx)}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         </div>
