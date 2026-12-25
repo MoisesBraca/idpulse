@@ -187,6 +187,14 @@ test("VoipEngine: REGISTER 401->200, multi-chamada com Hold automatico, DTMF, RE
     // 1. Chega Chamada #1 (ramal 2101 -> deve identificar Cond. Solar / Facial Pedestre!)
     sendInvite("call-1", "2101");
     await new Promise((r) => setTimeout(r, 80));
+    // Simula retransmissão de INVITE enquanto ainda está tocando: DEVE reenviar 180 Ringing e NUNCA 200 OK!
+    const beforeRetrans = receivedSip.length;
+    sendInvite("call-1", "2101");
+    await new Promise((r) => setTimeout(r, 60));
+    const retransReplies = receivedSip.slice(beforeRetrans);
+    assert.ok(retransReplies.some((m) => m.isResponse && m.statusCode === 180));
+    assert.ok(!retransReplies.some((m) => m.isResponse && m.statusCode === 200));
+
     snap = engine.getSnapshot();
     assert.equal(snap.calls.length, 1);
     assert.equal(snap.calls[0].state, "ringing");

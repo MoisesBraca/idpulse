@@ -297,6 +297,7 @@ class VoipEngine extends EventEmitter {
     this.activeCallId = null;
     this.audioClients = new Set(); // WebSockets recebendo/enviando áudio PCM16
     this.deviceLookupCache = { ts: 0, list: [] };
+    this.pendingInvites = new Set(); // evita duplicação durante lookup assíncrono
   }
 
   async init(db) {
@@ -652,7 +653,13 @@ class VoipEngine extends EventEmitter {
     if (msg.method === "INVITE") {
       const existing = this.calls.get(msg.callId);
       if (existing) {
-        // re-INVITE (ex.: hold remoto ou atualização de SDP)
+        // Retransmissão de INVITE enquanto ainda está tocando: reenvia 180 Ringing (NUNCA 200 OK com rtpPort=0!)
+        if (existing.state === "ringing") {
+          existing.inviteMsg = msg;
+          this._sendSimpleResponse(rt, msg, 180, "Ringing", "", existing.localTag);
+          return;
+        }
+        // re-INVITE real em chamada já atendida (ex.: hold remoto ou atualização de SDP)
         if (msg.body) {
           const sdp = parseSdp(msg.body);
           if (sdp.ip && sdp.port) {
@@ -677,10 +684,26 @@ class VoipEngine extends EventEmitter {
         return;
       }
 
+      // Evita race condition se chegar retransmissão de INVITE durante o lookup do banco
+      if (this.pendingInvites.has(msg.callId)) {
+        this._sendSimpleResponse(rt, msg, 100, "Trying");
+        return;
+      }
+      this.pendingInvites.add(msg.callId);
+      // Responde 100 Trying imediatamente ANTES de qualquer await para parar retransmissões do PxTalk
+      this._sendSimpleResponse(rt, msg, 100, "Trying");
+
+      let matched = null;
+      try {
+        const fromParsedTmp = parseNameAddr(msg.headers.from);
+        matched = await this._matchDeviceByCaller(fromParsedTmp.user);
+      } finally {
+        this.pendingInvites.delete(msg.callId);
+      }
+
       const fromParsed = parseNameAddr(msg.headers.from);
       const contactParsed = parseNameAddr(msg.headers.contact || msg.headers.from);
       const sdp = parseSdp(msg.body);
-      const matched = await this._matchDeviceByCaller(fromParsed.user);
 
       const call = {
         callId: msg.callId,
@@ -717,8 +740,6 @@ class VoipEngine extends EventEmitter {
       };
 
       this.calls.set(call.callId, call);
-      // Responde 100 Trying + 180 Ringing imediatamente
-      this._sendSimpleResponse(rt, msg, 100, "Trying");
       this._sendSimpleResponse(rt, msg, 180, "Ringing", "", call.localTag);
       this._emitState();
       return;
