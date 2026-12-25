@@ -33,9 +33,20 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
   const [micId, setMicId] = useState(() => localStorage.getItem('voip_mic_id') || '');
   const [speakerId, setSpeakerId] = useState(() => localStorage.getItem('voip_speaker_id') || '');
   const [ringerId, setRingerId] = useState(() => localStorage.getItem('voip_ringer_id') || '');
+  const [speakerVolume, setSpeakerVolume] = useState(() => {
+    const v = Number(localStorage.getItem('voip_speaker_vol'));
+    return Number.isFinite(v) && v >= 0 && v <= 2 ? v : 1;
+  });
+  const [micGain, setMicGain] = useState(() => {
+    const v = Number(localStorage.getItem('voip_mic_gain'));
+    return Number.isFinite(v) && v >= 0 && v <= 2 ? v : 1;
+  });
 
   const wsRef = useRef(null);
   const playCtxRef = useRef(null);
+  const playGainRef = useRef(null);
+  const speakerVolRef = useRef(speakerVolume);
+  const micGainRef = useRef(micGain);
   const nextPlayTimeRef = useRef(0);
   const micCtxRef = useRef(null);
   const micStreamRef = useRef(null);
@@ -129,12 +140,33 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
     localStorage.setItem('voip_ringer_id', id);
   }, []);
 
+  const updateSpeakerVolume = useCallback((val) => {
+    const clamped = Math.max(0, Math.min(2, Number(val) || 0));
+    setSpeakerVolume(clamped);
+    speakerVolRef.current = clamped;
+    localStorage.setItem('voip_speaker_vol', String(clamped));
+    if (playGainRef.current) {
+      playGainRef.current.gain.value = clamped;
+    }
+  }, []);
+
+  const updateMicGain = useCallback((val) => {
+    const clamped = Math.max(0, Math.min(2, Number(val) || 0));
+    setMicGain(clamped);
+    micGainRef.current = clamped;
+    localStorage.setItem('voip_mic_gain', String(clamped));
+  }, []);
+
   // Reproduz frames PCM16 @ 8kHz recebidos do RTP via WebSocket
   const playPcm16Frame = useCallback((arrayBuf) => {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
     if (!playCtxRef.current) {
       playCtxRef.current = new AudioCtx({ sampleRate: 8000 });
+      const gainNode = playCtxRef.current.createGain();
+      gainNode.gain.value = speakerVolRef.current;
+      gainNode.connect(playCtxRef.current.destination);
+      playGainRef.current = gainNode;
       if (speakerId && typeof playCtxRef.current.setSinkId === 'function') {
         playCtxRef.current.setSinkId(speakerId).catch(() => {});
       }
@@ -152,7 +184,7 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
 
     const src = ctx.createBufferSource();
     src.buffer = buffer;
-    src.connect(ctx.destination);
+    src.connect(playGainRef.current || ctx.destination);
 
     const now = ctx.currentTime;
     if (nextPlayTimeRef.current < now || nextPlayTimeRef.current - now > 0.25) {
@@ -264,7 +296,15 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
           if (!call || call.state !== 'active' || call.muted) return;
 
           const input = ev.inputBuffer.getChannelData(0);
-          const pcm16 = downsampleTo8kPcm16(input, ctx.sampleRate);
+          const gain = micGainRef.current;
+          let scaled = input;
+          if (gain !== 1) {
+            scaled = new Float32Array(input.length);
+            for (let i = 0; i < input.length; i++) {
+              scaled[i] = Math.max(-1, Math.min(1, input[i] * gain));
+            }
+          }
+          const pcm16 = downsampleTo8kPcm16(scaled, ctx.sampleRate);
           for (let i = 0; i < pcm16.length; i++) {
             pcmQueueRef.current.push(pcm16[i]);
           }
@@ -362,9 +402,13 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
     micId,
     speakerId,
     ringerId,
+    speakerVolume,
+    micGain,
     updateMicId,
     updateSpeakerId,
     updateRingerId,
+    updateSpeakerVolume,
+    updateMicGain,
     refreshAudioDevices,
     testRinger,
   };

@@ -40,9 +40,13 @@ export default function VoipCenter({
   micId,
   speakerId,
   ringerId,
+  speakerVolume = 1,
+  micGain = 1,
   updateMicId,
   updateSpeakerId,
   updateRingerId,
+  updateSpeakerVolume,
+  updateMicGain,
   testRinger,
   role,
   addToast,
@@ -828,6 +832,47 @@ export default function VoipCenter({
                         </div>
                       )}
 
+                      {/* Controles de Volume em Tempo Real (Alto-falante + Microfone) */}
+                      <div style={{
+                        display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem',
+                        padding: '0.45rem 0.65rem', borderRadius: 10,
+                        background: '#0b0f17', border: '1px solid rgba(148,163,184,0.14)',
+                        fontSize: '0.72rem',
+                      }}>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--muted)' }}>
+                          <Volume2 size={13} style={{ flexShrink: 0, color: '#34d399' }} />
+                          <input
+                            type="range"
+                            min={0}
+                            max={2}
+                            step={0.05}
+                            value={speakerVolume}
+                            onChange={(e) => updateSpeakerVolume?.(e.target.value)}
+                            title="Volume do Alto-falante / Headset"
+                            style={{ flex: 1, accentColor: 'var(--primary)', cursor: 'pointer' }}
+                          />
+                          <span style={{ fontFamily: 'monospace', minWidth: 34, textAlign: 'right', color: 'var(--text)' }}>
+                            {Math.round(speakerVolume * 100)}%
+                          </span>
+                        </label>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--muted)' }}>
+                          <Mic size={13} style={{ flexShrink: 0, color: '#60a5fa' }} />
+                          <input
+                            type="range"
+                            min={0}
+                            max={2}
+                            step={0.05}
+                            value={micGain}
+                            onChange={(e) => updateMicGain?.(e.target.value)}
+                            title="Ganho do Microfone"
+                            style={{ flex: 1, accentColor: 'var(--primary)', cursor: 'pointer' }}
+                          />
+                          <span style={{ fontFamily: 'monospace', minWidth: 34, textAlign: 'right', color: 'var(--text)' }}>
+                            {Math.round(micGain * 100)}%
+                          </span>
+                        </label>
+                      </div>
+
                       <input
                         type="text"
                         className="voip-input"
@@ -1044,6 +1089,38 @@ export default function VoipCenter({
                     <option key={d.deviceId} value={d.deviceId}>{d.label || `Saída (${d.deviceId.slice(0, 6)})`}</option>
                   ))}
                 </select>
+              </div>
+              <div className="form-grid-2" style={{ marginTop: '0.25rem' }}>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span>Volume do Alto-falante</span>
+                    <strong style={{ fontFamily: 'monospace' }}>{Math.round(speakerVolume * 100)}%</strong>
+                  </label>
+                  <input
+                    type="range"
+                    min={0}
+                    max={2}
+                    step={0.05}
+                    value={speakerVolume}
+                    onChange={(e) => updateSpeakerVolume?.(e.target.value)}
+                    style={{ width: '100%', accentColor: 'var(--primary)', cursor: 'pointer' }}
+                  />
+                </div>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span>Ganho do Microfone</span>
+                    <strong style={{ fontFamily: 'monospace' }}>{Math.round(micGain * 100)}%</strong>
+                  </label>
+                  <input
+                    type="range"
+                    min={0}
+                    max={2}
+                    step={0.05}
+                    value={micGain}
+                    onChange={(e) => updateMicGain?.(e.target.value)}
+                    style={{ width: '100%', accentColor: 'var(--primary)', cursor: 'pointer' }}
+                  />
+                </div>
               </div>
             </div>
           </div>
