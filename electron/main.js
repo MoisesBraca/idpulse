@@ -406,8 +406,8 @@ if (gotLock) {
     }
     const iconPath = resolveIconPath("icon.ico");
     voipWindow = new BrowserWindow({
-      width: 980,
-      height: 660,
+      width: 1040,
+      height: 680,
       minWidth: 380,
       minHeight: 500,
       title: "ID Pulse — Central de Atendimento VoIP",

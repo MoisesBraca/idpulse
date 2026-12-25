@@ -11,6 +11,27 @@ function fmtDuration(sec) {
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
+function waitForIceGathering(pc, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    if (pc.iceGatheringState === 'complete') {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      pc.removeEventListener('icegatheringstatechange', onState);
+      resolve();
+    }, timeoutMs);
+    const onState = () => {
+      if (pc.iceGatheringState === 'complete') {
+        clearTimeout(timer);
+        pc.removeEventListener('icegatheringstatechange', onState);
+        resolve();
+      }
+    };
+    pc.addEventListener('icegatheringstatechange', onState);
+  });
+}
+
 export default function VoipCenter({
   voipState,
   setVoipState,
@@ -53,6 +74,7 @@ export default function VoipCenter({
   const videoRef = useRef(null);
   const pcRef = useRef(null);
   const [rtspConnected, setRtspConnected] = useState(false);
+  const [rtspMode, setRtspMode] = useState('webrtc'); // webrtc | mjpeg
 
   const accounts = voipState?.accounts || [];
   const calls = voipState?.calls || [];
@@ -68,33 +90,86 @@ export default function VoipCenter({
     return () => clearInterval(id);
   }, []);
 
-  // Vídeo RTSP automático pelo ramal SIP da facial cadastrada no ID Pulse (somente visualização, sem botão de abertura!)
+  // Vídeo RTSP automático pelo ramal SIP da facial (mesmo pipeline WebRTC+ICE do RtspPopupModal, com fallback MJPEG!)
   const activeDeviceId = !hideVideo && activeCall?.hasRtsp ? activeCall.deviceId : null;
   useEffect(() => {
     if (!activeDeviceId || !token) return undefined;
     let cancelled = false;
+    let fallbackTimer = null;
+    const videoEl = videoRef.current;
+
+    const closePc = () => {
+      if (pcRef.current) {
+        try {
+          pcRef.current.ontrack = null;
+          pcRef.current.onconnectionstatechange = null;
+          pcRef.current.close();
+        } catch { /* ignora */ }
+        pcRef.current = null;
+      }
+    };
 
     const startVideo = async () => {
+      setRtspMode('webrtc');
+      setRtspConnected(false);
+      setRtspFailed(false);
+
+      fallbackTimer = setTimeout(() => {
+        if (!cancelled && (!pcRef.current || pcRef.current.connectionState !== 'connected')) {
+          closePc();
+          setRtspMode('mjpeg');
+        }
+      }, 4500);
+
       try {
         const pc = new RTCPeerConnection({ iceServers: [] });
         pcRef.current = pc;
         pc.addTransceiver('video', { direction: 'recvonly' });
+        pc.addTransceiver('audio', { direction: 'recvonly' });
+
         pc.ontrack = (ev) => {
-          if (videoRef.current && ev.streams[0]) {
+          if (cancelled || !videoRef.current) return;
+          clearTimeout(fallbackTimer);
+          if (ev.streams && ev.streams[0]) {
             videoRef.current.srcObject = ev.streams[0];
+          } else {
+            const ms = videoRef.current.srcObject instanceof MediaStream
+              ? videoRef.current.srcObject
+              : new MediaStream();
+            ms.addTrack(ev.track);
+            videoRef.current.srcObject = ms;
+          }
+          setRtspConnected(true);
+          setRtspFailed(false);
+        };
+
+        pc.onconnectionstatechange = () => {
+          if (cancelled) return;
+          if (pc.connectionState === 'connected') {
+            clearTimeout(fallbackTimer);
             setRtspConnected(true);
-            setRtspFailed(false);
+          } else if (pc.connectionState === 'failed') {
+            clearTimeout(fallbackTimer);
+            closePc();
+            setRtspMode('mjpeg');
           }
         };
+
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
-        const { data } = await api.post(`/rtsp/webrtc/${activeDeviceId}`, { sdp: offer.sdp });
+        await waitForIceGathering(pc, 1500);
+        if (cancelled) return;
+
+        const { data } = await api.post(`/rtsp/webrtc/${activeDeviceId}`, {
+          sdp: pc.localDescription.sdp,
+        });
         if (cancelled || !data?.sdp) return;
         await pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
       } catch {
         if (!cancelled) {
-          setRtspConnected(false);
-          setRtspFailed(true);
+          clearTimeout(fallbackTimer);
+          closePc();
+          setRtspMode('mjpeg');
         }
       }
     };
@@ -102,12 +177,17 @@ export default function VoipCenter({
     startVideo();
     return () => {
       cancelled = true;
+      if (fallbackTimer) clearTimeout(fallbackTimer);
+      closePc();
+      if (videoEl) {
+        try {
+          videoEl.pause();
+          videoEl.srcObject = null;
+        } catch { /* ignora */ }
+      }
       setRtspConnected(false);
       setRtspFailed(false);
-      if (pcRef.current) {
-        try { pcRef.current.close(); } catch { /* ignora */ }
-        pcRef.current = null;
-      }
+      api.delete(`/rtsp/stream/${activeDeviceId}`).catch(() => {});
     };
   }, [activeDeviceId, token]);
 
@@ -631,19 +711,23 @@ export default function VoipCenter({
                       </button>
                     </div>
                     {!hideVideo && (
-                      <div style={{
-                        position: 'relative',
-                        borderRadius: 11,
-                        overflow: 'hidden',
-                        background: '#05070c',
-                        border: rtspConnected ? '1px solid rgba(16,185,129,0.35)' : 'none',
-                        aspectRatio: rtspConnected ? '16 / 9' : undefined,
-                        height: rtspConnected ? 'auto' : 0,
-                        opacity: rtspConnected ? 1 : 0,
-                        transition: 'opacity 0.2s ease',
-                      }}>
-                        <video ref={videoRef} autoPlay playsInline muted style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                      </div>
+                      rtspMode === 'mjpeg' ? (
+                        <div className="voip-video-frame" style={rtspFailed ? { display: 'none' } : undefined}>
+                          <img
+                            src={`/api/rtsp/mjpeg/${activeCall.deviceId}?token=${encodeURIComponent(token)}`}
+                            alt={activeCall.deviceName}
+                            onLoad={() => { setRtspConnected(true); setRtspFailed(false); }}
+                            onError={() => { setRtspConnected(false); setRtspFailed(true); }}
+                          />
+                        </div>
+                      ) : (
+                        <div
+                          className="voip-video-frame"
+                          style={!rtspConnected ? { height: 0, border: 'none', opacity: 0, overflow: 'hidden' } : undefined}
+                        >
+                          <video ref={videoRef} autoPlay playsInline muted />
+                        </div>
+                      )
                     )}
                   </div>
                 )}
