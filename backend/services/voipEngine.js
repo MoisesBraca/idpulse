@@ -279,6 +279,46 @@ function buildSdp({ localIp, rtpPort, direction = "sendrecv", payloadType = 0 })
   ].join("\r\n");
 }
 
+const STUN_MAGIC_COOKIE = 0x2112a442;
+const STUN_HOST = process.env.VOIP_STUN_HOST || "stun.3cx.com";
+const STUN_PORT = Number(process.env.VOIP_STUN_PORT) || 3478;
+
+function buildStunBindingRequest() {
+  const buf = Buffer.alloc(20);
+  buf.writeUInt16BE(0x0001, 0); // Binding Request
+  buf.writeUInt16BE(0x0000, 2); // Length 0
+  buf.writeUInt32BE(STUN_MAGIC_COOKIE, 4);
+  crypto.randomBytes(12).copy(buf, 8);
+  return buf;
+}
+
+function parseStunBindingResponse(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 20) return null;
+  if (buf.readUInt16BE(0) !== 0x0101 || buf.readUInt32BE(4) !== STUN_MAGIC_COOKIE) return null;
+  let offset = 20;
+  while (offset + 4 <= buf.length) {
+    const attrType = buf.readUInt16BE(offset);
+    const attrLen = buf.readUInt16BE(offset + 2);
+    const valStart = offset + 4;
+    if (valStart + attrLen > buf.length) break;
+    if (attrType === 0x0020 && attrLen >= 8 && buf[valStart + 1] === 0x01) {
+      // XOR-MAPPED-ADDRESS (IPv4)
+      const port = buf.readUInt16BE(valStart + 2) ^ (STUN_MAGIC_COOKIE >>> 16);
+      const ipInt = (buf.readUInt32BE(valStart + 4) ^ STUN_MAGIC_COOKIE) >>> 0;
+      const ip = `${(ipInt >>> 24) & 255}.${(ipInt >>> 16) & 255}.${(ipInt >>> 8) & 255}.${ipInt & 255}`;
+      return { ip, port };
+    }
+    if (attrType === 0x0001 && attrLen >= 8 && buf[valStart + 1] === 0x01) {
+      // MAPPED-ADDRESS (IPv4)
+      const port = buf.readUInt16BE(valStart + 2);
+      const ip = `${buf[valStart + 4]}.${buf[valStart + 5]}.${buf[valStart + 6]}.${buf[valStart + 7]}`;
+      return { ip, port };
+    }
+    offset = valStart + attrLen + ((4 - (attrLen % 4)) % 4);
+  }
+  return null;
+}
+
 const DTMF_MAP = {
   "0": 0, "1": 1, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7,
   "8": 8, "9": 9, "*": 10, "#": 11, A: 12, B: 13, C: 14, D: 15,
@@ -419,11 +459,19 @@ class VoipEngine extends EventEmitter {
       await this._openTcpTransport(rt);
     } else {
       await this._openUdpTransport(rt);
+      // Descobre IP/porta pública via STUN (stun.3cx.com:3478) antes do 1º REGISTER, igual ao 3CXPhone!
+      if (rt.resolvedIp !== "127.0.0.1" && !rt.resolvedIp.startsWith("127.")) {
+        await this._queryStun(rt, 1200);
+      }
     }
 
     this._sendRegister(rt);
-    // Renovação segura (a cada 75s com Expires: 120 — evita rate-limit/anti-flood no PxTalk)
-    rt.regTimer = setInterval(() => {
+    // Renovação segura (a cada 75s com Expires: 120 — igual ao 3CXPhone 2 min)
+    rt.regTimer = setInterval(async () => {
+      if (rt.stopping) return;
+      if (rt.cfg.transport !== "TCP" && rt.resolvedIp !== "127.0.0.1") {
+        await this._queryStun(rt, 1000);
+      }
       if (!rt.stopping) this._sendRegister(rt);
     }, 75 * 1000);
     if (rt.regTimer.unref) rt.regTimer.unref();
@@ -455,6 +503,20 @@ class VoipEngine extends EventEmitter {
     });
 
     sock.on("message", (msg, rinfo) => {
+      // Resposta STUN RFC 5389 no mesmo socket UDP (Magic Cookie 0x2112A442)
+      if (msg.length >= 20 && msg.readUInt32BE(4) === STUN_MAGIC_COOKIE) {
+        const mapped = parseStunBindingResponse(msg);
+        if (mapped) {
+          rt.publicIp = mapped.ip;
+          rt.publicPort = mapped.port;
+          if (typeof rt._resolveStun === "function") {
+            const fn = rt._resolveStun;
+            rt._resolveStun = null;
+            fn(mapped);
+          }
+        }
+        return;
+      }
       rt.lastResponseAt = Date.now();
       this._handleSipPacket(rt, msg, rinfo);
     });
@@ -467,6 +529,33 @@ class VoipEngine extends EventEmitter {
         resolve();
       });
     });
+  }
+
+  async _queryStun(rt, timeoutMs = 1200) {
+    if (!rt.socket || rt.stopping) return null;
+    try {
+      const stunIp = (await dns.promises.lookup(STUN_HOST, { family: 4 })).address;
+      return await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          rt._resolveStun = null;
+          resolve(null);
+        }, timeoutMs);
+        if (timer.unref) timer.unref();
+        rt._resolveStun = (mapped) => {
+          clearTimeout(timer);
+          resolve(mapped);
+        };
+        rt.socket.send(buildStunBindingRequest(), STUN_PORT, stunIp, (err) => {
+          if (err) {
+            clearTimeout(timer);
+            rt._resolveStun = null;
+            resolve(null);
+          }
+        });
+      });
+    } catch {
+      return null;
+    }
   }
 
   async _openTcpTransport(rt) {
