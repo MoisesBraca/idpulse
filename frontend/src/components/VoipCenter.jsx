@@ -75,6 +75,7 @@ export default function VoipCenter({
   const pcRef = useRef(null);
   const [rtspConnected, setRtspConnected] = useState(false);
   const [rtspMode, setRtspMode] = useState('webrtc'); // webrtc | mjpeg
+  const [videoOrientation, setVideoOrientation] = useState('portrait'); // portrait (faciais) | landscape (16:9)
 
   const accounts = voipState?.accounts || [];
   const calls = voipState?.calls || [];
@@ -655,141 +656,184 @@ export default function VoipCenter({
                   </button>
                 </div>
 
-                {/* Hero de Voz + Equalizer + Cronômetro Grande */}
-                <div className="voip-voice-hero">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', minWidth: 0 }}>
-                    <div className="voip-avatar-ring">
-                      <Phone size={24} />
-                    </div>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: '1.08rem', fontWeight: 800, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {activeCall.condoName}
-                      </div>
-                      <div style={{ fontSize: '0.78rem', color: 'var(--muted)', marginTop: 2 }}>
-                        {activeCall.deviceName} • Ramal <strong style={{ color: 'var(--text)', fontFamily: 'monospace' }}>{activeCall.callerId}</strong>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
-                        <span className="voip-pill" style={{ fontSize: '0.68rem', padding: '1px 8px' }}>{activeCall.partner || 'Próprio'}</span>
-                        <span style={{ fontSize: '0.7rem', color: activeCall.muted ? '#fbbf24' : '#34d399', fontWeight: 600 }}>
-                          {activeCall.muted ? 'Microfone Mutado' : 'Áudio G.711 Ativo'}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
+                {/* Layout adaptativo: se o RTSP da facial for vertical (retrato), coloca vídeo à esquerda e dados/controles à direita (ZERO faixas pretas!) */}
+                {(() => {
+                  const hasLiveVideo = Boolean(activeCall.hasRtsp && activeCall.deviceId && !hideVideo && rtspConnected && !rtspFailed);
+                  const isPortraitSplit = hasLiveVideo && videoOrientation === 'portrait';
 
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, flexShrink: 0 }}>
-                    <div className="voip-timer-big">
-                      {fmtDuration((nowMs - (activeCall.answerStartMs || nowMs)) / 1000)}
-                    </div>
-                    <div className={`voip-eq ${activeCall.muted || activeCall.state !== 'active' ? 'muted' : ''}`}>
-                      <span /><span /><span /><span /><span />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Vídeo RTSP vinculado automaticamente pelo ramal SIP da facial (somente visualização, sem caixa preta vazia!) */}
-                {activeCall.hasRtsp && activeCall.deviceId && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                      <span style={{ fontSize: '0.73rem', color: rtspConnected ? '#34d399' : 'var(--muted)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                        <Video size={13} />
-                        {hideVideo
-                          ? 'Câmera da facial oculta'
-                          : rtspConnected
-                            ? `RTSP ao vivo — ${activeCall.deviceName}`
-                            : rtspFailed
-                              ? 'RTSP indisponível nesta facial'
-                              : `Conectando câmera RTSP (${activeCall.deviceName})...`}
-                      </span>
-                      <button
-                        type="button"
-                        className="secondary-btn"
-                        style={{ fontSize: '0.72rem', padding: '0.24rem 0.6rem' }}
-                        onClick={() => setHideVideo((v) => !v)}
+                  const videoElBlock = (activeCall.hasRtsp && activeCall.deviceId && !hideVideo) ? (
+                    rtspMode === 'mjpeg' ? (
+                      <div
+                        className={`voip-video-frame ${videoOrientation === 'portrait' ? 'is-portrait' : 'is-landscape'}`}
+                        style={rtspFailed ? { display: 'none' } : undefined}
                       >
-                        {hideVideo ? 'Mostrar Câmera' : 'Ocultar'}
-                      </button>
-                    </div>
-                    {!hideVideo && (
-                      rtspMode === 'mjpeg' ? (
-                        <div className="voip-video-frame" style={rtspFailed ? { display: 'none' } : undefined}>
-                          <img
-                            src={`/api/rtsp/mjpeg/${activeCall.deviceId}?token=${encodeURIComponent(token)}`}
-                            alt={activeCall.deviceName}
-                            onLoad={() => { setRtspConnected(true); setRtspFailed(false); }}
-                            onError={() => { setRtspConnected(false); setRtspFailed(true); }}
-                          />
+                        <img
+                          src={`/api/rtsp/mjpeg/${activeCall.deviceId}?token=${encodeURIComponent(token)}`}
+                          alt={activeCall.deviceName}
+                          onLoad={(e) => {
+                            const w = e.currentTarget.naturalWidth;
+                            const h = e.currentTarget.naturalHeight;
+                            if (w && h) setVideoOrientation(h >= w ? 'portrait' : 'landscape');
+                            setRtspConnected(true);
+                            setRtspFailed(false);
+                          }}
+                          onError={() => { setRtspConnected(false); setRtspFailed(true); }}
+                        />
+                        <span className="voip-video-badge"><span className="voip-dot voip-dot-live" /> AO VIVO</span>
+                        <button type="button" className="voip-video-hide-btn" onClick={() => setHideVideo(true)}>Ocultar</button>
+                      </div>
+                    ) : (
+                      <div
+                        className={`voip-video-frame ${videoOrientation === 'portrait' ? 'is-portrait' : 'is-landscape'}`}
+                        style={!rtspConnected ? { height: 0, width: 0, border: 'none', opacity: 0, overflow: 'hidden', position: 'absolute', pointerEvents: 'none' } : undefined}
+                      >
+                        <video
+                          ref={videoRef}
+                          autoPlay
+                          playsInline
+                          muted
+                          onLoadedMetadata={(e) => {
+                            const w = e.currentTarget.videoWidth;
+                            const h = e.currentTarget.videoHeight;
+                            if (w && h) setVideoOrientation(h >= w ? 'portrait' : 'landscape');
+                          }}
+                        />
+                        <span className="voip-video-badge"><span className="voip-dot voip-dot-live" /> AO VIVO</span>
+                        <button type="button" className="voip-video-hide-btn" onClick={() => setHideVideo(true)}>Ocultar</button>
+                      </div>
+                    )
+                  ) : null;
+
+                  const controlsBlock = (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', minWidth: 0, justifyContent: 'space-between' }}>
+                      {/* Hero de Voz + Equalizer + Cronômetro Grande */}
+                      <div className="voip-voice-hero" style={isPortraitSplit ? { padding: '0.75rem 0.85rem' } : undefined}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', minWidth: 0 }}>
+                          {!isPortraitSplit && (
+                            <div className="voip-avatar-ring">
+                              <Phone size={22} />
+                            </div>
+                          )}
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: '1rem', fontWeight: 800, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {activeCall.condoName}
+                            </div>
+                            <div style={{ fontSize: '0.76rem', color: 'var(--muted)', marginTop: 2 }}>
+                              {activeCall.deviceName} • Ramal <strong style={{ color: 'var(--text)', fontFamily: 'monospace' }}>{activeCall.callerId}</strong>
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                              <span className="voip-pill" style={{ fontSize: '0.66rem', padding: '1px 7px' }}>{activeCall.partner || 'Próprio'}</span>
+                              <span style={{ fontSize: '0.69rem', color: activeCall.muted ? '#fbbf24' : '#34d399', fontWeight: 600 }}>
+                                {activeCall.muted ? 'Microfone Mutado' : 'Áudio G.711 Ativo'}
+                              </span>
+                            </div>
+                          </div>
                         </div>
-                      ) : (
-                        <div
-                          className="voip-video-frame"
-                          style={!rtspConnected ? { height: 0, border: 'none', opacity: 0, overflow: 'hidden' } : undefined}
+
+                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 5, flexShrink: 0 }}>
+                          <div className="voip-timer-big" style={isPortraitSplit ? { fontSize: '1.45rem' } : undefined}>
+                            {fmtDuration((nowMs - (activeCall.answerStartMs || nowMs)) / 1000)}
+                          </div>
+                          <div className={`voip-eq ${activeCall.muted || activeCall.state !== 'active' ? 'muted' : ''}`}>
+                            <span /><span /><span /><span /><span />
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Barra discreta quando vídeo ainda está conectando ou oculto */}
+                      {activeCall.hasRtsp && activeCall.deviceId && (!rtspConnected || hideVideo) && (
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                          <span style={{ fontSize: '0.72rem', color: 'var(--muted)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                            <Video size={13} />
+                            {hideVideo
+                              ? 'Câmera da facial oculta'
+                              : rtspFailed
+                                ? 'RTSP indisponível nesta facial'
+                                : `Conectando câmera RTSP (${activeCall.deviceName})...`}
+                          </span>
+                          {hideVideo && (
+                            <button
+                              type="button"
+                              className="secondary-btn"
+                              style={{ fontSize: '0.72rem', padding: '0.22rem 0.6rem' }}
+                              onClick={() => setHideVideo(false)}
+                            >
+                              Mostrar Câmera
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Vídeo horizontal (16:9) já renderiza no topo do split sem remontar o <video>! */}
+
+                      {activeCall.dtmfHistory && (
+                        <div style={{ fontSize: '0.73rem', color: 'var(--muted)', fontFamily: 'monospace' }}>
+                          DTMF enviado: <strong style={{ color: 'var(--primary)' }}>{activeCall.dtmfHistory}</strong>
+                        </div>
+                      )}
+
+                      {/* Controles de Voz */}
+                      <div className="voip-actions-grid">
+                        <button
+                          type="button"
+                          className={`voip-action-btn ${activeCall.muted ? 'is-active' : ''}`}
+                          onClick={handleToggleMute}
                         >
-                          <video ref={videoRef} autoPlay playsInline muted />
+                          {activeCall.muted ? <MicOff size={16} /> : <Mic size={16} />}
+                          <span>{activeCall.muted ? 'Mutado (M)' : 'Mudo (M)'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="voip-action-btn"
+                          onClick={() => handleHold(activeCall.callId)}
+                          disabled={activeCall.state !== 'active'}
+                        >
+                          <Pause size={16} />
+                          <span>Espera (E)</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`voip-action-btn ${showTransferBox ? 'is-active' : ''}`}
+                          onClick={() => setShowTransferBox((v) => !v)}
+                        >
+                          <ArrowRightLeft size={16} />
+                          <span>Transferir</span>
+                        </button>
+                      </div>
+
+                      {showTransferBox && (
+                        <div style={{ display: 'flex', gap: '0.45rem' }}>
+                          <input
+                            type="text"
+                            className="voip-input"
+                            placeholder="Ramal destino (ex: 1002)"
+                            value={transferInput}
+                            onChange={(e) => setTransferInput(e.target.value)}
+                            onKeyDown={(e) => e.key === 'Enter' && handleTransfer()}
+                          />
+                          <button type="button" className="primary-btn" style={{ padding: '0.45rem 0.85rem', fontSize: '0.78rem', flexShrink: 0 }} onClick={handleTransfer}>
+                            Transferir
+                          </button>
                         </div>
-                      )
-                    )}
-                  </div>
-                )}
+                      )}
 
-                {activeCall.dtmfHistory && (
-                  <div style={{ fontSize: '0.74rem', color: 'var(--muted)', fontFamily: 'monospace' }}>
-                    DTMF enviado: <strong style={{ color: 'var(--primary)' }}>{activeCall.dtmfHistory}</strong>
-                  </div>
-                )}
+                      <input
+                        type="text"
+                        className="voip-input"
+                        placeholder="Observação rápida do atendimento (opcional)..."
+                        value={noteText}
+                        onChange={(e) => handleSaveNote(e.target.value)}
+                      />
+                    </div>
+                  );
 
-                {/* Controles de Voz */}
-                <div className="voip-actions-grid">
-                  <button
-                    type="button"
-                    className={`voip-action-btn ${activeCall.muted ? 'is-active' : ''}`}
-                    onClick={handleToggleMute}
-                  >
-                    {activeCall.muted ? <MicOff size={16} /> : <Mic size={16} />}
-                    <span>{activeCall.muted ? 'Mutado (M)' : 'Mudo (M)'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="voip-action-btn"
-                    onClick={() => handleHold(activeCall.callId)}
-                    disabled={activeCall.state !== 'active'}
-                  >
-                    <Pause size={16} />
-                    <span>Espera (E)</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`voip-action-btn ${showTransferBox ? 'is-active' : ''}`}
-                    onClick={() => setShowTransferBox((v) => !v)}
-                  >
-                    <ArrowRightLeft size={16} />
-                    <span>Transferir</span>
-                  </button>
-                </div>
-
-                {showTransferBox && (
-                  <div style={{ display: 'flex', gap: '0.45rem' }}>
-                    <input
-                      type="text"
-                      className="voip-input"
-                      placeholder="Ramal destino (ex: 1002)"
-                      value={transferInput}
-                      onChange={(e) => setTransferInput(e.target.value)}
-                      onKeyDown={(e) => e.key === 'Enter' && handleTransfer()}
-                    />
-                    <button type="button" className="primary-btn" style={{ padding: '0.45rem 0.85rem', fontSize: '0.78rem', flexShrink: 0 }} onClick={handleTransfer}>
-                      Transferir
-                    </button>
-                  </div>
-                )}
-
-                <input
-                  type="text"
-                  className="voip-input"
-                  placeholder="Observação rápida do atendimento (opcional)..."
-                  value={noteText}
-                  onChange={(e) => handleSaveNote(e.target.value)}
-                />
+                  return (
+                    <div className={isPortraitSplit ? 'voip-active-split' : undefined} style={!isPortraitSplit ? { display: 'flex', flexDirection: 'column', gap: '0.65rem' } : undefined}>
+                      {videoElBlock}
+                      {controlsBlock}
+                    </div>
+                  );
+                })()}
               </>
             )}
           </div>

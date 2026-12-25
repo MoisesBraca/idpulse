@@ -3,6 +3,7 @@ process.env.DATA_ENCRYPTION_KEY = process.env.DATA_ENCRYPTION_KEY || "test-voip-
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const dgram = require("dgram");
+const net = require("net");
 const {
   VoipEngine,
   pcm16ToG711,
@@ -256,5 +257,63 @@ test("VoipEngine: REGISTER 401->200, multi-chamada com Hold automatico, DTMF, RE
     resetLicenseStateForTests();
     await engine.stopAll();
     pabx.close();
+  }
+});
+
+test("VoipEngine suporta transporte SIP TCP com rinstance e registro estavel", async () => {
+  const tcpServer = net.createServer((socket) => {
+    socket.on("error", () => {});
+    socket.on("data", (buf) => {
+      const msg = parseSipMessage(buf);
+      if (!msg || msg.isResponse) return;
+      if (msg.method === "REGISTER") {
+        assert.match(msg.headers.via, /^SIP\/2\.0\/TCP /);
+        assert.match(msg.headers.contact, /transport=tcp/i);
+        assert.match(msg.headers.contact, /rinstance=/i);
+        const res = [
+          "SIP/2.0 200 OK",
+          `Via: ${msg.headers.via}`,
+          `From: ${msg.headers.from}`,
+          `To: ${msg.headers.to};tag=tcp1`,
+          `Call-ID: ${msg.callId}`,
+          `CSeq: ${msg.headers.cseq}`,
+          "Content-Length: 0",
+          "",
+          "",
+        ].join("\r\n");
+        socket.write(res);
+      }
+    });
+  });
+
+  const engine = new VoipEngine();
+  try {
+    await new Promise((r) => tcpServer.listen(0, "127.0.0.1", r));
+    const tcpPort = tcpServer.address().port;
+    const db = createMockVoipDb([
+      {
+        id: 2,
+        label: "PxTalk TCP",
+        partner: "Próprio",
+        server: "127.0.0.1",
+        port: tcpPort,
+        transport: "TCP",
+        username: "2001",
+        auth_user: "2001",
+        password: encryptSecret("senha123"),
+        display_name: "Posto TCP",
+        color: "#3b82f6",
+        enabled: true,
+      },
+    ]);
+    await engine.init(db);
+    await new Promise((r) => setTimeout(r, 120));
+    const snap = engine.getSnapshot();
+    assert.equal(snap.accounts.length, 1);
+    assert.equal(snap.accounts[0].regState, "registered");
+    assert.equal(snap.accounts[0].transport, "TCP");
+  } finally {
+    await engine.stopAll();
+    await new Promise((r) => tcpServer.close(r));
   }
 });

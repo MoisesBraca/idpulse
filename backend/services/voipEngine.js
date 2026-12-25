@@ -1,4 +1,5 @@
 const dgram = require("dgram");
+const net = require("net");
 const dns = require("dns");
 const os = require("os");
 const crypto = require("crypto");
@@ -342,6 +343,7 @@ class VoipEngine extends EventEmitter {
           const changed =
             existing.cfg.server !== cfg.server ||
             existing.cfg.port !== cfg.port ||
+            existing.cfg.transport !== cfg.transport ||
             existing.cfg.username !== cfg.username ||
             existing.cfg.authUser !== cfg.authUser ||
             existing.cfg.password !== cfg.password ||
@@ -380,20 +382,28 @@ class VoipEngine extends EventEmitter {
     const rt = {
       cfg,
       socket: null,
+      tcpSocket: null,
+      tcpBuffer: Buffer.alloc(0),
       resolvedIp: cfg.server,
       localIp: getLocalIpv4(),
       localPort: 0,
       publicIp: null,
       publicPort: null,
+      rinstance: randomHex(6),
       regState: "registering",
       lastError: "",
       registeredAt: null,
+      lastResponseAt: Date.now(),
+      missedRegCount: 0,
       regCallId: `${randomHex(8)}@idpulse`,
       regTag: randomHex(6),
       cseq: 1,
       regTimer: null,
+      regWatchdog: null,
       keepaliveTimer: null,
-      pendingAuth: new Map(), // cseq -> { method, uri, extraHeaders, body, callId }
+      recoveryTimer: null,
+      stopping: false,
+      pendingAuth: new Map(),
     };
     this.accounts.set(cfg.id, rt);
 
@@ -404,16 +414,47 @@ class VoipEngine extends EventEmitter {
       rt.resolvedIp = cfg.server;
     }
 
+    if (cfg.transport === "TCP") {
+      await this._openTcpTransport(rt);
+    } else {
+      await this._openUdpTransport(rt);
+    }
+
+    this._sendRegister(rt);
+    // Ciclo agressivo estilo 3CX: renova REGISTER a cada 40s (Expires: 60) antes de qualquer NAT fechar
+    rt.regTimer = setInterval(() => {
+      if (!rt.stopping) this._sendRegister(rt);
+    }, 40 * 1000);
+    if (rt.regTimer.unref) rt.regTimer.unref();
+
+    // Keepalive NAT a cada 15s (mantém pinhole UDP/TCP vivo no Mikrotik e CGNAT)
+    rt.keepaliveTimer = setInterval(() => {
+      if (rt.stopping) return;
+      if (rt.cfg.transport === "TCP") {
+        if (rt.tcpSocket && !rt.tcpSocket.destroyed) {
+          try { rt.tcpSocket.write("\r\n\r\n"); } catch { /* ignora */ }
+        }
+      } else if (rt.socket && rt.resolvedIp) {
+        try { rt.socket.send(Buffer.from("\r\n\r\n"), rt.cfg.port, rt.resolvedIp); } catch { /* ignora */ }
+      }
+    }, 15 * 1000);
+    if (rt.keepaliveTimer.unref) rt.keepaliveTimer.unref();
+  }
+
+  async _openUdpTransport(rt) {
     const sock = dgram.createSocket("udp4");
     rt.socket = sock;
 
     sock.on("error", (err) => {
+      if (rt.stopping) return;
       rt.regState = "error";
       rt.lastError = err.message;
       this._emitState();
+      this._scheduleRecovery(rt, err.message);
     });
 
     sock.on("message", (msg, rinfo) => {
+      rt.lastResponseAt = Date.now();
       this._handleSipPacket(rt, msg, rinfo);
     });
 
@@ -425,36 +466,120 @@ class VoipEngine extends EventEmitter {
         resolve();
       });
     });
-
-    this._sendRegister(rt);
-    rt.regTimer = setInterval(() => this._sendRegister(rt), 90 * 1000);
-    if (rt.regTimer.unref) rt.regTimer.unref();
-    // Keepalive NAT leve (4 bytes CRLF a cada 25s) para manter a porta aberta no roteador
-    rt.keepaliveTimer = setInterval(() => {
-      if (rt.socket && rt.resolvedIp) {
-        try {
-          rt.socket.send(Buffer.from("\r\n\r\n"), rt.cfg.port, rt.resolvedIp);
-        } catch { /* ignora */ }
-      }
-    }, 25 * 1000);
-    if (rt.keepaliveTimer.unref) rt.keepaliveTimer.unref();
   }
 
-  async _stopAccount(accountId) {
+  async _openTcpTransport(rt) {
+    const sock = new net.Socket();
+    rt.tcpSocket = sock;
+    rt.tcpBuffer = Buffer.alloc(0);
+
+    sock.on("data", (chunk) => {
+      rt.lastResponseAt = Date.now();
+      this._onTcpData(rt, chunk);
+    });
+
+    sock.on("error", (err) => {
+      if (rt.stopping) return;
+      rt.regState = "error";
+      rt.lastError = err.message;
+      this._emitState();
+    });
+
+    sock.on("close", () => {
+      if (rt.stopping) return;
+      rt.regState = "error";
+      rt.lastError = "Conexão TCP encerrada — reconectando...";
+      this._emitState();
+      this._scheduleRecovery(rt, "tcp_closed");
+    });
+
+    await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        rt.regState = "error";
+        rt.lastError = "Timeout TCP";
+        this._scheduleRecovery(rt, "tcp_timeout");
+        resolve();
+      }, 6000);
+
+      sock.connect(rt.cfg.port, rt.resolvedIp, () => {
+        clearTimeout(timer);
+        sock.setKeepAlive(true, 15000);
+        rt.localPort = sock.localPort || 5060;
+        resolve();
+      });
+
+      sock.once("error", () => {
+        clearTimeout(timer);
+        this._scheduleRecovery(rt, "tcp_connect_err");
+        resolve();
+      });
+    });
+  }
+
+  _onTcpData(rt, chunk) {
+    rt.tcpBuffer = Buffer.concat([rt.tcpBuffer, chunk]);
+    while (rt.tcpBuffer.length > 0) {
+      // Descarta CRLF keepalives no início do buffer
+      while (rt.tcpBuffer.length >= 2 && rt.tcpBuffer[0] === 0x0d && rt.tcpBuffer[1] === 0x0a) {
+        rt.tcpBuffer = rt.tcpBuffer.subarray(2);
+      }
+      if (rt.tcpBuffer.length === 0) break;
+
+      const sepIdx = rt.tcpBuffer.indexOf("\r\n\r\n");
+      if (sepIdx === -1) break;
+
+      const headStr = rt.tcpBuffer.subarray(0, sepIdx).toString("utf8");
+      const clMatch = headStr.match(/^(?:Content-Length|l)\s*:\s*(\d+)/im);
+      const contentLen = clMatch ? parseInt(clMatch[1], 10) : 0;
+      const totalLen = sepIdx + 4 + contentLen;
+      if (rt.tcpBuffer.length < totalLen) break;
+
+      const packet = rt.tcpBuffer.subarray(0, totalLen);
+      rt.tcpBuffer = rt.tcpBuffer.subarray(totalLen);
+      this._handleSipPacket(rt, packet, { address: rt.resolvedIp, port: rt.cfg.port });
+    }
+  }
+
+  _scheduleRecovery(rt, reason = "") {
+    if (rt.stopping || rt.recoveryTimer) return;
+    if (!rt.cfg.enabled) return;
+    rt.recoveryTimer = setTimeout(async () => {
+      rt.recoveryTimer = null;
+      if (rt.stopping || !this.accounts.has(rt.cfg.id)) return;
+      const cfg = rt.cfg;
+      console.log(`[VoIP] Auto-recovery conta ${cfg.username} (${reason || "timeout"}) — recriando socket e DNS...`);
+      await this._stopAccount(cfg.id, true);
+      if (cfg.enabled) {
+        await this._startAccount(cfg).catch((err) => {
+          console.warn(`[VoIP] Falha no recovery ${cfg.username}:`, err.message);
+        });
+      }
+    }, 3000);
+    if (rt.recoveryTimer.unref) rt.recoveryTimer.unref();
+  }
+
+  async _stopAccount(accountId, silentUnregister = false) {
     const rt = this.accounts.get(accountId);
     if (!rt) return;
+    rt.stopping = true;
     if (rt.regTimer) clearInterval(rt.regTimer);
+    if (rt.regWatchdog) clearTimeout(rt.regWatchdog);
     if (rt.keepaliveTimer) clearInterval(rt.keepaliveTimer);
+    if (rt.recoveryTimer) clearTimeout(rt.recoveryTimer);
     if (rt.socket) {
-      try {
-        // Unregister (Expires: 0) best-effort
-        this._sendRegister(rt, 0);
-      } catch { /* ignora */ }
-      try {
-        rt.socket.close();
-      } catch { /* ignora */ }
+      if (!silentUnregister) {
+        try { this._sendRegister(rt, 0); } catch { /* ignora */ }
+      }
+      try { rt.socket.close(); } catch { /* ignora */ }
+    }
+    if (rt.tcpSocket) {
+      if (!silentUnregister && !rt.tcpSocket.destroyed) {
+        try { this._sendRegister(rt, 0); } catch { /* ignora */ }
+      }
+      try { rt.tcpSocket.destroy(); } catch { /* ignora */ }
     }
     rt.socket = null;
+    rt.tcpSocket = null;
     rt.regState = rt.cfg.enabled ? "unregistered" : "disabled";
   }
 
@@ -476,36 +601,68 @@ class VoipEngine extends EventEmitter {
     return rt.publicPort || rt.localPort;
   }
 
+  _viaProto(rt) {
+    return rt.cfg.transport === "TCP" ? "TCP" : "UDP";
+  }
+
+  _contactUri(rt) {
+    const advIp = this._advIp(rt);
+    const advPort = this._advPort(rt);
+    const tParam = rt.cfg.transport === "TCP" ? ";transport=tcp" : "";
+    const rinst = rt.rinstance ? `;rinstance=${rt.rinstance}` : "";
+    return `<sip:${rt.cfg.username}@${advIp}:${advPort}${tParam}${rinst}>`;
+  }
+
+  _hasTransport(rt) {
+    if (!rt) return false;
+    if (rt.cfg.transport === "TCP") return Boolean(rt.tcpSocket && !rt.tcpSocket.destroyed);
+    return Boolean(rt.socket);
+  }
+
   _sendRaw(rt, packetText) {
-    if (!rt.socket) return;
     const buf = Buffer.from(packetText, "utf8");
+    if (rt.cfg.transport === "TCP") {
+      if (!rt.tcpSocket || rt.tcpSocket.destroyed) return;
+      rt.tcpSocket.write(buf, (err) => {
+        if (err && !rt.stopping) {
+          rt.regState = "error";
+          rt.lastError = err.message;
+          this._emitState();
+          this._scheduleRecovery(rt, err.message);
+        }
+      });
+      return;
+    }
+    if (!rt.socket) return;
     rt.socket.send(buf, rt.cfg.port, rt.resolvedIp, (err) => {
-      if (err) {
+      if (err && !rt.stopping) {
         rt.regState = "error";
         rt.lastError = err.message;
         this._emitState();
+        this._scheduleRecovery(rt, err.message);
       }
     });
   }
 
-  _sendRegister(rt, expires = 120, authHeader = "") {
-    if (!rt.socket) return;
+  _sendRegister(rt, expires = 60, authHeader = "") {
+    if (!this._hasTransport(rt)) return;
     const cseq = rt.cseq++;
     const branch = `z9hG4bK${randomHex(8)}`;
     const uri = `sip:${rt.cfg.server}`;
     const aor = `sip:${rt.cfg.username}@${rt.cfg.server}`;
     const advIp = this._advIp(rt);
     const advPort = this._advPort(rt);
+    const viaProto = this._viaProto(rt);
 
     const lines = [
       `REGISTER ${uri} SIP/2.0`,
-      `Via: SIP/2.0/UDP ${advIp}:${advPort};branch=${branch};rport`,
+      `Via: SIP/2.0/${viaProto} ${advIp}:${advPort};branch=${branch};rport`,
       "Max-Forwards: 70",
       `From: "${rt.cfg.displayName}" <${aor}>;tag=${rt.regTag}`,
       `To: <${aor}>`,
       `Call-ID: ${rt.regCallId}`,
       `CSeq: ${cseq} REGISTER`,
-      `Contact: <sip:${rt.cfg.username}@${advIp}:${advPort}>;expires=${expires}`,
+      `Contact: ${this._contactUri(rt)};expires=${expires}`,
       `Expires: ${expires}`,
       "User-Agent: IDPulse-VoIP/1.0",
     ];
@@ -514,6 +671,24 @@ class VoipEngine extends EventEmitter {
 
     rt.pendingAuth.set(cseq, { method: "REGISTER", uri, expires, retryCount: authHeader ? 1 : 0 });
     this._sendRaw(rt, lines.join("\r\n"));
+
+    // Watchdog estilo 3CX: se não responder em 4s, retransmite e, persistindo, recria o socket/NAT!
+    if (expires > 0 && !rt.stopping) {
+      if (rt.regWatchdog) clearTimeout(rt.regWatchdog);
+      rt.regWatchdog = setTimeout(() => {
+        if (rt.stopping || !rt.pendingAuth.has(cseq)) return;
+        rt.missedRegCount = (rt.missedRegCount || 0) + 1;
+        if (rt.missedRegCount >= 2) {
+          rt.regState = "error";
+          rt.lastError = "Sem resposta do servidor — reconectando...";
+          this._emitState();
+          this._scheduleRecovery(rt, "register_timeout");
+        } else {
+          this._sendRegister(rt, expires);
+        }
+      }, 4000);
+      if (rt.regWatchdog.unref) rt.regWatchdog.unref();
+    }
   }
 
   async _matchDeviceByCaller(callerId) {
@@ -544,12 +719,18 @@ class VoipEngine extends EventEmitter {
     const parsed = parseSipMessage(rawMsg);
     if (!parsed) return;
 
-    // Aprende IP/porta pública via Via received/rport (NAT traversal automático p/ PxTalk)
+    // Aprende IP/porta pública via Via received/rport (NAT traversal + detecção de failover de link!)
     if (parsed.isResponse && parsed.headers.via) {
       const recMatch = parsed.headers.via.match(/;received=([^;\s,]+)/i);
       const rportMatch = parsed.headers.via.match(/;rport=(\d+)/i);
+      const prevIp = rt.publicIp;
+      const prevPort = rt.publicPort;
       if (recMatch) rt.publicIp = recMatch[1];
       if (rportMatch) rt.publicPort = parseInt(rportMatch[1], 10);
+      // Se já estava registrado e o IP público mudou (ex: failover Mikrotik), atualiza o Contact imediatamente!
+      if (rt.regState === "registered" && prevIp && (prevIp !== rt.publicIp || prevPort !== rt.publicPort)) {
+        this._sendRegister(rt);
+      }
     }
 
     if (parsed.isResponse) {
@@ -590,7 +771,12 @@ class VoipEngine extends EventEmitter {
 
     if (msg.cseqMethod === "REGISTER") {
       rt.pendingAuth.delete(msg.cseqNum);
+      if (rt.regWatchdog) {
+        clearTimeout(rt.regWatchdog);
+        rt.regWatchdog = null;
+      }
       if (msg.statusCode >= 200 && msg.statusCode < 300) {
+        rt.missedRegCount = 0;
         rt.regState = "registered";
         rt.lastError = "";
         rt.registeredAt = new Date().toISOString();
@@ -774,8 +960,6 @@ class VoipEngine extends EventEmitter {
   }
 
   _sendSimpleResponse(rt, reqMsg, code, reason, sdpBody = "", localTag = "") {
-    const advIp = this._advIp(rt);
-    const advPort = this._advPort(rt);
     let toHeader = reqMsg.headers.to || "";
     if (localTag && !/;tag=/i.test(toHeader)) {
       toHeader = `${toHeader};tag=${localTag}`;
@@ -787,7 +971,7 @@ class VoipEngine extends EventEmitter {
       `To: ${toHeader}`,
       `Call-ID: ${reqMsg.callId}`,
       `CSeq: ${reqMsg.headers.cseq || ""}`,
-      `Contact: <sip:${rt.cfg.username}@${advIp}:${advPort}>`,
+      `Contact: ${this._contactUri(rt)}`,
       "User-Agent: IDPulse-VoIP/1.0"
     );
     if (sdpBody) {
@@ -864,7 +1048,7 @@ class VoipEngine extends EventEmitter {
     const call = this.calls.get(callId);
     if (!call || call.state !== "ringing") throw new Error("Chamada não está tocando.");
     const rt = this.accounts.get(call.accountId);
-    if (!rt || !rt.socket) throw new Error("Conta SIP desconectada.");
+    if (!this._hasTransport(rt)) throw new Error("Conta SIP desconectada.");
 
     // Se já há outra chamada ativa, coloca ela em espera automaticamente (multi-linha!)
     if (this.activeCallId && this.activeCallId !== callId) {
@@ -890,7 +1074,7 @@ class VoipEngine extends EventEmitter {
     const call = this.calls.get(callId);
     if (!call || call.state !== "ringing") throw new Error("Chamada não está tocando.");
     const rt = this.accounts.get(call.accountId);
-    if (rt && rt.socket) {
+    if (this._hasTransport(rt)) {
       this._sendSimpleResponse(rt, call.inviteMsg, 486, "Busy Here", "", call.localTag);
     }
     await this._finalizeCall(call, "rejected", "Desviada pelo operador");
@@ -903,7 +1087,7 @@ class VoipEngine extends EventEmitter {
     const rt = this.accounts.get(call.accountId);
     call.state = "held";
     if (this.activeCallId === callId) this.activeCallId = null;
-    if (rt && rt.socket) {
+    if (this._hasTransport(rt)) {
       this._sendReInvite(rt, call, "sendonly");
     }
     this._emitState();
@@ -919,7 +1103,7 @@ class VoipEngine extends EventEmitter {
     const rt = this.accounts.get(call.accountId);
     call.state = "active";
     this.activeCallId = callId;
-    if (rt && rt.socket) {
+    if (this._hasTransport(rt)) {
       this._sendReInvite(rt, call, "sendrecv");
     }
     this._emitState();
@@ -973,7 +1157,7 @@ class VoipEngine extends EventEmitter {
     }
 
     // 2. Também envia SIP INFO (fallback para porteiros/PABX legados)
-    if (rt && rt.socket) {
+    if (this._hasTransport(rt)) {
       const body = `Signal=${key}\r\nDuration=160\r\n`;
       this._sendInDialogRequest(rt, call, "INFO", ["Content-Type: application/dtmf-relay"], body);
     }
@@ -990,7 +1174,7 @@ class VoipEngine extends EventEmitter {
     const cleanTarget = String(targetNumber || "").trim();
     if (!cleanTarget) throw new Error("Informe o ramal de destino.");
     const rt = this.accounts.get(call.accountId);
-    if (rt && rt.socket) {
+    if (this._hasTransport(rt)) {
       const referTo = cleanTarget.includes("@")
         ? `sip:${cleanTarget}`
         : `sip:${cleanTarget}@${rt.cfg.server}`;
@@ -1011,7 +1195,7 @@ class VoipEngine extends EventEmitter {
 
   async dialOut(accountId, targetNumber, operatorName = "") {
     const rt = this.accounts.get(Number(accountId));
-    if (!rt || !rt.socket) throw new Error("Conta SIP selecionada não está ativa.");
+    if (!this._hasTransport(rt)) throw new Error("Conta SIP selecionada não está ativa.");
     const cleanTarget = String(targetNumber || "").trim();
     if (!cleanTarget) throw new Error("Informe o número ou ramal para discar.");
 
@@ -1080,13 +1264,13 @@ class VoipEngine extends EventEmitter {
 
     const lines = [
       `INVITE ${call.remoteUri} SIP/2.0`,
-      `Via: SIP/2.0/UDP ${advIp}:${advPort};branch=${branch};rport`,
+      `Via: SIP/2.0/${this._viaProto(rt)} ${advIp}:${advPort};branch=${branch};rport`,
       "Max-Forwards: 70",
       `From: "${rt.cfg.displayName}" <sip:${rt.cfg.username}@${rt.cfg.server}>;tag=${call.localTag}`,
       `To: <${call.remoteUri}>`,
       `Call-ID: ${call.callId}`,
       `CSeq: ${cseq} INVITE`,
-      `Contact: <sip:${rt.cfg.username}@${advIp}:${advPort}>`,
+      `Contact: ${this._contactUri(rt)}`,
       "User-Agent: IDPulse-VoIP/1.0",
     ];
     if (authHeader) lines.push(authHeader);
@@ -1113,7 +1297,7 @@ class VoipEngine extends EventEmitter {
     const toTag = call.remoteTag ? `;tag=${call.remoteTag}` : "";
     const lines = [
       `ACK ${call.remoteContact || call.remoteUri} SIP/2.0`,
-      `Via: SIP/2.0/UDP ${advIp}:${advPort};branch=${branch};rport`,
+      `Via: SIP/2.0/${this._viaProto(rt)} ${advIp}:${advPort};branch=${branch};rport`,
       "Max-Forwards: 70",
       `From: <sip:${rt.cfg.username}@${rt.cfg.server}>;tag=${call.localTag}`,
       `To: <${call.remoteUri}>${toTag}`,
@@ -1131,7 +1315,7 @@ class VoipEngine extends EventEmitter {
     const advPort = this._advPort(rt);
     const lines = [
       `ACK ${call.remoteUri} SIP/2.0`,
-      `Via: SIP/2.0/UDP ${advIp}:${advPort};branch=${call.inviteBranch || `z9hG4bK${randomHex(8)}`};rport`,
+      `Via: SIP/2.0/${this._viaProto(rt)} ${advIp}:${advPort};branch=${call.inviteBranch || `z9hG4bK${randomHex(8)}`};rport`,
       "Max-Forwards: 70",
       `From: <sip:${rt.cfg.username}@${rt.cfg.server}>;tag=${call.localTag}`,
       `To: ${errMsg.headers.to || `<${call.remoteUri}>`}`,
@@ -1154,13 +1338,13 @@ class VoipEngine extends EventEmitter {
 
     const lines = [
       `${method} ${target} SIP/2.0`,
-      `Via: SIP/2.0/UDP ${advIp}:${advPort};branch=${branch};rport`,
+      `Via: SIP/2.0/${this._viaProto(rt)} ${advIp}:${advPort};branch=${branch};rport`,
       "Max-Forwards: 70",
       `From: <sip:${rt.cfg.username}@${rt.cfg.server}>;tag=${call.localTag}`,
       `To: <${call.remoteUri}>${toTag}`,
       `Call-ID: ${call.callId}`,
       `CSeq: ${cseq} ${method}`,
-      `Contact: <sip:${rt.cfg.username}@${advIp}:${advPort}>`,
+      `Contact: ${this._contactUri(rt)}`,
       "User-Agent: IDPulse-VoIP/1.0",
       ...extraHeaders,
       `Content-Length: ${Buffer.byteLength(body, "utf8")}`,
@@ -1175,7 +1359,7 @@ class VoipEngine extends EventEmitter {
     if (!call) return this.getSnapshot();
     const rt = this.accounts.get(call.accountId);
 
-    if (rt && rt.socket) {
+    if (this._hasTransport(rt)) {
       if (call.state === "ringing") {
         this._sendSimpleResponse(rt, call.inviteMsg, 486, "Busy Here", "", call.localTag);
       } else if (call.state === "dialing") {
@@ -1184,7 +1368,7 @@ class VoipEngine extends EventEmitter {
         const advPort = this._advPort(rt);
         const lines = [
           `CANCEL ${call.remoteUri} SIP/2.0`,
-          `Via: SIP/2.0/UDP ${advIp}:${advPort};branch=${call.inviteBranch};rport`,
+          `Via: SIP/2.0/${this._viaProto(rt)} ${advIp}:${advPort};branch=${call.inviteBranch};rport`,
           "Max-Forwards: 70",
           `From: <sip:${rt.cfg.username}@${rt.cfg.server}>;tag=${call.localTag}`,
           `To: <${call.remoteUri}>`,
