@@ -395,6 +395,7 @@ class VoipEngine extends EventEmitter {
       registeredAt: null,
       lastResponseAt: Date.now(),
       missedRegCount: 0,
+      recoveryAttempt: cfg._recoveryAttempt || 0,
       regCallId: `${randomHex(8)}@idpulse`,
       regTag: randomHex(6),
       cseq: 1,
@@ -421,13 +422,13 @@ class VoipEngine extends EventEmitter {
     }
 
     this._sendRegister(rt);
-    // Ciclo agressivo estilo 3CX: renova REGISTER a cada 40s (Expires: 60) antes de qualquer NAT fechar
+    // Renovação segura (a cada 75s com Expires: 120 — evita rate-limit/anti-flood no PxTalk)
     rt.regTimer = setInterval(() => {
       if (!rt.stopping) this._sendRegister(rt);
-    }, 40 * 1000);
+    }, 75 * 1000);
     if (rt.regTimer.unref) rt.regTimer.unref();
 
-    // Keepalive NAT a cada 15s (mantém pinhole UDP/TCP vivo no Mikrotik e CGNAT)
+    // Keepalive NAT leve a cada 25s (mantém porta aberta no Mikrotik/CGNAT sem flood)
     rt.keepaliveTimer = setInterval(() => {
       if (rt.stopping) return;
       if (rt.cfg.transport === "TCP") {
@@ -437,7 +438,7 @@ class VoipEngine extends EventEmitter {
       } else if (rt.socket && rt.resolvedIp) {
         try { rt.socket.send(Buffer.from("\r\n\r\n"), rt.cfg.port, rt.resolvedIp); } catch { /* ignora */ }
       }
-    }, 15 * 1000);
+    }, 25 * 1000);
     if (rt.keepaliveTimer.unref) rt.keepaliveTimer.unref();
   }
 
@@ -543,18 +544,21 @@ class VoipEngine extends EventEmitter {
   _scheduleRecovery(rt, reason = "") {
     if (rt.stopping || rt.recoveryTimer) return;
     if (!rt.cfg.enabled) return;
+    const attempt = (rt.recoveryAttempt || 0) + 1;
+    // Backoff exponencial (5s -> 10s -> 20s -> 30s) para nunca disparar anti-flood/Fail2Ban no PxTalk
+    const delayMs = Math.min(30000, 5000 * Math.pow(2, Math.min(attempt - 1, 3)));
     rt.recoveryTimer = setTimeout(async () => {
       rt.recoveryTimer = null;
       if (rt.stopping || !this.accounts.has(rt.cfg.id)) return;
-      const cfg = rt.cfg;
-      console.log(`[VoIP] Auto-recovery conta ${cfg.username} (${reason || "timeout"}) — recriando socket e DNS...`);
+      const cfg = { ...rt.cfg, _recoveryAttempt: attempt };
+      console.log(`[VoIP] Auto-recovery conta ${cfg.username} tentativa #${attempt} (${reason || "timeout"})...`);
       await this._stopAccount(cfg.id, true);
       if (cfg.enabled) {
         await this._startAccount(cfg).catch((err) => {
           console.warn(`[VoIP] Falha no recovery ${cfg.username}:`, err.message);
         });
       }
-    }, 3000);
+    }, delayMs);
     if (rt.recoveryTimer.unref) rt.recoveryTimer.unref();
   }
 
@@ -644,7 +648,7 @@ class VoipEngine extends EventEmitter {
     });
   }
 
-  _sendRegister(rt, expires = 60, authHeader = "") {
+  _sendRegister(rt, expires = 120, authHeader = "") {
     if (!this._hasTransport(rt)) return;
     const cseq = rt.cseq++;
     const branch = `z9hG4bK${randomHex(8)}`;
@@ -672,13 +676,13 @@ class VoipEngine extends EventEmitter {
     rt.pendingAuth.set(cseq, { method: "REGISTER", uri, expires, retryCount: authHeader ? 1 : 0 });
     this._sendRaw(rt, lines.join("\r\n"));
 
-    // Watchdog estilo 3CX: se não responder em 4s, retransmite e, persistindo, recria o socket/NAT!
+    // Watchdog com histerese (8s, 3 tentativas no mesmo socket antes de recriar NAT) — evita falsos offline e anti-flood
     if (expires > 0 && !rt.stopping) {
       if (rt.regWatchdog) clearTimeout(rt.regWatchdog);
       rt.regWatchdog = setTimeout(() => {
         if (rt.stopping || !rt.pendingAuth.has(cseq)) return;
         rt.missedRegCount = (rt.missedRegCount || 0) + 1;
-        if (rt.missedRegCount >= 2) {
+        if (rt.missedRegCount >= 3) {
           rt.regState = "error";
           rt.lastError = "Sem resposta do servidor — reconectando...";
           this._emitState();
@@ -686,7 +690,7 @@ class VoipEngine extends EventEmitter {
         } else {
           this._sendRegister(rt, expires);
         }
-      }, 4000);
+      }, 8000);
       if (rt.regWatchdog.unref) rt.regWatchdog.unref();
     }
   }
@@ -777,6 +781,7 @@ class VoipEngine extends EventEmitter {
       }
       if (msg.statusCode >= 200 && msg.statusCode < 300) {
         rt.missedRegCount = 0;
+        rt.recoveryAttempt = 0;
         rt.regState = "registered";
         rt.lastError = "";
         rt.registeredAt = new Date().toISOString();

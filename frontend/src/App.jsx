@@ -116,8 +116,9 @@ export default function App() {
   const activeLicense = licenseInfo || bootLicense;
   const feat = activeLicense?.features || {};
   const hasFeat = (k) => feat[k] !== false;
+  const canUseVoip = Boolean(user && (user.role === 'admin' || user.role === 'operator'));
   const voipEnabledForUser = Boolean(
-    token && !mustChangePassword && hasFeat('voip_center') && (!activeLicense?.enforced || activeLicense?.active)
+    token && !mustChangePassword && canUseVoip && hasFeat('voip_center') && (!activeLicense?.enforced || activeLicense?.active)
   );
   const voipAudio = useVoipAudio({ enabled: voipEnabledForUser, token, isStandalone: isVoipStandalone });
   const voipRingingCount = (voipAudio.voipState?.calls || []).filter((c) => c.state === 'ringing').length;
@@ -514,13 +515,15 @@ export default function App() {
 
   // Modo janela dedicada da Central VoIP (?window=voip) — ajusta 100% ao tamanho da janela
   if (isVoipStandalone) {
-    if (!hasFeat('voip_center')) {
+    if (!canUseVoip || !hasFeat('voip_center')) {
       return (
         <div className="voip-standalone-root" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <div className="voip-panel" style={{ maxWidth: 420, textAlign: 'center' }}>
-            <strong>Módulo Central VoIP não habilitado</strong>
+            <strong>Acesso restrito à Central VoIP</strong>
             <span style={{ fontSize: '0.82rem', color: 'var(--muted)' }}>
-              Ative o privilégio Central VoIP na sua licença para utilizar este módulo.
+              {!canUseVoip
+                ? 'Apenas Administradores e Operadores podem acessar a Central VoIP.'
+                : 'Ative o privilégio Central VoIP na sua licença para utilizar este módulo.'}
             </span>
           </div>
         </div>
@@ -620,7 +623,7 @@ export default function App() {
                 <div className="condo-item-inner"><UserSquare2 size={14} /> Funcionários</div>
               </li>
             )}
-            {hasFeat('voip_center') && (
+            {canUseVoip && hasFeat('voip_center') && (
               <li
                 className={`condo-item ${viewMode === 'voip' ? 'active' : ''}`}
                 onClick={() => nav(() => openVoipStandaloneWindow())}
@@ -967,7 +970,7 @@ export default function App() {
         )}
 
         <div key={`${viewMode}-${activeCondoId || 'all'}`} className="grid-container motion-stage-in">
-          {viewMode === 'voip' && hasFeat('voip_center') ? (
+          {viewMode === 'voip' && canUseVoip && hasFeat('voip_center') ? (
             <div style={{ gridColumn: '1 / -1' }}>
               <VoipCenter
                 {...voipAudio}

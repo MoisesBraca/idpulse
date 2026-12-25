@@ -10,7 +10,7 @@ const { voipEngine } = require("../services/voipEngine");
 const router = express.Router();
 
 // Status atual em memória (contas SIP + fila tocando + chamada ativa + em espera)
-router.get("/state", authRequired("viewer"), (_req, res) => {
+router.get("/state", authRequired("operator"), (_req, res) => {
   res.json(voipEngine.getSnapshot());
 });
 
@@ -24,7 +24,7 @@ router.post("/operator-status", authRequired("operator"), (req, res) => {
 });
 
 // CRUD Contas SIP (sempre sem expor senha em texto puro)
-router.get("/accounts", authRequired("viewer"), async (_req, res) => {
+router.get("/accounts", authRequired("operator"), async (_req, res) => {
   try {
     const r = await db.query(
       "SELECT id, label, partner, server, port, transport, username, auth_user, display_name, color, enabled, created_at FROM voip_accounts ORDER BY id ASC"
@@ -205,7 +205,7 @@ router.post("/calls/:callId/hangup", authRequired("operator"), async (req, res) 
 });
 
 // Histórico e Métricas
-router.get("/history", authRequired("viewer"), async (req, res) => {
+router.get("/history", authRequired("operator"), async (req, res) => {
   const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 100));
   try {
     const r = await db.query(
@@ -259,8 +259,8 @@ function attachVoipWebSocket(httpServer) {
         socket.destroy();
         return;
       }
-      jwt.verify(token, process.env.JWT_SECRET);
-      if (!isLicenseActive() || !hasFeature("voip_center")) {
+      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      if (decoded?.role === "viewer" || !isLicenseActive() || !hasFeature("voip_center")) {
         socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
         socket.destroy();
         return;

@@ -360,6 +360,17 @@ export default function VoipCenter({
     }
   };
 
+  const handleSwitchTransport = async (acc) => {
+    const nextTransport = acc.transport === 'TCP' ? 'UDP' : 'TCP';
+    try {
+      const { data } = await api.put(`/voip/accounts/${acc.id}`, { transport: nextTransport });
+      if (data?.state) setVoipState(data.state);
+      addToast?.('success', `Conta ${acc.username} alterada para ${nextTransport}. Reconectando...`);
+    } catch (err) {
+      addToast?.('error', err.response?.data?.error || 'Erro ao trocar protocolo.');
+    }
+  };
+
   const handleDeleteAccount = async (acc) => {
     try {
       const { data } = await api.delete(`/voip/accounts/${acc.id}`);
@@ -935,6 +946,15 @@ export default function VoipCenter({
                     </div>
                     {role === 'admin' && (
                       <div style={{ display: 'flex', gap: '0.4rem' }}>
+                        <button
+                          type="button"
+                          className="secondary-btn"
+                          style={{ fontSize: '0.72rem', padding: '0.3rem 0.55rem' }}
+                          title="Alternar entre UDP e TCP (TCP evita quedas por SIP ALG / NAT)"
+                          onClick={() => handleSwitchTransport(a)}
+                        >
+                          Usar {a.transport === 'TCP' ? 'UDP' : 'TCP'}
+                        </button>
                         <button type="button" className="secondary-btn" style={{ fontSize: '0.74rem', padding: '0.3rem 0.6rem' }} onClick={() => handleToggleAccount(a)}>
                           {a.enabled ? 'Desativar' : 'Ativar'}
                         </button>
