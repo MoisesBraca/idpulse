@@ -8,6 +8,7 @@ const DEFAULT_LICENSE_SERVER_URL =
 
 const ALL_FEATURES = {
   sip_calls: true,
+  voip_center: true,
   rtsp_popup: true,
   digifort: true,
   partner_reports: true,

@@ -1,0 +1,309 @@
+const express = require("express");
+const jwt = require("jsonwebtoken");
+const { WebSocketServer } = require("ws");
+const db = require("../db");
+const { authRequired } = require("../middleware/auth");
+const { encryptSecret } = require("../services/secrets");
+const { isLicenseActive, hasFeature } = require("../services/license");
+const { voipEngine } = require("../services/voipEngine");
+
+const router = express.Router();
+
+// Status atual em memória (contas SIP + fila tocando + chamada ativa + em espera)
+router.get("/state", authRequired("viewer"), (_req, res) => {
+  res.json(voipEngine.getSnapshot());
+});
+
+router.post("/operator-status", authRequired("operator"), (req, res) => {
+  const status = String(req.body?.status || "available");
+  if (!["available", "break", "dnd"].includes(status)) {
+    return res.status(400).json({ error: "Status inválido. Use available, break ou dnd." });
+  }
+  const snap = voipEngine.setOperatorStatus(status, req.user?.username || "Operador");
+  res.json(snap);
+});
+
+// CRUD Contas SIP (sempre sem expor senha em texto puro)
+router.get("/accounts", authRequired("viewer"), async (_req, res) => {
+  try {
+    const r = await db.query(
+      "SELECT id, label, partner, server, port, transport, username, auth_user, display_name, color, enabled, created_at FROM voip_accounts ORDER BY id ASC"
+    );
+    const runtimeById = new Map(voipEngine.getSnapshot().accounts.map((a) => [a.id, a]));
+    const accounts = (r.rows || []).map((row) => {
+      const rt = runtimeById.get(row.id);
+      return {
+        ...row,
+        enabled: Boolean(row.enabled),
+        regState: rt?.regState || (row.enabled ? "unregistered" : "disabled"),
+        lastError: rt?.lastError || "",
+        registeredAt: rt?.registeredAt || null,
+      };
+    });
+    res.json({ accounts });
+  } catch (err) {
+    res.status(500).json({ error: err.message || "Erro ao listar contas SIP." });
+  }
+});
+
+router.post("/accounts", authRequired("admin"), async (req, res) => {
+  const label = String(req.body?.label || "").trim().slice(0, 100);
+  const partner = String(req.body?.partner || "").trim().slice(0, 100);
+  const server = String(req.body?.server || "").trim().slice(0, 150);
+  const port = Math.min(65535, Math.max(1, Number(req.body?.port) || 5060));
+  const transport = ["UDP", "TCP", "TLS"].includes(String(req.body?.transport || "UDP").toUpperCase())
+    ? String(req.body?.transport || "UDP").toUpperCase()
+    : "UDP";
+  const username = String(req.body?.username || "").trim().slice(0, 100);
+  const authUser = String(req.body?.auth_user || username).trim().slice(0, 100);
+  const password = String(req.body?.password || "");
+  const displayName = String(req.body?.display_name || label || username).trim().slice(0, 100);
+  const color = /^#[0-9a-fA-F]{6}$/.test(String(req.body?.color || "")) ? req.body.color : "#10b981";
+  const enabled = req.body?.enabled !== false;
+
+  if (!label || !server || !username || !password) {
+    return res.status(400).json({ error: "Informe nome/rótulo, servidor SIP, ramal/usuário e senha." });
+  }
+
+  try {
+    const encPass = encryptSecret(password);
+    const result = await db.query(
+      `INSERT INTO voip_accounts (label, partner, server, port, transport, username, auth_user, password, display_name, color, enabled)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
+      [label, partner, server, port, transport, username, authUser, encPass, displayName, color, enabled]
+    );
+    await voipEngine.reloadAccountsFromDb();
+    res.status(201).json({ id: result.rows[0]?.id, state: voipEngine.getSnapshot() });
+  } catch (err) {
+    res.status(500).json({ error: err.message || "Erro ao cadastrar conta SIP." });
+  }
+});
+
+router.put("/accounts/:id", authRequired("admin"), async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "ID inválido." });
+
+  try {
+    const curRes = await db.query("SELECT * FROM voip_accounts WHERE id = $1", [id]);
+    if (!curRes.rows?.length) return res.status(404).json({ error: "Conta SIP não encontrada." });
+    const cur = curRes.rows[0];
+
+    const label = req.body?.label !== undefined ? String(req.body.label).trim().slice(0, 100) : cur.label;
+    const partner = req.body?.partner !== undefined ? String(req.body.partner).trim().slice(0, 100) : cur.partner;
+    const server = req.body?.server !== undefined ? String(req.body.server).trim().slice(0, 150) : cur.server;
+    const port = req.body?.port !== undefined ? Math.min(65535, Math.max(1, Number(req.body.port) || 5060)) : cur.port;
+    const transport = req.body?.transport !== undefined ? String(req.body.transport).toUpperCase().slice(0, 10) : cur.transport;
+    const username = req.body?.username !== undefined ? String(req.body.username).trim().slice(0, 100) : cur.username;
+    const authUser = req.body?.auth_user !== undefined ? String(req.body.auth_user).trim().slice(0, 100) : cur.auth_user;
+    const password = req.body?.password ? encryptSecret(String(req.body.password)) : cur.password;
+    const displayName = req.body?.display_name !== undefined ? String(req.body.display_name).trim().slice(0, 100) : cur.display_name;
+    const color = req.body?.color !== undefined && /^#[0-9a-fA-F]{6}$/.test(req.body.color) ? req.body.color : cur.color;
+    const enabled = req.body?.enabled !== undefined ? Boolean(req.body.enabled) : Boolean(cur.enabled);
+
+    await db.query(
+      `UPDATE voip_accounts
+       SET label=$1, partner=$2, server=$3, port=$4, transport=$5, username=$6, auth_user=$7, password=$8, display_name=$9, color=$10, enabled=$11
+       WHERE id=$12`,
+      [label, partner, server, port, transport, username, authUser, password, displayName, color, enabled, id]
+    );
+    await voipEngine.reloadAccountsFromDb();
+    res.json({ ok: true, state: voipEngine.getSnapshot() });
+  } catch (err) {
+    res.status(500).json({ error: err.message || "Erro ao atualizar conta SIP." });
+  }
+});
+
+router.delete("/accounts/:id", authRequired("admin"), async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "ID inválido." });
+  try {
+    await db.query("DELETE FROM voip_accounts WHERE id = $1", [id]);
+    await voipEngine.reloadAccountsFromDb();
+    res.json({ ok: true, state: voipEngine.getSnapshot() });
+  } catch (err) {
+    res.status(500).json({ error: err.message || "Erro ao remover conta SIP." });
+  }
+});
+
+// Controles de Chamada
+router.post("/dial", authRequired("operator"), async (req, res) => {
+  try {
+    const snap = await voipEngine.dialOut(req.body?.accountId, req.body?.target, req.user?.username);
+    res.json(snap);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post("/calls/:callId/answer", authRequired("operator"), async (req, res) => {
+  try {
+    res.json(await voipEngine.answerCall(decodeURIComponent(req.params.callId)));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post("/calls/:callId/reject", authRequired("operator"), async (req, res) => {
+  try {
+    res.json(await voipEngine.rejectCall(decodeURIComponent(req.params.callId)));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post("/calls/:callId/hold", authRequired("operator"), async (req, res) => {
+  try {
+    res.json(await voipEngine.holdCall(decodeURIComponent(req.params.callId)));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post("/calls/:callId/resume", authRequired("operator"), async (req, res) => {
+  try {
+    res.json(await voipEngine.resumeCall(decodeURIComponent(req.params.callId)));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post("/calls/:callId/mute", authRequired("operator"), (req, res) => {
+  try {
+    res.json(voipEngine.setMute(decodeURIComponent(req.params.callId), Boolean(req.body?.muted)));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post("/calls/:callId/dtmf", authRequired("operator"), (req, res) => {
+  try {
+    res.json(voipEngine.sendDtmf(decodeURIComponent(req.params.callId), req.body?.digit));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post("/calls/:callId/transfer", authRequired("operator"), async (req, res) => {
+  try {
+    res.json(await voipEngine.transferCall(decodeURIComponent(req.params.callId), req.body?.target));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post("/calls/:callId/note", authRequired("operator"), (req, res) => {
+  voipEngine.setNote(decodeURIComponent(req.params.callId), req.body?.note);
+  res.json({ ok: true });
+});
+
+router.post("/calls/:callId/hangup", authRequired("operator"), async (req, res) => {
+  try {
+    res.json(await voipEngine.hangupCall(decodeURIComponent(req.params.callId)));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Histórico e Métricas
+router.get("/history", authRequired("viewer"), async (req, res) => {
+  const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 100));
+  try {
+    const r = await db.query(
+      "SELECT * FROM voip_call_logs ORDER BY ended_at DESC LIMIT $1",
+      [limit]
+    );
+    const logs = r.rows || [];
+    const total = logs.length;
+    const answered = logs.filter((l) => l.status === "answered" || l.status === "transferred").length;
+    const missed = total - answered;
+    const avgWaitSec = total ? Math.round(logs.reduce((s, l) => s + (Number(l.wait_seconds) || 0), 0) / total) : 0;
+    const answeredLogs = logs.filter((l) => Number(l.duration_seconds) > 0);
+    const avgDurationSec = answeredLogs.length
+      ? Math.round(answeredLogs.reduce((s, l) => s + Number(l.duration_seconds), 0) / answeredLogs.length)
+      : 0;
+
+    res.json({
+      logs,
+      metrics: { total, answered, missed, avgWaitSec, avgDurationSec },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || "Erro ao carregar histórico VoIP." });
+  }
+});
+
+// WebSocket local (/ws/voip) para eventos em tempo real + bridge de áudio PCM16 <-> RTP
+function attachVoipWebSocket(httpServer) {
+  const wss = new WebSocketServer({ noServer: true });
+  const wsClients = new Set();
+
+  const broadcastState = (snap) => {
+    const payload = JSON.stringify({ type: "state", data: snap });
+    for (const ws of wsClients) {
+      if (ws.readyState === 1) {
+        try {
+          ws.send(payload);
+        } catch { /* ignora */ }
+      }
+    }
+  };
+
+  voipEngine.on("state", broadcastState);
+
+  httpServer.on("upgrade", (req, socket, head) => {
+    if (!req.url || !req.url.startsWith("/ws/voip")) return;
+    try {
+      const urlObj = new URL(req.url, "http://127.0.0.1");
+      const token = urlObj.searchParams.get("token") || "";
+      if (!token) {
+        socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      jwt.verify(token, process.env.JWT_SECRET);
+      if (!isLicenseActive() || !hasFeature("voip_center")) {
+        socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+    } catch {
+      socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit("connection", ws, req);
+    });
+  });
+
+  wss.on("connection", (ws) => {
+    wsClients.add(ws);
+    voipEngine.audioClients.add(ws);
+    ws.send(JSON.stringify({ type: "state", data: voipEngine.getSnapshot() }));
+
+    ws.on("message", (data, isBinary) => {
+      if (isBinary) {
+        voipEngine.feedMicPcm(Buffer.isBuffer(data) ? data : Buffer.from(data));
+      } else {
+        try {
+          const msg = JSON.parse(String(data));
+          if (msg.type === "ping") ws.send(JSON.stringify({ type: "pong" }));
+        } catch { /* ignora */ }
+      }
+    });
+
+    ws.on("close", () => {
+      wsClients.delete(ws);
+      voipEngine.audioClients.delete(ws);
+    });
+  });
+
+  httpServer.on("close", () => {
+    voipEngine.off("state", broadcastState);
+    wss.close();
+  });
+}
+
+router.attachVoipWebSocket = attachVoipWebSocket;
+
+module.exports = router;

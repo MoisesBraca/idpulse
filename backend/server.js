@@ -23,6 +23,8 @@ const handoverRoutes = require("./routes/handovers");
 const rtspRoutes = require("./routes/rtsp");
 const digifortRoutes = require("./routes/digifort");
 const licenseRoutes = require("./routes/license");
+const voipRoutes = require("./routes/voip");
+const { voipEngine } = require("./services/voipEngine");
 const { authRequired } = require("./middleware/auth");
 const {
   syncLicenseWithServer,
@@ -131,6 +133,7 @@ function createApp() {
   app.use("/api/handovers", licenseGuardMiddleware, featureRequired("handover"), handoverRoutes);
   app.use("/api/rtsp", licenseGuardMiddleware, featureRequired("rtsp_popup"), rtspRoutes);
   app.use("/api/digifort", licenseGuardMiddleware, featureRequired("digifort"), digifortRoutes);
+  app.use("/api/voip", licenseGuardMiddleware, featureRequired("voip_center"), voipRoutes);
 
   app.get("/api/data", authRequired("viewer"), licenseGuardMiddleware, async (req, res) => {
     try {
@@ -284,6 +287,10 @@ async function startServer(customPort) {
   if (typeof rtspRoutes.attachRtspWebSocketProxy === "function") {
     rtspRoutes.attachRtspWebSocketProxy(serverInstance);
   }
+  if (typeof voipRoutes.attachVoipWebSocket === "function") {
+    voipRoutes.attachVoipWebSocket(serverInstance);
+  }
+  voipEngine.init(db).catch((err) => console.warn("[VoIP] Aviso inicial:", err.message));
 
   const applyDynamicTimers = (cfg) => {
     if (monitorTimer) clearInterval(monitorTimer);
@@ -352,6 +359,7 @@ async function stopServer() {
     }
     stopTelegramBot();
     stopRtspBridge();
+    await voipEngine.stopAll().catch(() => {});
     closeVoipSocket();
     await flushActiveCalls(db);
     if (serverInstance) {

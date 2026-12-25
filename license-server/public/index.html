@@ -239,6 +239,7 @@
   <script>
     const FEATURE_LABELS = {
       sip_calls: "Atendimentos (Picos) & SIP",
+      voip_center: "Central VoIP (Softphone Multi-Conta)",
       rtsp_popup: "Vídeo RTSP, Pop-up & Porta",
       digifort: "Digifort (CFTV / DVRs)",
       partner_reports: "Relatório Parceiros & Final",
@@ -250,9 +251,9 @@
     };
 
     const PRESETS = {
-      basic: { sip_calls: false, rtsp_popup: false, digifort: false, partner_reports: false, telegram: true, tv_mode: true, agents: false, handover: false, branding: false },
-      pro: { sip_calls: true, rtsp_popup: true, digifort: false, partner_reports: true, telegram: true, tv_mode: true, agents: true, handover: true, branding: true },
-      full: { sip_calls: true, rtsp_popup: true, digifort: true, partner_reports: true, telegram: true, tv_mode: true, agents: true, handover: true, branding: true },
+      basic: { sip_calls: false, voip_center: false, rtsp_popup: false, digifort: false, partner_reports: false, telegram: true, tv_mode: true, agents: false, handover: false, branding: false },
+      pro: { sip_calls: true, voip_center: false, rtsp_popup: true, digifort: false, partner_reports: true, telegram: true, tv_mode: true, agents: true, handover: true, branding: true },
+      full: { sip_calls: true, voip_center: true, rtsp_popup: true, digifort: true, partner_reports: true, telegram: true, tv_mode: true, agents: true, handover: true, branding: true },
     };
 
     let token = localStorage.getItem("lic_admin_token") || "";

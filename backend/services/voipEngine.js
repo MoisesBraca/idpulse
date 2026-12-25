@@ -1,0 +1,1308 @@
+const dgram = require("dgram");
+const dns = require("dns");
+const os = require("os");
+const crypto = require("crypto");
+const { EventEmitter } = require("events");
+const { decryptSecret } = require("./secrets");
+const { isLicenseActive, hasFeature } = require("./license");
+
+// ============================================================================
+// G.711 Codecs (PCMU / u-law PT=0 & PCMA / A-law PT=8) — 8kHz, 160B / 20ms
+// ============================================================================
+const ULAW_BIAS = 0x84;
+const ULAW_CLIP = 32635;
+
+function linearToUlawSample(sample) {
+  let sign = (sample >> 8) & 0x80;
+  if (sign !== 0) sample = -sample;
+  if (sample > ULAW_CLIP) sample = ULAW_CLIP;
+  sample += ULAW_BIAS;
+  let exponent = 7;
+  for (let expMask = 0x4000; (sample & expMask) === 0 && exponent > 0; exponent--, expMask >>= 1) {
+    // find highest bit
+  }
+  const mantissa = (sample >> (exponent + 3)) & 0x0f;
+  return (~(sign | (exponent << 4) | mantissa)) & 0xff;
+}
+
+function ulawToLinearSample(uVal) {
+  uVal = (~uVal) & 0xff;
+  const sign = uVal & 0x80;
+  const exponent = (uVal >> 4) & 0x07;
+  const mantissa = uVal & 0x0f;
+  let sample = ((mantissa << 3) + ULAW_BIAS) << exponent;
+  sample -= ULAW_BIAS;
+  return sign !== 0 ? -sample : sample;
+}
+
+function linearToAlawSample(sample) {
+  let sign = (~sample >> 8) & 0x80;
+  if (sign === 0) sample = -sample;
+  if (sample > 32635) sample = 32635;
+  let comp;
+  if (sample >= 256) {
+    let exponent = 7;
+    for (let expMask = 0x4000; (sample & expMask) === 0 && exponent > 0; exponent--, expMask >>= 1) {
+      // find exponent
+    }
+    const mantissa = (sample >> (exponent + 3)) & 0x0f;
+    comp = (exponent << 4) | mantissa;
+  } else {
+    comp = sample >> 4;
+  }
+  return (comp ^ (sign ^ 0x55)) & 0xff;
+}
+
+function alawToLinearSample(aVal) {
+  aVal ^= 0x55;
+  let t = (aVal & 0x0f) << 4;
+  const seg = (aVal & 0x70) >> 4;
+  if (seg === 0) t += 8;
+  else if (seg === 1) t += 0x108;
+  else t = (t + 0x108) << (seg - 1);
+  return (aVal & 0x80) !== 0 ? t : -t;
+}
+
+const ULAW_DECODE_TABLE = new Int16Array(256);
+const ALAW_DECODE_TABLE = new Int16Array(256);
+for (let i = 0; i < 256; i++) {
+  ULAW_DECODE_TABLE[i] = ulawToLinearSample(i);
+  ALAW_DECODE_TABLE[i] = alawToLinearSample(i);
+}
+
+function pcm16ToG711(pcmBuf, payloadType = 0) {
+  const samples = Math.floor(pcmBuf.length / 2);
+  const out = Buffer.allocUnsafe(samples);
+  const enc = payloadType === 8 ? linearToAlawSample : linearToUlawSample;
+  for (let i = 0; i < samples; i++) {
+    out[i] = enc(pcmBuf.readInt16LE(i * 2));
+  }
+  return out;
+}
+
+function g711ToPcm16(g711Buf, payloadType = 0) {
+  const table = payloadType === 8 ? ALAW_DECODE_TABLE : ULAW_DECODE_TABLE;
+  const out = Buffer.allocUnsafe(g711Buf.length * 2);
+  for (let i = 0; i < g711Buf.length; i++) {
+    out.writeInt16LE(table[g711Buf[i]], i * 2);
+  }
+  return out;
+}
+
+// ============================================================================
+// Utilitários SIP (RFC 3261 + MD5 Digest Auth + SDP)
+// ============================================================================
+function getLocalIpv4() {
+  const ifaces = os.networkInterfaces();
+  for (const name of Object.keys(ifaces)) {
+    for (const iface of ifaces[name] || []) {
+      if (iface.family === "IPv4" && !iface.internal) {
+        return iface.address;
+      }
+    }
+  }
+  return "127.0.0.1";
+}
+
+function randomHex(bytes = 6) {
+  return crypto.randomBytes(bytes).toString("hex");
+}
+
+function md5(str) {
+  return crypto.createHash("md5").update(str).digest("hex");
+}
+
+const COMPACT_HEADERS = {
+  v: "via",
+  f: "from",
+  t: "to",
+  i: "call-id",
+  c: "content-type",
+  l: "content-length",
+  m: "contact",
+  e: "content-encoding",
+  k: "supported",
+};
+
+function parseSipMessage(raw) {
+  const text = Buffer.isBuffer(raw) ? raw.toString("utf8") : String(raw || "");
+  const sepIdx = text.indexOf("\r\n\r\n");
+  const headPart = sepIdx >= 0 ? text.slice(0, sepIdx) : text;
+  const body = sepIdx >= 0 ? text.slice(sepIdx + 4) : "";
+  const lines = headPart.split(/\r?\n/);
+  if (!lines.length || !lines[0].trim()) return null;
+
+  const firstLine = lines[0].trim();
+  const isResponse = firstLine.startsWith("SIP/2.0");
+  let statusCode = 0;
+  let reason = "";
+  let method = "";
+  let requestUri = "";
+
+  if (isResponse) {
+    const m = firstLine.match(/^SIP\/2\.0\s+(\d{3})\s*(.*)$/);
+    if (!m) return null;
+    statusCode = parseInt(m[1], 10);
+    reason = m[2] || "";
+  } else {
+    const m = firstLine.match(/^([A-Z]+)\s+(\S+)\s+SIP\/2\.0$/);
+    if (!m) return null;
+    method = m[1];
+    requestUri = m[2];
+  }
+
+  const headers = {};
+  const viaList = [];
+  for (let i = 1; i < lines.length; i++) {
+    const idx = lines[i].indexOf(":");
+    if (idx <= 0) continue;
+    let key = lines[i].slice(0, idx).trim().toLowerCase();
+    if (COMPACT_HEADERS[key]) key = COMPACT_HEADERS[key];
+    const val = lines[i].slice(idx + 1).trim();
+    if (key === "via") viaList.push(val);
+    if (headers[key] === undefined) headers[key] = val;
+    else headers[key] += `, ${val}`;
+  }
+
+  const cseqMatch = (headers.cseq || "").match(/^(\d+)\s+([A-Z]+)/);
+  const cseqNum = cseqMatch ? parseInt(cseqMatch[1], 10) : 0;
+  const cseqMethod = cseqMatch ? cseqMatch[2] : "";
+
+  return {
+    isResponse,
+    statusCode,
+    reason,
+    method,
+    requestUri,
+    headers,
+    viaList,
+    callId: headers["call-id"] || "",
+    cseqNum,
+    cseqMethod,
+    body,
+  };
+}
+
+function parseNameAddr(headerVal) {
+  const s = String(headerVal || "").trim();
+  const displayMatch = s.match(/^"?([^"<]*)"?\s*<([^>]+)>/);
+  const uri = displayMatch ? displayMatch[2] : (s.match(/<([^>]+)>/)?.[1] || s.split(";")[0].trim());
+  const displayName = displayMatch ? displayMatch[1].trim() : "";
+  const userMatch = uri.match(/^sips?:([^@;>]+)/i);
+  const user = userMatch ? userMatch[1] : uri;
+  const tagMatch = s.match(/;tag=([^;\s>]+)/i);
+  const tag = tagMatch ? tagMatch[1] : "";
+  return { displayName, uri, user, tag };
+}
+
+function parseAuthChallenge(headerVal) {
+  const s = String(headerVal || "").trim();
+  const params = {};
+  const regex = /(\w+)=(?:"([^"]*)"|([^,\s]+))/g;
+  let m;
+  while ((m = regex.exec(s)) !== null) {
+    params[m[1].toLowerCase()] = m[2] !== undefined ? m[2] : m[3];
+  }
+  return params;
+}
+
+function buildDigestHeader({ challenge, username, password, method, uri, headerName = "Authorization" }) {
+  const realm = challenge.realm || "";
+  const nonce = challenge.nonce || "";
+  const opaque = challenge.opaque || "";
+  const qopRaw = challenge.qop || "";
+  const hasAuthQop = qopRaw.split(",").map((x) => x.trim()).includes("auth");
+
+  const ha1 = md5(`${username}:${realm}:${password}`);
+  const ha2 = md5(`${method}:${uri}`);
+
+  if (hasAuthQop) {
+    const nc = "00000001";
+    const cnonce = randomHex(8);
+    const response = md5(`${ha1}:${nonce}:${nc}:${cnonce}:auth:${ha2}`);
+    let val = `Digest username="${username}", realm="${realm}", nonce="${nonce}", uri="${uri}", response="${response}", algorithm=MD5, qop=auth, nc=${nc}, cnonce="${cnonce}"`;
+    if (opaque) val += `, opaque="${opaque}"`;
+    return `${headerName}: ${val}`;
+  }
+
+  const response = md5(`${ha1}:${nonce}:${ha2}`);
+  let val = `Digest username="${username}", realm="${realm}", nonce="${nonce}", uri="${uri}", response="${response}", algorithm=MD5`;
+  if (opaque) val += `, opaque="${opaque}"`;
+  return `${headerName}: ${val}`;
+}
+
+function parseSdp(sdpText) {
+  const lines = String(sdpText || "").split(/\r?\n/);
+  let ip = "";
+  let port = 0;
+  let payloadType = 0; // default PCMU
+  let dtmfPt = 101;
+  let direction = "sendrecv";
+
+  for (const line of lines) {
+    if (line.startsWith("c=IN IP4 ")) {
+      ip = line.slice(9).trim().split("/")[0];
+    } else if (line.startsWith("m=audio ")) {
+      const parts = line.slice(8).trim().split(/\s+/);
+      port = parseInt(parts[0], 10) || 0;
+      const codecs = parts.slice(2).map((x) => parseInt(x, 10));
+      if (codecs.includes(0)) payloadType = 0;
+      else if (codecs.includes(8)) payloadType = 8;
+    } else if (line.startsWith("a=rtpmap:")) {
+      const m = line.match(/^a=rtpmap:(\d+)\s+telephone-event\/8000/i);
+      if (m) dtmfPt = parseInt(m[1], 10);
+    } else if (line === "a=sendonly" || line === "a=recvonly" || line === "a=inactive" || line === "a=sendrecv") {
+      direction = line.slice(2);
+    }
+  }
+  return { ip, port, payloadType, dtmfPt, direction };
+}
+
+function buildSdp({ localIp, rtpPort, direction = "sendrecv", payloadType = 0 }) {
+  const codecs = payloadType === 8 ? "8 0 101" : "0 8 101";
+  const sid = Math.floor(Date.now() / 1000);
+  return [
+    "v=0",
+    `o=idpulse ${sid} ${sid} IN IP4 ${localIp}`,
+    "s=ID Pulse VoIP",
+    `c=IN IP4 ${localIp}`,
+    "t=0 0",
+    `m=audio ${rtpPort} RTP/AVP ${codecs}`,
+    "a=rtpmap:0 PCMU/8000",
+    "a=rtpmap:8 PCMA/8000",
+    "a=rtpmap:101 telephone-event/8000",
+    "a=fmtp:101 0-16",
+    "a=ptime:20",
+    `a=${direction}`,
+    "",
+  ].join("\r\n");
+}
+
+const DTMF_MAP = {
+  "0": 0, "1": 1, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7,
+  "8": 8, "9": 9, "*": 10, "#": 11, A: 12, B: 13, C: 14, D: 15,
+};
+
+// ============================================================================
+// Motor VoIP Multi-Conta e Multi-Chamada
+// ============================================================================
+class VoipEngine extends EventEmitter {
+  constructor() {
+    super();
+    this.db = null;
+    this.operatorStatus = "available"; // available | break | dnd
+    this.operatorName = "Operador";
+    this.accounts = new Map(); // accountId -> AccountRuntime
+    this.calls = new Map(); // callId -> CallRuntime
+    this.activeCallId = null;
+    this.audioClients = new Set(); // WebSockets recebendo/enviando áudio PCM16
+    this.deviceLookupCache = { ts: 0, list: [] };
+  }
+
+  async init(db) {
+    this.db = db;
+    if (!isLicenseActive() || !hasFeature("voip_center")) {
+      return;
+    }
+    await this.reloadAccountsFromDb();
+  }
+
+  async reloadAccountsFromDb() {
+    if (!this.db) return;
+    if (!isLicenseActive() || !hasFeature("voip_center")) {
+      await this.stopAll();
+      return;
+    }
+    try {
+      const res = await this.db.query("SELECT * FROM voip_accounts ORDER BY id ASC");
+      const rows = res.rows || [];
+      const keepIds = new Set();
+
+      for (const row of rows) {
+        keepIds.add(row.id);
+        const existing = this.accounts.get(row.id);
+        const plainPass = decryptSecret(row.password || "");
+        const cfg = {
+          id: row.id,
+          label: row.label,
+          partner: row.partner || "",
+          server: String(row.server || "").trim(),
+          port: Number(row.port) || 5060,
+          transport: (row.transport || "UDP").toUpperCase(),
+          username: String(row.username || "").trim(),
+          authUser: String(row.auth_user || row.username || "").trim(),
+          password: plainPass,
+          displayName: row.display_name || row.label || row.username,
+          color: row.color || "#10b981",
+          enabled: Boolean(row.enabled),
+        };
+
+        if (existing) {
+          const changed =
+            existing.cfg.server !== cfg.server ||
+            existing.cfg.port !== cfg.port ||
+            existing.cfg.username !== cfg.username ||
+            existing.cfg.authUser !== cfg.authUser ||
+            existing.cfg.password !== cfg.password ||
+            existing.cfg.enabled !== cfg.enabled;
+          existing.cfg = cfg;
+          if (changed) {
+            await this._stopAccount(row.id);
+            if (cfg.enabled) await this._startAccount(cfg);
+          }
+        } else if (cfg.enabled) {
+          await this._startAccount(cfg);
+        } else {
+          this.accounts.set(row.id, {
+            cfg,
+            socket: null,
+            regState: "disabled",
+            lastError: "",
+            registeredAt: null,
+          });
+        }
+      }
+
+      for (const id of Array.from(this.accounts.keys())) {
+        if (!keepIds.has(id)) {
+          await this._stopAccount(id);
+          this.accounts.delete(id);
+        }
+      }
+      this._emitState();
+    } catch (err) {
+      console.error("[VoIP] Erro ao carregar contas:", err.message);
+    }
+  }
+
+  async _startAccount(cfg) {
+    const rt = {
+      cfg,
+      socket: null,
+      resolvedIp: cfg.server,
+      localIp: getLocalIpv4(),
+      localPort: 0,
+      publicIp: null,
+      publicPort: null,
+      regState: "registering",
+      lastError: "",
+      registeredAt: null,
+      regCallId: `${randomHex(8)}@idpulse`,
+      regTag: randomHex(6),
+      cseq: 1,
+      regTimer: null,
+      keepaliveTimer: null,
+      pendingAuth: new Map(), // cseq -> { method, uri, extraHeaders, body, callId }
+    };
+    this.accounts.set(cfg.id, rt);
+
+    try {
+      const looked = await dns.promises.lookup(cfg.server, { family: 4 });
+      rt.resolvedIp = looked.address;
+    } catch {
+      rt.resolvedIp = cfg.server;
+    }
+
+    const sock = dgram.createSocket("udp4");
+    rt.socket = sock;
+
+    sock.on("error", (err) => {
+      rt.regState = "error";
+      rt.lastError = err.message;
+      this._emitState();
+    });
+
+    sock.on("message", (msg, rinfo) => {
+      this._handleSipPacket(rt, msg, rinfo);
+    });
+
+    await new Promise((resolve, reject) => {
+      sock.once("error", reject);
+      sock.bind(0, () => {
+        sock.removeListener("error", reject);
+        rt.localPort = sock.address().port;
+        resolve();
+      });
+    });
+
+    this._sendRegister(rt);
+    rt.regTimer = setInterval(() => this._sendRegister(rt), 90 * 1000);
+    if (rt.regTimer.unref) rt.regTimer.unref();
+    // Keepalive NAT leve (4 bytes CRLF a cada 25s) para manter a porta aberta no roteador
+    rt.keepaliveTimer = setInterval(() => {
+      if (rt.socket && rt.resolvedIp) {
+        try {
+          rt.socket.send(Buffer.from("\r\n\r\n"), rt.cfg.port, rt.resolvedIp);
+        } catch { /* ignora */ }
+      }
+    }, 25 * 1000);
+    if (rt.keepaliveTimer.unref) rt.keepaliveTimer.unref();
+  }
+
+  async _stopAccount(accountId) {
+    const rt = this.accounts.get(accountId);
+    if (!rt) return;
+    if (rt.regTimer) clearInterval(rt.regTimer);
+    if (rt.keepaliveTimer) clearInterval(rt.keepaliveTimer);
+    if (rt.socket) {
+      try {
+        // Unregister (Expires: 0) best-effort
+        this._sendRegister(rt, 0);
+      } catch { /* ignora */ }
+      try {
+        rt.socket.close();
+      } catch { /* ignora */ }
+    }
+    rt.socket = null;
+    rt.regState = rt.cfg.enabled ? "unregistered" : "disabled";
+  }
+
+  async stopAll() {
+    for (const callId of Array.from(this.calls.keys())) {
+      await this.hangupCall(callId).catch(() => {});
+    }
+    for (const id of Array.from(this.accounts.keys())) {
+      await this._stopAccount(id);
+    }
+    this._emitState();
+  }
+
+  _advIp(rt) {
+    return rt.publicIp || rt.localIp;
+  }
+
+  _advPort(rt) {
+    return rt.publicPort || rt.localPort;
+  }
+
+  _sendRaw(rt, packetText) {
+    if (!rt.socket) return;
+    const buf = Buffer.from(packetText, "utf8");
+    rt.socket.send(buf, rt.cfg.port, rt.resolvedIp, (err) => {
+      if (err) {
+        rt.regState = "error";
+        rt.lastError = err.message;
+        this._emitState();
+      }
+    });
+  }
+
+  _sendRegister(rt, expires = 120, authHeader = "") {
+    if (!rt.socket) return;
+    const cseq = rt.cseq++;
+    const branch = `z9hG4bK${randomHex(8)}`;
+    const uri = `sip:${rt.cfg.server}`;
+    const aor = `sip:${rt.cfg.username}@${rt.cfg.server}`;
+    const advIp = this._advIp(rt);
+    const advPort = this._advPort(rt);
+
+    const lines = [
+      `REGISTER ${uri} SIP/2.0`,
+      `Via: SIP/2.0/UDP ${advIp}:${advPort};branch=${branch};rport`,
+      "Max-Forwards: 70",
+      `From: "${rt.cfg.displayName}" <${aor}>;tag=${rt.regTag}`,
+      `To: <${aor}>`,
+      `Call-ID: ${rt.regCallId}`,
+      `CSeq: ${cseq} REGISTER`,
+      `Contact: <sip:${rt.cfg.username}@${advIp}:${advPort}>;expires=${expires}`,
+      `Expires: ${expires}`,
+      "User-Agent: IDPulse-VoIP/1.0",
+    ];
+    if (authHeader) lines.push(authHeader);
+    lines.push("Content-Length: 0", "", "");
+
+    rt.pendingAuth.set(cseq, { method: "REGISTER", uri, expires, retryCount: authHeader ? 1 : 0 });
+    this._sendRaw(rt, lines.join("\r\n"));
+  }
+
+  async _matchDeviceByCaller(callerId) {
+    if (!this.db || !callerId) return null;
+    const clean = String(callerId).replace(/[^0-9a-zA-Z]/g, "").toLowerCase();
+    if (!clean) return null;
+    const now = Date.now();
+    if (now - this.deviceLookupCache.ts > 15000) {
+      try {
+        const res = await this.db.query(`
+          SELECT d.id, d.name, d.ip, d.sip_ramal, d.status, d.rtsp_url,
+                 c.name AS condo_name, c.partner AS condo_partner
+          FROM devices d
+          LEFT JOIN condos c ON c.id = d.condo_id
+        `);
+        this.deviceLookupCache = { ts: now, list: res.rows || [] };
+      } catch {
+        return null;
+      }
+    }
+    return this.deviceLookupCache.list.find((d) => {
+      const r = String(d.sip_ramal || "").replace(/[^0-9a-zA-Z]/g, "").toLowerCase();
+      return r && (r === clean || clean.endsWith(r) || r.endsWith(clean));
+    }) || null;
+  }
+
+  _handleSipPacket(rt, rawMsg, rinfo) {
+    const parsed = parseSipMessage(rawMsg);
+    if (!parsed) return;
+
+    // Aprende IP/porta pública via Via received/rport (NAT traversal automático p/ PxTalk)
+    if (parsed.isResponse && parsed.headers.via) {
+      const recMatch = parsed.headers.via.match(/;received=([^;\s,]+)/i);
+      const rportMatch = parsed.headers.via.match(/;rport=(\d+)/i);
+      if (recMatch) rt.publicIp = recMatch[1];
+      if (rportMatch) rt.publicPort = parseInt(rportMatch[1], 10);
+    }
+
+    if (parsed.isResponse) {
+      this._handleSipResponse(rt, parsed);
+    } else {
+      this._handleSipRequest(rt, parsed, rinfo);
+    }
+  }
+
+  _handleSipResponse(rt, msg) {
+    const pending = rt.pendingAuth.get(msg.cseqNum);
+
+    // Desafio Digest Auth (401 / 407)
+    if ((msg.statusCode === 401 || msg.statusCode === 407) && pending && pending.retryCount < 1) {
+      rt.pendingAuth.delete(msg.cseqNum);
+      const chalHeader = msg.statusCode === 401 ? msg.headers["www-authenticate"] : msg.headers["proxy-authenticate"];
+      const challenge = parseAuthChallenge(chalHeader);
+      const authHeader = buildDigestHeader({
+        challenge,
+        username: rt.cfg.authUser || rt.cfg.username,
+        password: rt.cfg.password,
+        method: pending.method,
+        uri: pending.uri,
+        headerName: msg.statusCode === 401 ? "Authorization" : "Proxy-Authorization",
+      });
+
+      if (pending.method === "REGISTER") {
+        this._sendRegister(rt, pending.expires, authHeader);
+      } else if (pending.method === "INVITE" && pending.callId) {
+        const call = this.calls.get(pending.callId);
+        if (call) {
+          this._sendAckForFailure(rt, call, msg);
+          this._sendOutboundInvite(rt, call, authHeader);
+        }
+      }
+      return;
+    }
+
+    if (msg.cseqMethod === "REGISTER") {
+      rt.pendingAuth.delete(msg.cseqNum);
+      if (msg.statusCode >= 200 && msg.statusCode < 300) {
+        rt.regState = "registered";
+        rt.lastError = "";
+        rt.registeredAt = new Date().toISOString();
+      } else if (msg.statusCode >= 400) {
+        rt.regState = "error";
+        rt.lastError = `SIP ${msg.statusCode} ${msg.reason}`;
+      }
+      this._emitState();
+      return;
+    }
+
+    // Respostas para chamadas (INVITE / BYE / REFER)
+    const call = this.calls.get(msg.callId);
+    if (!call) return;
+
+    if (msg.cseqMethod === "INVITE") {
+      if (msg.statusCode === 180 || msg.statusCode === 183) {
+        if (call.state === "dialing") {
+          this._emitState();
+        }
+      } else if (msg.statusCode >= 200 && msg.statusCode < 300) {
+        rt.pendingAuth.delete(msg.cseqNum);
+        const toParsed = parseNameAddr(msg.headers.to);
+        if (toParsed.tag) call.remoteTag = toParsed.tag;
+        if (msg.headers.contact) {
+          call.remoteContact = parseNameAddr(msg.headers.contact).uri;
+        }
+        if (msg.body) {
+          const sdp = parseSdp(msg.body);
+          if (sdp.ip && sdp.port) {
+            call.remoteRtpIp = sdp.ip;
+            call.remoteRtpPort = sdp.port;
+            call.payloadType = sdp.payloadType;
+            call.dtmfPt = sdp.dtmfPt;
+          }
+        }
+        this._sendAck(rt, call);
+        if (call.state === "dialing") {
+          call.state = "active";
+          call.answerStartMs = Date.now();
+          this.activeCallId = call.callId;
+          this._emitState();
+        }
+      } else if (msg.statusCode >= 400) {
+        rt.pendingAuth.delete(msg.cseqNum);
+        this._sendAckForFailure(rt, call, msg);
+        if (call.state === "dialing") {
+          this._finalizeCall(call, "failed", `SIP ${msg.statusCode} ${msg.reason}`);
+        }
+      }
+    }
+  }
+
+  async _handleSipRequest(rt, msg) {
+    if (msg.method === "OPTIONS") {
+      this._sendSimpleResponse(rt, msg, 200, "OK");
+      return;
+    }
+
+    if (msg.method === "INVITE") {
+      const existing = this.calls.get(msg.callId);
+      if (existing) {
+        // re-INVITE (ex.: hold remoto ou atualização de SDP)
+        if (msg.body) {
+          const sdp = parseSdp(msg.body);
+          if (sdp.ip && sdp.port) {
+            existing.remoteRtpIp = sdp.ip;
+            existing.remoteRtpPort = sdp.port;
+            existing.payloadType = sdp.payloadType;
+          }
+        }
+        const replySdp = buildSdp({
+          localIp: this._advIp(rt),
+          rtpPort: existing.rtpPort,
+          direction: existing.state === "held" ? "sendonly" : "sendrecv",
+          payloadType: existing.payloadType,
+        });
+        this._sendSimpleResponse(rt, msg, 200, "OK", replySdp, existing.localTag);
+        return;
+      }
+
+      // Se operador está em Pausa ou Não Perturbe, devolve 486 Busy Here na hora para a fila do PxTalk chamar outro posto!
+      if (this.operatorStatus !== "available") {
+        this._sendSimpleResponse(rt, msg, 486, "Busy Here");
+        return;
+      }
+
+      const fromParsed = parseNameAddr(msg.headers.from);
+      const contactParsed = parseNameAddr(msg.headers.contact || msg.headers.from);
+      const sdp = parseSdp(msg.body);
+      const matched = await this._matchDeviceByCaller(fromParsed.user);
+
+      const call = {
+        callId: msg.callId,
+        accountId: rt.cfg.id,
+        accountLabel: `${rt.cfg.username} • ${rt.cfg.label}`,
+        direction: "inbound",
+        state: "ringing",
+        callerId: fromParsed.user || "Desconhecido",
+        callerName: fromParsed.displayName || fromParsed.user || "Chamada recebida",
+        condoName: matched?.condo_name || fromParsed.displayName || `Ramal ${fromParsed.user}`,
+        deviceName: matched?.name || "Interfone / Facial",
+        deviceId: matched?.id || null,
+        hasRtsp: Boolean(matched?.rtsp_url || matched?.ip),
+        partner: matched?.condo_partner || rt.cfg.partner || rt.cfg.label,
+        remoteUri: fromParsed.uri,
+        remoteContact: contactParsed.uri || fromParsed.uri,
+        remoteTag: fromParsed.tag,
+        localTag: randomHex(6),
+        inviteMsg: msg,
+        remoteRtpIp: sdp.ip || rt.resolvedIp,
+        remoteRtpPort: sdp.port || 0,
+        payloadType: sdp.payloadType || 0,
+        dtmfPt: sdp.dtmfPt || 101,
+        rtpSocket: null,
+        rtpPort: 0,
+        rtpSeq: Math.floor(Math.random() * 65535),
+        rtpTs: Math.floor(Math.random() * 0x7fffffff),
+        rtpSsrc: crypto.randomBytes(4).readUInt32BE(0),
+        muted: false,
+        dtmfHistory: "",
+        note: "",
+        waitStartMs: Date.now(),
+        answerStartMs: null,
+      };
+
+      this.calls.set(call.callId, call);
+      // Responde 100 Trying + 180 Ringing imediatamente
+      this._sendSimpleResponse(rt, msg, 100, "Trying");
+      this._sendSimpleResponse(rt, msg, 180, "Ringing", "", call.localTag);
+      this._emitState();
+      return;
+    }
+
+    if (msg.method === "ACK") {
+      return;
+    }
+
+    if (msg.method === "CANCEL") {
+      const call = this.calls.get(msg.callId);
+      this._sendSimpleResponse(rt, msg, 200, "OK");
+      if (call && call.state === "ringing") {
+        this._sendSimpleResponse(rt, call.inviteMsg, 487, "Request Terminated", "", call.localTag);
+        this._finalizeCall(call, "missed", "Desligada antes de atender");
+      }
+      return;
+    }
+
+    if (msg.method === "BYE") {
+      const call = this.calls.get(msg.callId);
+      this._sendSimpleResponse(rt, msg, 200, "OK", "", call?.localTag || "");
+      if (call) {
+        this._finalizeCall(call, call.answerStartMs ? "answered" : "missed");
+      }
+      return;
+    }
+
+    if (msg.method === "NOTIFY") {
+      this._sendSimpleResponse(rt, msg, 200, "OK");
+    }
+  }
+
+  _sendSimpleResponse(rt, reqMsg, code, reason, sdpBody = "", localTag = "") {
+    const advIp = this._advIp(rt);
+    const advPort = this._advPort(rt);
+    let toHeader = reqMsg.headers.to || "";
+    if (localTag && !/;tag=/i.test(toHeader)) {
+      toHeader = `${toHeader};tag=${localTag}`;
+    }
+    const lines = [`SIP/2.0 ${code} ${reason}`];
+    for (const v of reqMsg.viaList || []) lines.push(`Via: ${v}`);
+    lines.push(
+      `From: ${reqMsg.headers.from || ""}`,
+      `To: ${toHeader}`,
+      `Call-ID: ${reqMsg.callId}`,
+      `CSeq: ${reqMsg.headers.cseq || ""}`,
+      `Contact: <sip:${rt.cfg.username}@${advIp}:${advPort}>`,
+      "User-Agent: IDPulse-VoIP/1.0"
+    );
+    if (sdpBody) {
+      lines.push("Content-Type: application/sdp", `Content-Length: ${Buffer.byteLength(sdpBody, "utf8")}`, "", sdpBody);
+    } else {
+      lines.push("Content-Length: 0", "", "");
+    }
+    this._sendRaw(rt, lines.join("\r\n"));
+  }
+
+  async _openRtpSocket(call) {
+    if (call.rtpSocket) return;
+    const sock = dgram.createSocket("udp4");
+    call.rtpSocket = sock;
+    sock.on("error", () => {});
+    sock.on("message", (pkt, rinfo) => {
+      if (pkt.length <= 12) return;
+      // Symmetric RTP: se o servidor/SBC responder de outra porta, atualiza automaticamente
+      if (rinfo.address && rinfo.port && (!call.remoteRtpPort || call.remoteRtpIp !== rinfo.address)) {
+        call.remoteRtpIp = rinfo.address;
+        call.remoteRtpPort = rinfo.port;
+      }
+      // Só entrega áudio ao headset se esta for a chamada ativa!
+      if (this.activeCallId !== call.callId || call.state !== "active") return;
+      const pt = pkt[1] & 0x7f;
+      if (pt !== 0 && pt !== 8) return; // ignora DTMF/keepalive
+      const csrcCount = pkt[0] & 0x0f;
+      const headerLen = 12 + csrcCount * 4;
+      if (pkt.length <= headerLen) return;
+      const payload = pkt.subarray(headerLen);
+      const pcm = g711ToPcm16(payload, pt);
+      for (const ws of this.audioClients) {
+        if (ws.readyState === 1) {
+          try {
+            ws.send(pcm);
+          } catch { /* ignora */ }
+        }
+      }
+    });
+
+    await new Promise((resolve, reject) => {
+      sock.once("error", reject);
+      sock.bind(0, () => {
+        sock.removeListener("error", reject);
+        call.rtpPort = sock.address().port;
+        resolve();
+      });
+    });
+  }
+
+  feedMicPcm(pcmBuf) {
+    if (!this.activeCallId) return;
+    const call = this.calls.get(this.activeCallId);
+    if (!call || call.state !== "active" || call.muted || !call.rtpSocket || !call.remoteRtpPort) return;
+
+    const g711 = pcm16ToG711(pcmBuf, call.payloadType);
+    const header = Buffer.alloc(12);
+    header[0] = 0x80; // V=2
+    header[1] = call.payloadType & 0x7f;
+    header.writeUInt16BE(call.rtpSeq & 0xffff, 2);
+    header.writeUInt32BE(call.rtpTs >>> 0, 4);
+    header.writeUInt32BE(call.rtpSsrc >>> 0, 8);
+    call.rtpSeq = (call.rtpSeq + 1) & 0xffff;
+    call.rtpTs = (call.rtpTs + g711.length) >>> 0;
+
+    const pkt = Buffer.concat([header, g711]);
+    call.rtpSocket.send(pkt, call.remoteRtpPort, call.remoteRtpIp);
+  }
+
+  // ==========================================================================
+  // Ações da Central (Atender, Desviar, Hold, Retomar, Mudo, DTMF, Transfer, Discar)
+  // ==========================================================================
+  async answerCall(callId) {
+    const call = this.calls.get(callId);
+    if (!call || call.state !== "ringing") throw new Error("Chamada não está tocando.");
+    const rt = this.accounts.get(call.accountId);
+    if (!rt || !rt.socket) throw new Error("Conta SIP desconectada.");
+
+    // Se já há outra chamada ativa, coloca ela em espera automaticamente (multi-linha!)
+    if (this.activeCallId && this.activeCallId !== callId) {
+      await this.holdCall(this.activeCallId).catch(() => {});
+    }
+
+    await this._openRtpSocket(call);
+    const sdp = buildSdp({
+      localIp: this._advIp(rt),
+      rtpPort: call.rtpPort,
+      direction: "sendrecv",
+      payloadType: call.payloadType,
+    });
+    this._sendSimpleResponse(rt, call.inviteMsg, 200, "OK", sdp, call.localTag);
+    call.state = "active";
+    call.answerStartMs = Date.now();
+    this.activeCallId = call.callId;
+    this._emitState();
+    return this.getSnapshot();
+  }
+
+  async rejectCall(callId) {
+    const call = this.calls.get(callId);
+    if (!call || call.state !== "ringing") throw new Error("Chamada não está tocando.");
+    const rt = this.accounts.get(call.accountId);
+    if (rt && rt.socket) {
+      this._sendSimpleResponse(rt, call.inviteMsg, 486, "Busy Here", "", call.localTag);
+    }
+    await this._finalizeCall(call, "rejected", "Desviada pelo operador");
+    return this.getSnapshot();
+  }
+
+  async holdCall(callId) {
+    const call = this.calls.get(callId);
+    if (!call || call.state !== "active") throw new Error("Chamada não está ativa.");
+    const rt = this.accounts.get(call.accountId);
+    call.state = "held";
+    if (this.activeCallId === callId) this.activeCallId = null;
+    if (rt && rt.socket) {
+      this._sendReInvite(rt, call, "sendonly");
+    }
+    this._emitState();
+    return this.getSnapshot();
+  }
+
+  async resumeCall(callId) {
+    const call = this.calls.get(callId);
+    if (!call || call.state !== "held") throw new Error("Chamada não está em espera.");
+    if (this.activeCallId && this.activeCallId !== callId) {
+      await this.holdCall(this.activeCallId).catch(() => {});
+    }
+    const rt = this.accounts.get(call.accountId);
+    call.state = "active";
+    this.activeCallId = callId;
+    if (rt && rt.socket) {
+      this._sendReInvite(rt, call, "sendrecv");
+    }
+    this._emitState();
+    return this.getSnapshot();
+  }
+
+  setMute(callId, muted) {
+    const call = this.calls.get(callId);
+    if (!call) throw new Error("Chamada não encontrada.");
+    call.muted = Boolean(muted);
+    this._emitState();
+    return this.getSnapshot();
+  }
+
+  setNote(callId, note) {
+    const call = this.calls.get(callId);
+    if (call) {
+      call.note = String(note || "").slice(0, 300);
+    }
+  }
+
+  sendDtmf(callId, digit) {
+    const call = this.calls.get(callId);
+    if (!call || call.state !== "active") throw new Error("Nenhuma chamada ativa para enviar DTMF.");
+    const key = String(digit || "").toUpperCase();
+    if (DTMF_MAP[key] === undefined) throw new Error("Dígito DTMF inválido.");
+    const rt = this.accounts.get(call.accountId);
+    call.dtmfHistory += key;
+
+    // 1. Envia RFC 2833 RTP telephone-event (3 pacotes + 3 pacotes End)
+    if (call.rtpSocket && call.remoteRtpPort) {
+      const eventCode = DTMF_MAP[key];
+      const ts = call.rtpTs >>> 0;
+      const sendEv = (endBit, duration) => {
+        const pkt = Buffer.alloc(16);
+        pkt[0] = 0x80;
+        pkt[1] = (call.dtmfPt || 101) & 0x7f;
+        pkt.writeUInt16BE(call.rtpSeq & 0xffff, 2);
+        pkt.writeUInt32BE(ts, 4);
+        pkt.writeUInt32BE(call.rtpSsrc >>> 0, 8);
+        pkt[12] = eventCode;
+        pkt[13] = (endBit ? 0x80 : 0x00) | 10; // volume 10
+        pkt.writeUInt16BE(duration, 14);
+        call.rtpSeq = (call.rtpSeq + 1) & 0xffff;
+        call.rtpSocket.send(pkt, call.remoteRtpPort, call.remoteRtpIp);
+      };
+      sendEv(false, 160);
+      sendEv(false, 480);
+      sendEv(true, 960);
+      call.rtpTs = (call.rtpTs + 960) >>> 0;
+    }
+
+    // 2. Também envia SIP INFO (fallback para porteiros/PABX legados)
+    if (rt && rt.socket) {
+      const body = `Signal=${key}\r\nDuration=160\r\n`;
+      this._sendInDialogRequest(rt, call, "INFO", ["Content-Type: application/dtmf-relay"], body);
+    }
+
+    this._emitState();
+    return this.getSnapshot();
+  }
+
+  async transferCall(callId, targetNumber) {
+    const call = this.calls.get(callId);
+    if (!call || (call.state !== "active" && call.state !== "held")) {
+      throw new Error("Chamada precisa estar ativa ou em espera para transferir.");
+    }
+    const cleanTarget = String(targetNumber || "").trim();
+    if (!cleanTarget) throw new Error("Informe o ramal de destino.");
+    const rt = this.accounts.get(call.accountId);
+    if (rt && rt.socket) {
+      const referTo = cleanTarget.includes("@")
+        ? `sip:${cleanTarget}`
+        : `sip:${cleanTarget}@${rt.cfg.server}`;
+      this._sendInDialogRequest(rt, call, "REFER", [
+        `Refer-To: <${referTo}>`,
+        `Referred-By: <sip:${rt.cfg.username}@${rt.cfg.server}>`,
+      ]);
+      // Envia BYE logo em seguida na transferência cega
+      setTimeout(() => {
+        if (this.calls.has(callId)) {
+          this._sendInDialogRequest(rt, call, "BYE");
+        }
+      }, 400);
+    }
+    await this._finalizeCall(call, "transferred", `Transferida para ${cleanTarget}`);
+    return this.getSnapshot();
+  }
+
+  async dialOut(accountId, targetNumber, operatorName = "") {
+    const rt = this.accounts.get(Number(accountId));
+    if (!rt || !rt.socket) throw new Error("Conta SIP selecionada não está ativa.");
+    const cleanTarget = String(targetNumber || "").trim();
+    if (!cleanTarget) throw new Error("Informe o número ou ramal para discar.");
+
+    if (this.activeCallId) {
+      await this.holdCall(this.activeCallId).catch(() => {});
+    }
+
+    const matched = await this._matchDeviceByCaller(cleanTarget);
+    const callId = `${randomHex(10)}@idpulse`;
+    const targetUri = cleanTarget.includes("@")
+      ? `sip:${cleanTarget}`
+      : `sip:${cleanTarget}@${rt.cfg.server}`;
+
+    const call = {
+      callId,
+      accountId: rt.cfg.id,
+      accountLabel: `${rt.cfg.username} • ${rt.cfg.label}`,
+      direction: "outbound",
+      state: "dialing",
+      callerId: cleanTarget,
+      callerName: matched?.name || cleanTarget,
+      condoName: matched?.condo_name || `Discagem — ${cleanTarget}`,
+      deviceName: matched?.name || "Ligação de Saída",
+      deviceId: matched?.id || null,
+      hasRtsp: Boolean(matched?.rtsp_url || matched?.ip),
+      partner: matched?.condo_partner || rt.cfg.partner || rt.cfg.label,
+      remoteUri: targetUri,
+      remoteContact: targetUri,
+      remoteTag: "",
+      localTag: randomHex(6),
+      inviteCseq: 0,
+      inviteBranch: "",
+      remoteRtpIp: rt.resolvedIp,
+      remoteRtpPort: 0,
+      payloadType: 0,
+      dtmfPt: 101,
+      rtpSocket: null,
+      rtpPort: 0,
+      rtpSeq: Math.floor(Math.random() * 65535),
+      rtpTs: Math.floor(Math.random() * 0x7fffffff),
+      rtpSsrc: crypto.randomBytes(4).readUInt32BE(0),
+      muted: false,
+      dtmfHistory: "",
+      note: "",
+      operatorName: operatorName || this.operatorName,
+      waitStartMs: Date.now(),
+      answerStartMs: null,
+    };
+
+    await this._openRtpSocket(call);
+    this.calls.set(callId, call);
+    this.activeCallId = callId;
+    this._sendOutboundInvite(rt, call);
+    this._emitState();
+    return this.getSnapshot();
+  }
+
+  _sendOutboundInvite(rt, call, authHeader = "") {
+    const cseq = rt.cseq++;
+    const branch = `z9hG4bK${randomHex(8)}`;
+    call.inviteCseq = cseq;
+    call.inviteBranch = branch;
+    const advIp = this._advIp(rt);
+    const advPort = this._advPort(rt);
+    const sdp = buildSdp({ localIp: advIp, rtpPort: call.rtpPort, direction: "sendrecv", payloadType: 0 });
+
+    const lines = [
+      `INVITE ${call.remoteUri} SIP/2.0`,
+      `Via: SIP/2.0/UDP ${advIp}:${advPort};branch=${branch};rport`,
+      "Max-Forwards: 70",
+      `From: "${rt.cfg.displayName}" <sip:${rt.cfg.username}@${rt.cfg.server}>;tag=${call.localTag}`,
+      `To: <${call.remoteUri}>`,
+      `Call-ID: ${call.callId}`,
+      `CSeq: ${cseq} INVITE`,
+      `Contact: <sip:${rt.cfg.username}@${advIp}:${advPort}>`,
+      "User-Agent: IDPulse-VoIP/1.0",
+    ];
+    if (authHeader) lines.push(authHeader);
+    lines.push("Content-Type: application/sdp", `Content-Length: ${Buffer.byteLength(sdp, "utf8")}`, "", sdp);
+
+    rt.pendingAuth.set(cseq, { method: "INVITE", uri: call.remoteUri, callId: call.callId, retryCount: authHeader ? 1 : 0 });
+    this._sendRaw(rt, lines.join("\r\n"));
+  }
+
+  _sendReInvite(rt, call, direction) {
+    const sdp = buildSdp({
+      localIp: this._advIp(rt),
+      rtpPort: call.rtpPort,
+      direction,
+      payloadType: call.payloadType,
+    });
+    this._sendInDialogRequest(rt, call, "INVITE", ["Content-Type: application/sdp"], sdp);
+  }
+
+  _sendAck(rt, call) {
+    const advIp = this._advIp(rt);
+    const advPort = this._advPort(rt);
+    const branch = `z9hG4bK${randomHex(8)}`;
+    const toTag = call.remoteTag ? `;tag=${call.remoteTag}` : "";
+    const lines = [
+      `ACK ${call.remoteContact || call.remoteUri} SIP/2.0`,
+      `Via: SIP/2.0/UDP ${advIp}:${advPort};branch=${branch};rport`,
+      "Max-Forwards: 70",
+      `From: <sip:${rt.cfg.username}@${rt.cfg.server}>;tag=${call.localTag}`,
+      `To: <${call.remoteUri}>${toTag}`,
+      `Call-ID: ${call.callId}`,
+      `CSeq: ${call.inviteCseq || 1} ACK`,
+      "Content-Length: 0",
+      "",
+      "",
+    ];
+    this._sendRaw(rt, lines.join("\r\n"));
+  }
+
+  _sendAckForFailure(rt, call, errMsg) {
+    const advIp = this._advIp(rt);
+    const advPort = this._advPort(rt);
+    const lines = [
+      `ACK ${call.remoteUri} SIP/2.0`,
+      `Via: SIP/2.0/UDP ${advIp}:${advPort};branch=${call.inviteBranch || `z9hG4bK${randomHex(8)}`};rport`,
+      "Max-Forwards: 70",
+      `From: <sip:${rt.cfg.username}@${rt.cfg.server}>;tag=${call.localTag}`,
+      `To: ${errMsg.headers.to || `<${call.remoteUri}>`}`,
+      `Call-ID: ${call.callId}`,
+      `CSeq: ${errMsg.cseqNum} ACK`,
+      "Content-Length: 0",
+      "",
+      "",
+    ];
+    this._sendRaw(rt, lines.join("\r\n"));
+  }
+
+  _sendInDialogRequest(rt, call, method, extraHeaders = [], body = "") {
+    const cseq = rt.cseq++;
+    const branch = `z9hG4bK${randomHex(8)}`;
+    const advIp = this._advIp(rt);
+    const advPort = this._advPort(rt);
+    const toTag = call.remoteTag ? `;tag=${call.remoteTag}` : "";
+    const target = call.remoteContact || call.remoteUri;
+
+    const lines = [
+      `${method} ${target} SIP/2.0`,
+      `Via: SIP/2.0/UDP ${advIp}:${advPort};branch=${branch};rport`,
+      "Max-Forwards: 70",
+      `From: <sip:${rt.cfg.username}@${rt.cfg.server}>;tag=${call.localTag}`,
+      `To: <${call.remoteUri}>${toTag}`,
+      `Call-ID: ${call.callId}`,
+      `CSeq: ${cseq} ${method}`,
+      `Contact: <sip:${rt.cfg.username}@${advIp}:${advPort}>`,
+      "User-Agent: IDPulse-VoIP/1.0",
+      ...extraHeaders,
+      `Content-Length: ${Buffer.byteLength(body, "utf8")}`,
+      "",
+      body,
+    ];
+    this._sendRaw(rt, lines.join("\r\n"));
+  }
+
+  async hangupCall(callId) {
+    const call = this.calls.get(callId);
+    if (!call) return this.getSnapshot();
+    const rt = this.accounts.get(call.accountId);
+
+    if (rt && rt.socket) {
+      if (call.state === "ringing") {
+        this._sendSimpleResponse(rt, call.inviteMsg, 486, "Busy Here", "", call.localTag);
+      } else if (call.state === "dialing") {
+        // CANCEL para chamada de saída ainda chamando
+        const advIp = this._advIp(rt);
+        const advPort = this._advPort(rt);
+        const lines = [
+          `CANCEL ${call.remoteUri} SIP/2.0`,
+          `Via: SIP/2.0/UDP ${advIp}:${advPort};branch=${call.inviteBranch};rport`,
+          "Max-Forwards: 70",
+          `From: <sip:${rt.cfg.username}@${rt.cfg.server}>;tag=${call.localTag}`,
+          `To: <${call.remoteUri}>`,
+          `Call-ID: ${call.callId}`,
+          `CSeq: ${call.inviteCseq} CANCEL`,
+          "Content-Length: 0",
+          "",
+          "",
+        ];
+        this._sendRaw(rt, lines.join("\r\n"));
+      } else {
+        this._sendInDialogRequest(rt, call, "BYE");
+      }
+    }
+
+    await this._finalizeCall(call, call.answerStartMs ? "answered" : "missed");
+    return this.getSnapshot();
+  }
+
+  async _finalizeCall(call, finalStatus, extraNote = "") {
+    if (!this.calls.has(call.callId)) return;
+    this.calls.delete(call.callId);
+    if (this.activeCallId === call.callId) {
+      this.activeCallId = null;
+    }
+    if (call.rtpSocket) {
+      try {
+        call.rtpSocket.close();
+      } catch { /* ignora */ }
+      call.rtpSocket = null;
+    }
+
+    const nowMs = Date.now();
+    const waitSec = call.answerStartMs
+      ? Math.max(0, Math.round((call.answerStartMs - call.waitStartMs) / 1000))
+      : Math.max(0, Math.round((nowMs - call.waitStartMs) / 1000));
+    const durSec = call.answerStartMs ? Math.max(1, Math.round((nowMs - call.answerStartMs) / 1000)) : 0;
+    const note = [call.note, extraNote].filter(Boolean).join(" • ").slice(0, 300);
+
+    if (this.db) {
+      try {
+        await this.db.query(
+          `INSERT INTO voip_call_logs
+           (account_id, account_label, direction, caller_id, caller_name, condo_name, device_name, partner, operator_name, wait_seconds, duration_seconds, status, note, started_at, ended_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+          [
+            call.accountId,
+            call.accountLabel,
+            call.direction,
+            call.callerId,
+            call.callerName,
+            call.condoName,
+            call.deviceName,
+            call.partner,
+            call.operatorName || this.operatorName,
+            waitSec,
+            durSec,
+            finalStatus,
+            note,
+            new Date(call.waitStartMs),
+            new Date(nowMs),
+          ]
+        );
+      } catch (err) {
+        console.error("[VoIP] Erro ao salvar log de chamada:", err.message);
+      }
+    }
+
+    this._emitState();
+  }
+
+  setOperatorStatus(status, operatorName) {
+    if (["available", "break", "dnd"].includes(status)) {
+      this.operatorStatus = status;
+    }
+    if (operatorName) this.operatorName = String(operatorName).slice(0, 80);
+    this._emitState();
+    return this.getSnapshot();
+  }
+
+  getSnapshot() {
+    const accounts = Array.from(this.accounts.values()).map((rt) => ({
+      id: rt.cfg.id,
+      label: rt.cfg.label,
+      partner: rt.cfg.partner,
+      server: rt.cfg.server,
+      port: rt.cfg.port,
+      transport: rt.cfg.transport,
+      username: rt.cfg.username,
+      displayName: rt.cfg.displayName,
+      color: rt.cfg.color,
+      enabled: rt.cfg.enabled,
+      regState: rt.regState,
+      lastError: rt.lastError,
+      registeredAt: rt.registeredAt,
+    }));
+
+    const calls = Array.from(this.calls.values()).map((c) => ({
+      callId: c.callId,
+      accountId: c.accountId,
+      accountLabel: c.accountLabel,
+      direction: c.direction,
+      state: c.state,
+      callerId: c.callerId,
+      callerName: c.callerName,
+      condoName: c.condoName,
+      deviceName: c.deviceName,
+      deviceId: c.deviceId,
+      hasRtsp: c.hasRtsp,
+      partner: c.partner,
+      muted: c.muted,
+      dtmfHistory: c.dtmfHistory,
+      note: c.note,
+      waitStartMs: c.waitStartMs,
+      answerStartMs: c.answerStartMs,
+    }));
+
+    return {
+      operatorStatus: this.operatorStatus,
+      activeCallId: this.activeCallId,
+      accounts,
+      calls,
+    };
+  }
+
+  _emitState() {
+    this.emit("state", this.getSnapshot());
+  }
+}
+
+const voipEngine = new VoipEngine();
+
+module.exports = {
+  voipEngine,
+  VoipEngine,
+  pcm16ToG711,
+  g711ToPcm16,
+  parseSipMessage,
+  buildDigestHeader,
+  parseSdp,
+  buildSdp,
+};

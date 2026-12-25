@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Activity, Plus, Server, UserSquare2, Building2, Globe, ShieldAlert,
   AlertTriangle, Volume2, VolumeX, FileText, Trash, LogOut,
-  Wifi, WifiOff, Menu, RefreshCw, Search, Pencil, KeyRound, Settings, PhoneCall, Tv, Headphones, Pin, PinOff, Clock, ClipboardCheck, ClipboardList, LayoutGrid, List, Radio,
+  Wifi, WifiOff, Menu, RefreshCw, Search, Pencil, KeyRound, Settings, Phone, PhoneCall, Tv, Headphones, Pin, PinOff, Clock, ClipboardCheck, ClipboardList, LayoutGrid, List, Radio,
 } from 'lucide-react';
 
 import './App.css';
@@ -12,6 +12,7 @@ import useAuth from './hooks/useAuth';
 import useToast from './hooks/useToast';
 import useAlerts from './hooks/useAlerts';
 import useDevices from './hooks/useDevices';
+import useVoipAudio from './hooks/useVoipAudio';
 import Login from './components/Login';
 import ChangePassword from './components/ChangePassword';
 import UserManager from './components/UserManager';
@@ -28,6 +29,7 @@ import RtspPopupModal from './components/RtspPopupModal';
 import PartnerReportModal from './components/PartnerReportModal';
 import ShiftHandoverModal from './components/ShiftHandoverModal';
 import LicenseGate from './components/LicenseGate';
+import VoipCenter from './components/VoipCenter';
 import { CondoModal, DeviceModal, SipDiagModal } from './components/Modals';
 
 function parseTimeMinutes(hhmm, fallbackMin) {
@@ -111,6 +113,11 @@ export default function App() {
   const activeLicense = licenseInfo || bootLicense;
   const feat = activeLicense?.features || {};
   const hasFeat = (k) => feat[k] !== false;
+  const voipEnabledForUser = Boolean(
+    token && !mustChangePassword && hasFeat('voip_center') && (!activeLicense?.enforced || activeLicense?.active)
+  );
+  const voipAudio = useVoipAudio({ enabled: voipEnabledForUser, token });
+  const voipRingingCount = (voipAudio.voipState?.calls || []).filter((c) => c.state === 'ringing').length;
 
   useEffect(() => {
     let cancelled = false;
@@ -124,6 +131,7 @@ export default function App() {
           if (lic.enforced) {
             const f = lic.features || {};
             if (f.sip_calls === false) setViewMode((v) => (v === 'calls' ? 'condos' : v));
+            if (f.voip_center === false) setViewMode((v) => (v === 'voip' ? 'monitor' : v));
             if (f.agents === false) setViewMode((v) => (v === 'agents' ? 'condos' : v));
             if (f.tv_mode === false) setTvMode(false);
             if (f.partner_reports === false) setShowPartnerReportModal(false);
@@ -559,6 +567,19 @@ export default function App() {
                 <div className="condo-item-inner"><UserSquare2 size={14} /> Funcionários</div>
               </li>
             )}
+            {hasFeat('voip_center') && (
+              <li
+                className={`condo-item ${viewMode === 'voip' ? 'active' : ''}`}
+                onClick={() => nav(() => setViewMode('voip'))}
+              >
+                <div className="condo-item-inner"><Phone size={14} /> Central VoIP</div>
+                {voipRingingCount > 0 && (
+                  <span className="condo-count" style={{ background: '#f59e0b', color: '#000', fontWeight: 700 }}>
+                    {voipRingingCount}
+                  </span>
+                )}
+              </li>
+            )}
             {hasFeat('sip_calls') && (
               <li
                 className={`condo-item ${viewMode === 'calls' ? 'active' : ''}`}
@@ -892,7 +913,16 @@ export default function App() {
         )}
 
         <div key={`${viewMode}-${activeCondoId || 'all'}`} className="grid-container motion-stage-in">
-          {viewMode === 'users' ? (
+          {viewMode === 'voip' && hasFeat('voip_center') ? (
+            <div style={{ gridColumn: '1 / -1' }}>
+              <VoipCenter
+                {...voipAudio}
+                role={user.role}
+                addToast={addToast}
+                token={token}
+              />
+            </div>
+          ) : viewMode === 'users' ? (
             <div style={{ gridColumn: '1 / -1' }}><UserManager /></div>
           ) : viewMode === 'calls' ? (
             <div style={{ gridColumn: '1 / -1' }}>

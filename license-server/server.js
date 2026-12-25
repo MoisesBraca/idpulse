@@ -7,6 +7,7 @@ const initSqlJs = require("sql.js");
 
 const DEFAULT_FEATURES = {
   sip_calls: true,
+  voip_center: true,
   rtsp_popup: true,
   digifort: true,
   partner_reports: true,

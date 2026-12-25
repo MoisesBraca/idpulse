@@ -220,6 +220,45 @@ async function initDatabase() {
     );
   `);
 
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS voip_accounts (
+      id           SERIAL PRIMARY KEY,
+      label        VARCHAR(100) NOT NULL,
+      partner      VARCHAR(100) DEFAULT '',
+      server       VARCHAR(150) NOT NULL,
+      port         INTEGER DEFAULT 5060,
+      transport    VARCHAR(10) DEFAULT 'UDP',
+      username     VARCHAR(100) NOT NULL,
+      auth_user    VARCHAR(100) DEFAULT '',
+      password     TEXT NOT NULL,
+      display_name VARCHAR(100) DEFAULT '',
+      color        VARCHAR(20) DEFAULT '#10b981',
+      enabled      BOOLEAN DEFAULT TRUE,
+      created_at   TIMESTAMP DEFAULT NOW()
+    );
+  `);
+
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS voip_call_logs (
+      id               SERIAL PRIMARY KEY,
+      account_id       INTEGER DEFAULT NULL,
+      account_label    VARCHAR(120) DEFAULT '',
+      direction        VARCHAR(15) NOT NULL DEFAULT 'inbound',
+      caller_id        VARCHAR(100) DEFAULT '',
+      caller_name      VARCHAR(150) DEFAULT '',
+      condo_name       VARCHAR(150) DEFAULT '',
+      device_name      VARCHAR(150) DEFAULT '',
+      partner          VARCHAR(100) DEFAULT '',
+      operator_name    VARCHAR(100) DEFAULT '',
+      wait_seconds     INTEGER DEFAULT 0,
+      duration_seconds INTEGER DEFAULT 0,
+      status           VARCHAR(25) DEFAULT 'answered',
+      note             TEXT DEFAULT '',
+      started_at       TIMESTAMP DEFAULT NOW(),
+      ended_at         TIMESTAMP DEFAULT NOW()
+    );
+  `);
+
   try {
     console.log("Verificando atualizações de esquema (migrations)...");
     if (db.driver === "sqlite") {
