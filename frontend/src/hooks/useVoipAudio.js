@@ -20,7 +20,7 @@ function downsampleTo8kPcm16(float32, inputSampleRate) {
   return out;
 }
 
-export default function useVoipAudio({ enabled, token }) {
+export default function useVoipAudio({ enabled, token, isStandalone = false }) {
   const [voipState, setVoipState] = useState({
     operatorStatus: 'available',
     activeCallId: null,
@@ -28,6 +28,7 @@ export default function useVoipAudio({ enabled, token }) {
     calls: [],
   });
   const [wsConnected, setWsConnected] = useState(false);
+  const [standaloneActiveElsewhere, setStandaloneActiveElsewhere] = useState(false);
   const [audioDevices, setAudioDevices] = useState({ inputs: [], outputs: [] });
   const [micId, setMicId] = useState(() => localStorage.getItem('voip_mic_id') || '');
   const [speakerId, setSpeakerId] = useState(() => localStorage.getItem('voip_speaker_id') || '');
@@ -43,6 +44,32 @@ export default function useVoipAudio({ enabled, token }) {
 
   const activeCall = voipState.calls.find((c) => c.callId === voipState.activeCallId) || null;
   const ringingCalls = voipState.calls.filter((c) => c.state === 'ringing');
+
+  // Evita áudio/campainha duplicados quando a janela dedicada da Central VoIP está aberta
+  useEffect(() => {
+    if (!enabled) return undefined;
+    if (isStandalone) {
+      const beat = () => localStorage.setItem('idpulse_voip_standalone_ts', String(Date.now()));
+      beat();
+      const id = setInterval(beat, 2000);
+      const onUnload = () => localStorage.removeItem('idpulse_voip_standalone_ts');
+      window.addEventListener('beforeunload', onUnload);
+      return () => {
+        clearInterval(id);
+        window.removeEventListener('beforeunload', onUnload);
+        localStorage.removeItem('idpulse_voip_standalone_ts');
+      };
+    }
+    const check = () => {
+      const ts = Number(localStorage.getItem('idpulse_voip_standalone_ts') || 0);
+      setStandaloneActiveElsewhere(Date.now() - ts < 5000);
+    };
+    check();
+    const id = setInterval(check, 2000);
+    return () => clearInterval(id);
+  }, [enabled, isStandalone]);
+
+  const audioOwnedHere = isStandalone || !standaloneActiveElsewhere;
 
   useEffect(() => {
     activeCallRef.current = activeCall;
@@ -167,7 +194,7 @@ export default function useVoipAudio({ enabled, token }) {
               setVoipState(msg.data);
             }
           } catch { /* ignora */ }
-        } else if (ev.data instanceof ArrayBuffer) {
+        } else if (ev.data instanceof ArrayBuffer && audioOwnedHere) {
           playPcm16Frame(ev.data);
         }
       };
@@ -195,10 +222,10 @@ export default function useVoipAudio({ enabled, token }) {
         wsRef.current = null;
       }
     };
-  }, [enabled, token, playPcm16Frame]);
+  }, [enabled, token, playPcm16Frame, audioOwnedHere]);
 
   // Captura microfone do headset APENAS enquanto houver chamada ativa e não mutada
-  const shouldCaptureMic = Boolean(enabled && activeCall && activeCall.state === 'active' && !activeCall.muted);
+  const shouldCaptureMic = Boolean(enabled && audioOwnedHere && activeCall && activeCall.state === 'active' && !activeCall.muted);
 
   useEffect(() => {
     if (!shouldCaptureMic) return undefined;
@@ -271,7 +298,7 @@ export default function useVoipAudio({ enabled, token }) {
   }, [shouldCaptureMic, micId, refreshAudioDevices]);
 
   // Campainha (toque duplo na caixa de som / headset quando há chamadas tocando)
-  const isRinging = enabled && ringingCalls.length > 0;
+  const isRinging = enabled && audioOwnedHere && ringingCalls.length > 0;
   const inActiveCall = Boolean(activeCall);
 
   const playToneBurst = useCallback(async (freq1, freq2, durSec, vol, sinkId) => {

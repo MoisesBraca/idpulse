@@ -14,7 +14,7 @@ export default function ToastContainer({ toasts, onDismiss, onClickToast }) {
           <div className="toast-icon">
             {t.type === 'vpn'
               ? <ShieldAlert size={20} />
-              : t.type === 'offline' || t.type === 'critical'
+              : t.type === 'offline' || t.type === 'critical' || t.type === 'error' || t.type === 'warning'
                 ? <AlertTriangle size={20} />
                 : t.type === 'sip'
                   ? <PhoneOff size={20} />
@@ -26,11 +26,17 @@ export default function ToastContainer({ toasts, onDismiss, onClickToast }) {
                 ? 'ALERTA VPN'
                 : t.type === 'critical'
                   ? 'CRÍTICO'
-                  : t.type === 'offline'
-                    ? 'OFFLINE'
-                    : t.type === 'sip'
-                      ? 'SIP OFF'
-                      : 'ONLINE'}
+                  : t.type === 'error'
+                    ? 'ERRO'
+                    : t.type === 'warning'
+                      ? 'AVISO'
+                      : t.type === 'success'
+                        ? 'CENTRAL VOIP'
+                        : t.type === 'offline'
+                          ? 'OFFLINE'
+                          : t.type === 'sip'
+                            ? 'SIP OFF'
+                            : 'ONLINE'}
             </div>
             <div className="toast-msg">{t.message}</div>
           </div>

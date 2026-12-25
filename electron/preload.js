@@ -3,6 +3,8 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("idpulse", {
   isElectron: true,
   flashAttention: () => ipcRenderer.send("flash-attention"),
+  focusWindow: () => ipcRenderer.send("focus-window"),
+  openVoipWindow: () => ipcRenderer.send("open-voip-window"),
   getUpdateState: () => ipcRenderer.invoke("updater:state"),
   checkUpdates: () => ipcRenderer.invoke("updater:check"),
   installUpdate: () => ipcRenderer.invoke("updater:install"),

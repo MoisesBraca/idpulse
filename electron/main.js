@@ -5,6 +5,7 @@ const fs = require("fs");
 const crypto = require("crypto");
 
 let mainWindow = null;
+let voipWindow = null;
 let tray = null;
 let isQuitting = false;
 let serverModule = null;
@@ -386,6 +387,44 @@ if (gotLock) {
     if (mainWindow && !mainWindow.isFocused()) {
       mainWindow.flashFrame(true);
     }
+  });
+
+  ipcMain.on("focus-window", () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  ipcMain.on("open-voip-window", () => {
+    if (voipWindow && !voipWindow.isDestroyed()) {
+      if (voipWindow.isMinimized()) voipWindow.restore();
+      voipWindow.show();
+      voipWindow.focus();
+      return;
+    }
+    const iconPath = resolveIconPath("icon.ico");
+    voipWindow = new BrowserWindow({
+      width: 980,
+      height: 660,
+      minWidth: 380,
+      minHeight: 500,
+      title: "ID Pulse — Central de Atendimento VoIP",
+      icon: fs.existsSync(iconPath) ? iconPath : undefined,
+      backgroundColor: "#0a0d14",
+      autoHideMenuBar: true,
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true,
+        preload: path.join(__dirname, "preload.js"),
+      },
+    });
+    voipWindow.setMenuBarVisibility(false);
+    voipWindow.loadURL(`http://127.0.0.1:${serverPort}/?window=voip`);
+    voipWindow.on("closed", () => {
+      voipWindow = null;
+    });
   });
 
   app.on("second-instance", () => {

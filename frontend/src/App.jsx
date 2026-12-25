@@ -7,6 +7,7 @@ import {
 
 import './App.css';
 import './custom.css';
+import './voip.css';
 import api from './api/client';
 import useAuth from './hooks/useAuth';
 import useToast from './hooks/useToast';
@@ -30,6 +31,7 @@ import PartnerReportModal from './components/PartnerReportModal';
 import ShiftHandoverModal from './components/ShiftHandoverModal';
 import LicenseGate from './components/LicenseGate';
 import VoipCenter from './components/VoipCenter';
+import VoipIncomingPopup from './components/VoipIncomingPopup';
 import { CondoModal, DeviceModal, SipDiagModal } from './components/Modals';
 
 function parseTimeMinutes(hhmm, fallbackMin) {
@@ -110,14 +112,32 @@ export default function App() {
   const [bootLicense, setBootLicense] = useState(null);
   const [videoPopups, setVideoPopups] = useState([]); // [{ deviceId, isAutoCall }] (max 3 lado a lado)
 
+  const isVoipStandalone = new URLSearchParams(window.location.search).get('window') === 'voip';
   const activeLicense = licenseInfo || bootLicense;
   const feat = activeLicense?.features || {};
   const hasFeat = (k) => feat[k] !== false;
   const voipEnabledForUser = Boolean(
     token && !mustChangePassword && hasFeat('voip_center') && (!activeLicense?.enforced || activeLicense?.active)
   );
-  const voipAudio = useVoipAudio({ enabled: voipEnabledForUser, token });
+  const voipAudio = useVoipAudio({ enabled: voipEnabledForUser, token, isStandalone: isVoipStandalone });
   const voipRingingCount = (voipAudio.voipState?.calls || []).filter((c) => c.state === 'ringing').length;
+
+  const openVoipStandaloneWindow = useCallback(() => {
+    if (window.idpulse?.openVoipWindow) {
+      window.idpulse.openVoipWindow();
+      return;
+    }
+    const w = window.open(
+      `${window.location.origin}/?window=voip`,
+      'idpulse_voip_window',
+      'width=980,height=660,resizable=yes,scrollbars=yes'
+    );
+    if (!w) {
+      setViewMode('voip');
+    } else {
+      w.focus();
+    }
+  }, [setViewMode]);
 
   useEffect(() => {
     let cancelled = false;
@@ -492,6 +512,39 @@ export default function App() {
     return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   })();
 
+  // Modo janela dedicada da Central VoIP (?window=voip) — ajusta 100% ao tamanho da janela
+  if (isVoipStandalone) {
+    if (!hasFeat('voip_center')) {
+      return (
+        <div className="voip-standalone-root" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <div className="voip-panel" style={{ maxWidth: 420, textAlign: 'center' }}>
+            <strong>Módulo Central VoIP não habilitado</strong>
+            <span style={{ fontSize: '0.82rem', color: 'var(--muted)' }}>
+              Ative o privilégio Central VoIP na sua licença para utilizar este módulo.
+            </span>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="voip-standalone-root">
+        <VoipCenter
+          {...voipAudio}
+          role={user.role}
+          addToast={addToast}
+          token={token}
+        />
+        <VoipIncomingPopup
+          voipState={voipAudio.voipState}
+          setVoipState={voipAudio.setVoipState}
+          onOpenVoip={() => window.focus()}
+          addToast={addToast}
+        />
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} onClickToast={handleToastClick} />
+      </div>
+    );
+  }
+
   return (
     <div className="app-container">
       {confirmDialog && (
@@ -570,7 +623,8 @@ export default function App() {
             {hasFeat('voip_center') && (
               <li
                 className={`condo-item ${viewMode === 'voip' ? 'active' : ''}`}
-                onClick={() => nav(() => setViewMode('voip'))}
+                onClick={() => nav(() => openVoipStandaloneWindow())}
+                title="Abre a Central VoIP em uma janela própria redimensionável"
               >
                 <div className="condo-item-inner"><Phone size={14} /> Central VoIP</div>
                 {voipRingingCount > 0 && (
@@ -1258,6 +1312,14 @@ export default function App() {
         </div>
       )}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} onClickToast={handleToastClick} />
+      {voipEnabledForUser && (
+        <VoipIncomingPopup
+          voipState={voipAudio.voipState}
+          setVoipState={voipAudio.setVoipState}
+          onOpenVoip={openVoipStandaloneWindow}
+          addToast={addToast}
+        />
+      )}
     </div>
   );
 }

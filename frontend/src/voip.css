@@ -1,0 +1,628 @@
+/* ============================================================================
+   Central de Atendimento VoIP — NOC Senior Dark UI
+   ============================================================================ */
+
+.voip-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.voip-standalone-root {
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  padding: 0.85rem;
+  box-sizing: border-box;
+  overflow-x: hidden;
+}
+
+@media (max-width: 560px) {
+  .voip-standalone-root {
+    padding: 0.5rem;
+  }
+  .voip-topbar {
+    padding: 0.7rem 0.75rem;
+  }
+  .voip-panel {
+    padding: 0.75rem;
+  }
+  .voip-voice-hero {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+/* Cabeçalho + Barra de Contas SIP */
+.voip-topbar {
+  background: linear-gradient(180deg, rgba(24, 29, 39, 0.96), rgba(16, 20, 28, 0.96));
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 14px;
+  padding: 0.9rem 1.15rem;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.voip-topbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.voip-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+}
+
+.voip-brand-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(163, 230, 53, 0.2), rgba(16, 185, 129, 0.18));
+  border: 1px solid rgba(163, 230, 53, 0.35);
+  color: var(--primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.voip-brand-title {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+
+.voip-brand-sub {
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.voip-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0.22rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(15, 23, 42, 0.65);
+  color: var(--text);
+}
+
+.voip-pill-ok {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.35);
+  color: #34d399;
+}
+
+.voip-pill-warn {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.4);
+  color: #fbbf24;
+}
+
+.voip-pill-err {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #f87171;
+}
+
+.voip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.voip-dot-live {
+  background: #10b981;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.8);
+}
+
+.voip-accounts-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.voip-kbd {
+  display: inline-block;
+  padding: 0.1rem 0.4rem;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  font-family: monospace;
+  font-size: 0.68rem;
+  color: var(--text);
+}
+
+/* Faixa de KPIs */
+.voip-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.voip-kpi-card {
+  background: rgba(20, 25, 34, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 12px;
+  padding: 0.7rem 0.95rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.voip-kpi-label {
+  font-size: 0.72rem;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-weight: 600;
+}
+
+.voip-kpi-val {
+  font-size: 1.35rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  margin-top: 2px;
+}
+
+.voip-kpi-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(148, 163, 184, 0.08);
+  color: var(--muted);
+}
+
+/* Console Principal 3 Colunas */
+.voip-console-grid {
+  display: grid;
+  grid-template-columns: 310px minmax(0, 1fr) 280px;
+  gap: 0.9rem;
+  align-items: start;
+}
+
+@media (max-width: 1120px) {
+  .voip-console-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+  .voip-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .voip-console-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.voip-panel {
+  background: rgba(18, 22, 30, 0.94);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 14px;
+  padding: 0.95rem;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.voip-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.voip-panel-title {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Inputs 100% Dark (nunca fundo branco!) */
+.voip-input,
+.voip-select {
+  width: 100%;
+  background: #0b0f17 !important;
+  color: var(--text) !important;
+  border: 1px solid rgba(148, 163, 184, 0.22) !important;
+  border-radius: 9px;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.82rem;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.voip-input::placeholder {
+  color: rgba(148, 163, 184, 0.55);
+}
+
+.voip-input:focus,
+.voip-select:focus {
+  border-color: var(--primary) !important;
+  box-shadow: 0 0 0 2px rgba(163, 230, 53, 0.16);
+}
+
+/* Card de Chamada Tocando na Fila */
+@keyframes voipRingGlow {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.35); }
+  50% { box-shadow: 0 0 0 6px rgba(245, 158, 11, 0); }
+}
+
+.voip-ring-card {
+  padding: 0.8rem;
+  border-radius: 11px;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.12), rgba(15, 23, 42, 0.85));
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  animation: voipRingGlow 1.5s infinite;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+/* Stage de Chamada Ativa */
+.voip-stage-active {
+  border-color: rgba(16, 185, 129, 0.4);
+  background:
+    radial-gradient(circle at top right, rgba(16, 185, 129, 0.09), transparent 55%),
+    rgba(18, 22, 30, 0.96);
+}
+
+.voip-voice-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1.1rem;
+  border-radius: 12px;
+  background: rgba(11, 15, 23, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.voip-avatar-ring {
+  width: 54px;
+  height: 54px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.22), rgba(59, 130, 246, 0.2));
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  color: #34d399;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.voip-timer-big {
+  font-size: 1.75rem;
+  font-weight: 800;
+  font-family: monospace;
+  font-variant-numeric: tabular-nums;
+  color: #34d399;
+  letter-spacing: 0.04em;
+  line-height: 1;
+}
+
+/* Ondas de Áudio Animadas */
+@keyframes voipWave {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
+}
+
+.voip-eq {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+}
+
+.voip-eq span {
+  width: 3px;
+  height: 100%;
+  border-radius: 3px;
+  background: #34d399;
+  transform-origin: center;
+  animation: voipWave 0.9s ease-in-out infinite;
+}
+
+.voip-eq span:nth-child(2) { animation-delay: 0.15s; }
+.voip-eq span:nth-child(3) { animation-delay: 0.3s; }
+.voip-eq span:nth-child(4) { animation-delay: 0.45s; }
+.voip-eq span:nth-child(5) { animation-delay: 0.2s; }
+
+.voip-eq.muted span {
+  animation: none;
+  transform: scaleY(0.2);
+  background: #f59e0b;
+}
+
+/* Botões de Ação do Console */
+.voip-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.55rem;
+}
+
+.voip-action-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0.65rem 0.5rem;
+  border-radius: 11px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--text);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.voip-action-btn:hover:not(:disabled) {
+  border-color: var(--primary);
+  background: rgba(163, 230, 53, 0.08);
+  transform: translateY(-1px);
+}
+
+.voip-action-btn.is-active {
+  border-color: rgba(245, 158, 11, 0.65);
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+}
+
+.voip-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Teclado 3x4 Profissional */
+.voip-dial-display {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.voip-dial-input {
+  text-align: center;
+  font-family: monospace;
+  font-size: 1.05rem !important;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 0.55rem 0.65rem !important;
+}
+
+.voip-keypad {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.5rem;
+  max-width: 222px;
+  width: 100%;
+  margin: 0.15rem auto;
+}
+
+.voip-key {
+  aspect-ratio: 1 / 1;
+  border-radius: 14px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: linear-gradient(180deg, rgba(28, 35, 48, 0.95), rgba(16, 21, 30, 0.95));
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.12s ease;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.voip-key:hover {
+  border-color: var(--primary);
+  background: rgba(163, 230, 53, 0.12);
+  transform: translateY(-1px);
+}
+
+.voip-key:active,
+.voip-key.is-pressed {
+  transform: scale(0.94);
+  border-color: var(--primary);
+  background: rgba(163, 230, 53, 0.22);
+  box-shadow: 0 0 12px rgba(163, 230, 53, 0.25);
+}
+
+.voip-key-digit {
+  font-size: 1.1rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.voip-key-sub {
+  font-size: 0.58rem;
+  color: var(--muted);
+  letter-spacing: 0.08em;
+  margin-top: 3px;
+}
+
+.voip-dial-btn {
+  width: 100%;
+  max-width: 222px;
+  margin: 0.2rem auto 0;
+  padding: 0.65rem 1rem;
+  border-radius: 12px;
+  border: none;
+  background: linear-gradient(135deg, #10b981, #059669);
+  color: #fff;
+  font-weight: 700;
+  font-size: 0.84rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(16, 185, 129, 0.32);
+  transition: all 0.15s ease;
+}
+
+.voip-dial-btn:hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+/* ============================================================================
+   Popup Flutuante no Canto Inferior Direito (perto do relógio do Windows)
+   ============================================================================ */
+@keyframes voipPopupSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(24px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.voip-corner-stack {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  width: 345px;
+  max-width: calc(100vw - 24px);
+  pointer-events: none;
+}
+
+.voip-corner-popup {
+  pointer-events: auto;
+  background: linear-gradient(160deg, rgba(22, 28, 39, 0.98), rgba(11, 15, 23, 0.98));
+  border: 1px solid rgba(245, 158, 11, 0.65);
+  border-radius: 14px;
+  padding: 0.9rem 1rem;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(245, 158, 11, 0.2);
+  animation: voipPopupSlideUp 0.25s cubic-bezier(0.16, 1, 0.3, 1), voipRingGlow 1.5s infinite;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  backdrop-filter: blur(12px);
+}
+
+.voip-corner-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.voip-corner-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #fbbf24;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.voip-corner-timer {
+  font-family: monospace;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.16);
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.voip-corner-body {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.voip-corner-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: rgba(245, 158, 11, 0.18);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fbbf24;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.voip-corner-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.15rem;
+}
+
+.voip-corner-answer {
+  flex: 1;
+  border: none;
+  border-radius: 10px;
+  padding: 0.55rem 0.75rem;
+  background: linear-gradient(135deg, #10b981, #059669);
+  color: #fff;
+  font-weight: 700;
+  font-size: 0.8rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(16, 185, 129, 0.35);
+}
+
+.voip-corner-answer:hover {
+  filter: brightness(1.08);
+}
+
+.voip-corner-reject {
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  border-radius: 10px;
+  padding: 0.55rem 0.75rem;
+  background: rgba(239, 68, 68, 0.14);
+  color: #f87171;
+  font-weight: 600;
+  font-size: 0.78rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.voip-corner-reject:hover {
+  background: rgba(239, 68, 68, 0.24);
+}
