@@ -176,13 +176,13 @@
 
       <main class="canvas">
         <!-- ═══ DASHBOARD ═══ -->
-        <section id="tab-cockpit" style="display:flex; flex-direction:column; gap:1.1rem;">
+        <section id="tab-cockpit" class="section-stack">
           <div class="hero-row">
             <div>
               <div class="eyebrow">
                 <span id="heroDate">--</span>
                 <span>•</span>
-                <span class="c-ok" style="display:inline-flex; align-items:center; gap:0.35rem;"><span class="live-dot" style="width:6px;height:6px;"></span>Central Operacional Ativa</span>
+                <span class="c-ok eyebrow-ok"><span class="live-dot dot-sm"></span>Central Operacional Ativa</span>
               </div>
               <h1 id="heroGreeting" class="hero-title">Boa tarde, Admin</h1>
               <p id="heroSub" class="hero-sub">Carregando status da frota...</p>
@@ -248,7 +248,7 @@
                 </div>
               </div>
 
-              <div id="chartBox" style="margin-top:0.85rem;"></div>
+              <div id="chartBox" class="chart-wrap"></div>
 
               <div class="mini-kpis">
                 <div><span>Dispositivos gerenciados</span><strong id="kpiDevs">0</strong></div>
@@ -260,13 +260,13 @@
 
             <div class="live-card">
               <div class="live-top">
-                <span style="display:inline-flex; align-items:center; gap:0.45rem;"><span class="live-dot"></span>Live • Monitor</span>
-                <span class="mono" style="color:rgba(203,213,225,0.68);">HTTPS Pull</span>
+                <span class="eyebrow-ok"><span class="live-dot"></span>Live • Monitor</span>
+                <span class="mono live-proto">HTTPS Pull</span>
               </div>
               <div>
-                <div style="font-size:0.74rem; color:rgba(203,213,225,0.7);">Estações ativas agora</div>
+                <div class="live-label">Estações ativas agora</div>
                 <div id="liveBig" class="live-big">0 <span>online</span></div>
-                <div id="liveSub" style="font-size:0.72rem; color:rgba(203,213,225,0.65); margin-top:0.2rem;">Fila remota sincronizada</div>
+                <div id="liveSub" class="live-sub">Fila remota sincronizada</div>
               </div>
               <div id="liveFeed" class="live-feed"></div>
             </div>
@@ -274,14 +274,14 @@
         </section>
 
         <!-- ═══ DISPOSITIVOS REMOTOS ═══ -->
-        <section id="tab-remote" class="hidden" style="display:flex; flex-direction:column; gap:1rem;">
+        <section id="tab-remote" class="hidden section-stack-sm">
           <div class="page-head">
             <div>
               <h2>Provisionamento Remoto de Dispositivos</h2>
               <p>Adicione faciais, controladoras e VPNs em qualquer cliente sem abrir portas no roteador</p>
             </div>
             <div class="head-actions">
-              <select id="remoteClientSel" style="width:auto; min-width:230px; border-radius:999px; font-weight:700;"></select>
+              <select id="remoteClientSel" class="remote-sel"></select>
               <button type="button" id="btnNewRemoteCondo" class="btn">+ Novo Condomínio</button>
               <button type="button" id="btnNewRemoteDev" class="btn btn-accent">+ Adicionar Dispositivo</button>
             </div>
@@ -294,13 +294,13 @@
           </div>
 
           <div class="split-remote">
-            <div id="remoteInventory" style="display:flex; flex-direction:column; gap:0.85rem;"></div>
+            <div id="remoteInventory" class="section-stack-sm"></div>
 
-            <div class="panel" style="display:flex; flex-direction:column; gap:0.75rem;">
-              <div class="page-head" style="padding-bottom:0.65rem; border-bottom:1px solid var(--line);">
+            <div class="panel panel-stack">
+              <div class="page-head queue-head">
                 <div>
-                  <h3 style="margin:0; font-size:0.95rem;">Fila de Comandos</h3>
-                  <p style="margin:0; font-size:0.72rem;" class="muted">Entrega assinada em Ed25519</p>
+                  <h3 class="panel-title-sm">Fila de Comandos</h3>
+                  <p class="panel-sub-sm">Entrega assinada em Ed25519</p>
                 </div>
                 <button type="button" id="btnRefreshRemote" class="btn btn-sm btn-soft">Atualizar</button>
               </div>
@@ -310,7 +310,7 @@
         </section>
 
         <!-- ═══ CLIENTES & LICENÇAS ═══ -->
-        <section id="tab-clients" class="hidden" style="display:flex; flex-direction:column; gap:1rem;">
+        <section id="tab-clients" class="hidden section-stack-sm">
           <div class="page-head">
             <div>
               <h2>Clientes &amp; Privilégios</h2>
@@ -338,7 +338,7 @@
         </section>
 
         <!-- ═══ METAS & PLANOS ═══ -->
-        <section id="tab-plans" class="hidden" style="display:flex; flex-direction:column; gap:1rem;">
+        <section id="tab-plans" class="hidden section-stack-sm">
           <div class="page-head">
             <div>
               <h2>Metas &amp; Planos</h2>
@@ -350,14 +350,14 @@
         </section>
 
         <!-- ═══ AUDITORIA ═══ -->
-        <section id="tab-audit" class="hidden" style="display:flex; flex-direction:column; gap:1rem;">
+        <section id="tab-audit" class="hidden section-stack-sm">
           <div class="page-head">
             <div>
               <h2>Segurança &amp; Auditoria</h2>
               <p>Log completo de acessos, brute-force bloqueados e provisionamentos remotos</p>
             </div>
             <div class="head-actions">
-              <input id="auditSearch" type="search" placeholder="Buscar evento, alvo ou IP..." style="width:220px;" />
+              <input id="auditSearch" type="search" placeholder="Buscar evento, alvo ou IP..." class="audit-input" />
               <div class="seg" role="group">
                 <button type="button" data-sev="all" class="active">Todos</button>
                 <button type="button" data-sev="critical">Críticos</button>
@@ -366,7 +366,7 @@
               </div>
             </div>
           </div>
-          <div class="panel" style="padding:0; overflow:hidden;">
+          <div class="panel panel-flush">
             <div class="table-wrap">
               <table>
                 <thead>
@@ -387,7 +387,7 @@
         </section>
 
         <!-- ═══ INFRA & BACKUPS ═══ -->
-        <section id="tab-infra" class="hidden" style="display:flex; flex-direction:column; gap:1rem;">
+        <section id="tab-infra" class="hidden section-stack-sm">
           <div class="page-head">
             <div>
               <h2>Ed25519 &amp; Backups</h2>
@@ -398,40 +398,40 @@
           <div class="infra-grid">
             <div class="panel">
               <div class="eyebrow">Assinatura</div>
-              <div style="font-size:1.1rem; font-weight:800; margin-top:0.25rem;">Ed25519 • Assimétrica</div>
-              <div class="muted" style="font-size:0.74rem; margin-top:0.15rem;" id="infraGrace">Tolerância offline: 3 dias</div>
+              <div class="infra-val">Ed25519 • Assimétrica</div>
+              <div class="infra-sub" id="infraGrace">Tolerância offline: 3 dias</div>
             </div>
             <div class="panel">
               <div class="eyebrow">Versão do Servidor</div>
-              <div style="font-size:1.1rem; font-weight:800; margin-top:0.25rem;" id="infraVersion">v3.0.0</div>
-              <div class="muted" style="font-size:0.74rem; margin-top:0.15rem;" id="infraUptime">Uptime --</div>
+              <div class="infra-val" id="infraVersion">v3.0.0</div>
+              <div class="infra-sub" id="infraUptime">Uptime --</div>
             </div>
             <div class="panel">
               <div class="eyebrow">Proteção</div>
-              <div style="font-size:1.1rem; font-weight:800; margin-top:0.25rem;">CSP Estrita • Anti Brute-Force</div>
-              <div class="muted" style="font-size:0.74rem; margin-top:0.15rem;">Sessão 24h com revogação real</div>
+              <div class="infra-val">CSP Estrita • Anti Brute-Force</div>
+              <div class="infra-sub">Sessão 24h com revogação real</div>
             </div>
           </div>
 
           <div class="infra-cols">
-            <div class="panel" style="display:flex; flex-direction:column; gap:0.75rem;">
+            <div class="panel panel-stack">
               <div class="page-head">
-                <h3 style="margin:0; font-size:0.95rem;">Chave Pública Ed25519</h3>
+                <h3 class="panel-title-sm">Chave Pública Ed25519</h3>
                 <button type="button" id="btnCopyPub" class="btn btn-sm btn-accent">Copiar Chave</button>
               </div>
               <textarea id="pubKeyText" rows="5" readonly class="code-box"></textarea>
               <div class="page-head">
-                <h3 style="margin:0; font-size:0.86rem;">Snippet .env</h3>
+                <h3 class="panel-title-sm">Snippet .env</h3>
                 <button type="button" id="btnCopyEnv" class="btn btn-sm">Copiar snippet</button>
               </div>
               <textarea id="envSnippet" rows="3" readonly class="code-box"></textarea>
             </div>
 
-            <div class="panel" style="display:flex; flex-direction:column; gap:0.75rem;">
+            <div class="panel panel-stack">
               <div class="page-head">
                 <div>
-                  <h3 style="margin:0; font-size:0.95rem;">Backups Automáticos</h3>
-                  <p style="margin:0; font-size:0.72rem;" class="muted">Retenção de 14 dias (mín. 5 cópias)</p>
+                  <h3 class="panel-title-sm">Backups Automáticos</h3>
+                  <p class="panel-sub-sm">Retenção de 14 dias (mín. 5 cópias)</p>
                 </div>
                 <div class="head-actions">
                   <button type="button" id="btnRunBackup" class="btn btn-sm btn-accent">Gerar agora</button>

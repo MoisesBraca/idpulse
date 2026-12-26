@@ -396,7 +396,7 @@
       liveItems.push(`
         <button type="button" class="live-item" data-open-cli="${l.id}">
           <div class="truncate"><strong class="truncate">${esc(l.clientName)}</strong><small class="truncate">${esc(l.lastHostname || "--")} ${l.lastVersion ? `• v${esc(l.lastVersion)}` : ""}</small></div>
-          <span class="mono" style="font-size:0.7rem; color:rgba(226,232,240,0.8);">${esc(isOnlineNow(l) ? "LIVE" : fmtRel(l.lastSeenAt))}</span>
+          <span class="mono live-meta">${esc(isOnlineNow(l) ? "LIVE" : fmtRel(l.lastSeenAt))}</span>
         </button>
       `);
     }
@@ -437,11 +437,11 @@
       $("remoteInventory").innerHTML = condos.map((cd) => {
         const list = devsByCondo.get(Number(cd.id)) || [];
         return `
-          <div class="panel" style="padding:0; overflow:hidden;">
-            <div style="padding:0.85rem 1.05rem; border-bottom:1px solid var(--line); display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.5rem;">
+          <div class="panel condo-panel">
+            <div class="condo-head">
               <div>
-                <div style="font-weight:800; font-size:0.9rem;">${esc(cd.name)}</div>
-                <div class="muted" style="font-size:0.72rem;">${esc(cd.partner || "Próprio")} • ${list.length} dispositivo(s)</div>
+                <div class="condo-title">${esc(cd.name)}</div>
+                <div class="condo-sub">${esc(cd.partner || "Próprio")} • ${list.length} dispositivo(s)</div>
               </div>
               <button type="button" class="btn btn-sm btn-soft" data-add-in-condo="${cd.id}">+ Add neste cond.</button>
             </div>
@@ -455,18 +455,18 @@
                       <th>Endereço</th>
                       <th>Ramal</th>
                       <th>Status</th>
-                      <th style="text-align:right;">Ação</th>
+                      <th class="text-right">Ação</th>
                     </tr>
                   </thead>
                   <tbody>
                     ${list.map((d) => `
                       <tr>
-                        <td><strong>${esc(d.name)}</strong>${d.rtsp_url ? ` <span class="badge b-accent" style="margin-left:0.25rem;">RTSP</span>` : ""}</td>
+                        <td><strong>${esc(d.name)}</strong>${d.rtsp_url ? ` <span class="badge b-accent">RTSP</span>` : ""}</td>
                         <td><span class="badge ${d.type === "vpn" ? "b-info" : d.type === "controladora" ? "b-warn" : "b-accent"}">${esc(d.type)}</span></td>
                         <td class="mono muted">${esc(d.ip)}${d.port && d.port !== "0" ? `:${esc(d.port)}` : ""}</td>
                         <td class="mono">${esc(d.sip_ramal || "--")}</td>
                         <td><span class="badge ${d.status === "online" ? "b-ok" : "b-muted"}">${esc(d.status || "checking")}</span></td>
-                        <td style="text-align:right;">
+                        <td class="text-right">
                           <button type="button" class="btn btn-sm btn-err" data-del-dev="${d.id}" data-dev-name="${esc(d.name)}">Remover</button>
                         </td>
                       </tr>
@@ -474,7 +474,7 @@
                   </tbody>
                 </table>
               </div>
-            ` : `<div class="empty" style="padding:1.25rem;">Nenhum dispositivo neste condomínio.</div>`}
+            ` : `<div class="empty">Nenhum dispositivo neste condomínio.</div>`}
           </div>
         `;
       }).join("");
@@ -492,15 +492,15 @@
           return `
             <div class="subpanel q-card">
               <div class="q-top">
-                <span class="mono" style="font-weight:700; font-size:0.72rem; color:var(--accent-soft-ink);">${esc(cmd.commandUid)}</span>
+                <span class="mono q-uid">${esc(cmd.commandUid)}</span>
                 ${stBadge}
               </div>
-              <div style="font-weight:700; font-size:0.8rem;">${esc(target)}</div>
-              <div class="muted" style="font-size:0.72rem;">${esc(cmd.action)}${cmd.resultMessage ? ` • ${esc(cmd.resultMessage)}` : ""}</div>
+              <div class="q-target">${esc(target)}</div>
+              <div class="q-meta">${esc(cmd.action)}${cmd.resultMessage ? ` • ${esc(cmd.resultMessage)}` : ""}</div>
               <div class="q-foot">
                 <span>${esc(cmd.signature)}</span>
                 <span>${cmd.status === "pending"
-                  ? `<button type="button" class="btn btn-sm btn-err" data-cancel-cmd="${esc(cmd.commandUid)}" style="padding:0.12rem 0.45rem; font-size:0.66rem;">Cancelar</button>`
+                  ? `<button type="button" class="btn btn-sm btn-err btn-xs" data-cancel-cmd="${esc(cmd.commandUid)}">Cancelar</button>`
                   : esc(fmtRel(cmd.ackedAt || cmd.issuedAt))}</span>
               </div>
             </div>
@@ -520,7 +520,7 @@
     $("clientList").innerHTML = list.length
       ? list.map((l) => `
           <button type="button" class="cli-row ${l.id === selClientId ? "active" : ""}" data-sel-cli="${l.id}">
-            <div style="display:flex; align-items:center; gap:0.65rem; min-width:0;">
+            <div class="cli-row-left">
               <div class="ava">${esc(inits(l.clientName))}</div>
               <div class="cli-meta">
                 <strong class="truncate">${esc(l.clientName)}</strong>
@@ -542,9 +542,9 @@
     let tabBody = "";
     if (inspTab === "features") {
       tabBody = `
-        <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.5rem;">
-          <span class="muted" style="font-size:0.74rem;">Aplicar preset de plano:</span>
-          <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
+        <div class="row-between">
+          <span class="lbl-sm">Aplicar preset de plano:</span>
+          <div class="row-inline">
             <button type="button" class="btn btn-sm btn-soft" data-apply-preset="basic">Básico</button>
             <button type="button" class="btn btn-sm btn-soft" data-apply-preset="pro">Pro</button>
             <button type="button" class="btn btn-sm btn-accent" data-apply-preset="enterprise">Enterprise</button>
@@ -564,22 +564,23 @@
             `;
           }).join("")}
         </div>
-        <div style="display:flex; justify-content:flex-end;">
+        <div class="row-between">
+          <span class="lbl-sm">Os módulos entram em vigor em até 30s no cliente.</span>
           <button type="button" id="btnSaveFeats" class="btn btn-accent">Salvar Privilégios</button>
         </div>
       `;
     } else if (inspTab === "status") {
       const previewHtml = c.status === "disabled"
         ? `<div class="preview-block">
-            <div style="font-weight:800; font-size:0.92rem; margin-bottom:0.35rem;">Acesso Bloqueado — ID Pulse</div>
-            <div style="font-size:0.78rem; color:rgba(226,232,240,0.8);">${esc(c.message || "Licença desativada pelo administrador.")}</div>
+            <div class="preview-block-title">Acesso Bloqueado — ID Pulse</div>
+            <div class="preview-block-msg">${esc(c.message || "Licença desativada pelo administrador.")}</div>
           </div>`
         : c.status === "warning"
           ? `<div class="preview-box">
               <div class="preview-warn-bar">Aviso: ${esc(c.message || "Mensagem da central de licenças.")}</div>
-              <div class="subpanel muted" style="padding:0.75rem; border:none; border-radius:0; font-size:0.74rem;">O cliente continua operando normalmente com esta faixa fixa no topo do ID Pulse.</div>
+              <div class="preview-body">O cliente continua operando normalmente com esta faixa fixa no topo do ID Pulse.</div>
             </div>`
-          : `<div class="subpanel" style="padding:0.85rem; display:flex; align-items:center; gap:0.6rem; font-size:0.78rem;"><span class="live-dot"></span><span><strong>Licença ativa:</strong> nenhuma faixa ou bloqueio aparece no cliente.</span></div>`;
+          : `<div class="preview-ok"><span class="live-dot"></span><span><strong>Licença ativa:</strong> nenhuma faixa ou bloqueio aparece no cliente.</span></div>`;
 
       tabBody = `
         <div class="grid-3">
@@ -587,19 +588,19 @@
             `<button type="button" class="btn ${c.status === st ? "btn-accent" : ""}" data-quick-status="${st}">${lbl}</button>`
           ).join("")}
         </div>
-        <div class="field" style="margin-bottom:0;">
+        <div class="field field-last">
           <label for="inpInspMsg">Mensagem personalizada</label>
-          <div style="display:flex; gap:0.45rem;">
+          <div class="msg-row">
             <input id="inpInspMsg" value="${esc(c.message || "")}" placeholder="Ex: Mensalidade em aberto" />
             <button type="button" id="btnSaveMsg" class="btn btn-soft">Salvar</button>
           </div>
         </div>
         <div>
-          <div class="muted" style="font-size:0.72rem; font-weight:600; margin-bottom:0.35rem;">Preview ao vivo no ID Pulse do cliente</div>
+          <div class="lbl-sm lbl-mb">Preview ao vivo no ID Pulse do cliente</div>
           ${previewHtml}
         </div>
-        <div style="display:flex; flex-wrap:wrap; gap:0.4rem; align-items:center;">
-          <span class="muted" style="font-size:0.72rem;">Validade (${esc(fmtDateBr(c.expiresAt))}):</span>
+        <div class="row-inline">
+          <span class="lbl-sm">Validade (${esc(fmtDateBr(c.expiresAt))}):</span>
           <button type="button" class="btn btn-sm btn-ok" data-ext-days="30">+30d</button>
           <button type="button" class="btn btn-sm" data-ext-days="90">+90d</button>
           <button type="button" class="btn btn-sm" data-ext-days="365">+1 ano</button>
@@ -608,30 +609,30 @@
       `;
     } else {
       tabBody = `
-        <div class="grid-2" style="font-size:0.76rem;">
-          <div class="subpanel" style="padding:0.7rem;"><div class="muted">Hostname</div><div class="mono" style="font-weight:700;">${esc(c.lastHostname || "--")}</div></div>
-          <div class="subpanel" style="padding:0.7rem;"><div class="muted">IP Remoto</div><div class="mono" style="font-weight:700;">${esc(c.lastIp || "--")}</div></div>
-          <div class="subpanel" style="padding:0.7rem;"><div class="muted">Versão</div><div class="mono" style="font-weight:700;">${c.lastVersion ? `v${esc(c.lastVersion)}` : "--"}</div></div>
-          <div class="subpanel" style="padding:0.7rem;"><div class="muted">Último Acesso</div><div style="font-weight:700;">${esc(fmtDateTime(c.lastSeenAt))}</div></div>
+        <div class="grid-2">
+          <div class="subpanel tel-card"><div class="tel-lbl">Hostname</div><div class="mono tel-val">${esc(c.lastHostname || "--")}</div></div>
+          <div class="subpanel tel-card"><div class="tel-lbl">IP Remoto</div><div class="mono tel-val">${esc(c.lastIp || "--")}</div></div>
+          <div class="subpanel tel-card"><div class="tel-lbl">Versão</div><div class="mono tel-val">${c.lastVersion ? `v${esc(c.lastVersion)}` : "--"}</div></div>
+          <div class="subpanel tel-card"><div class="tel-lbl">Último Acesso</div><div class="tel-val">${esc(fmtDateTime(c.lastSeenAt))}</div></div>
         </div>
-        <div class="subpanel" style="padding:0.8rem; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.5rem;">
+        <div class="subpanel kv-card">
           <div>
-            <div class="muted" style="font-size:0.7rem; font-weight:600;">Chave de Licença</div>
-            <div class="mono" style="font-weight:800; color:var(--accent-soft-ink);">${esc(c.licenseKey)}</div>
+            <div class="kv-lbl">Chave de Licença</div>
+            <div class="mono kv-key">${esc(c.licenseKey)}</div>
           </div>
-          <div style="display:flex; gap:0.4rem;">
+          <div class="row-inline">
             <button type="button" class="btn btn-sm" data-copy-key="${esc(c.licenseKey)}">Copiar</button>
             <button type="button" class="btn btn-sm btn-warn" data-regen-key="${c.id}">Regenerar</button>
           </div>
         </div>
-        <div class="subpanel" style="padding:0.8rem; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.5rem;">
+        <div class="subpanel kv-card">
           <div>
-            <div class="muted" style="font-size:0.7rem; font-weight:600;">Machine ID</div>
-            <div class="mono" style="font-weight:700; font-size:0.75rem;">${esc(c.machineId || "Aguardando 1ª ativação")}</div>
+            <div class="kv-lbl">Machine ID</div>
+            <div class="mono kv-machine">${esc(c.machineId || "Aguardando 1ª ativação")}</div>
           </div>
           <button type="button" class="btn btn-sm btn-soft" data-reset-pc="${c.id}">Liberar troca de PC</button>
         </div>
-        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:0.5rem;">
+        <div class="insp-footer">
           <button type="button" class="btn btn-sm" data-edit-lic="${c.id}">Editar dados / MRR</button>
           <button type="button" class="btn btn-sm btn-err" data-del-lic="${c.id}">Excluir licença</button>
         </div>
@@ -640,24 +641,24 @@
 
     insp.innerHTML = `
       <div class="insp-head">
-        <div style="display:flex; align-items:center; gap:0.75rem; min-width:0;">
+        <div class="insp-id">
           <div class="ava lg">${esc(inits(c.clientName))}</div>
-          <div style="min-width:0;">
-            <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap;">
-              <strong style="font-size:1.02rem;">${esc(c.clientName)}</strong>
+          <div class="truncate">
+            <div class="insp-title-row">
+              <strong class="insp-name">${esc(c.clientName)}</strong>
               ${statusBadge(c.status)}
             </div>
-            <div class="muted" style="font-size:0.74rem;">${esc(c.product)} • R$ ${esc(c.monthlyPrice || 0)}/mês • ${esc(c.inventorySummary?.devices || 0)} dispositivo(s)</div>
+            <div class="insp-sub">${esc(c.product)} • R$ ${esc(c.monthlyPrice || 0)}/mês • ${esc(c.inventorySummary?.devices || 0)} dispositivo(s)</div>
           </div>
         </div>
         <button type="button" class="btn btn-accent btn-sm" data-go-remote="${c.id}">Dispositivos Remotos</button>
       </div>
-      <div class="seg" style="margin-bottom:0.9rem;">
+      <div class="seg insp-tabs">
         <button type="button" data-it="features" class="${inspTab === "features" ? "active" : ""}">Privilégios</button>
         <button type="button" data-it="status" class="${inspTab === "status" ? "active" : ""}">Status &amp; Preview</button>
         <button type="button" data-it="key" class="${inspTab === "key" ? "active" : ""}">Telemetria &amp; Chave</button>
       </div>
-      <div style="display:flex; flex-direction:column; gap:0.85rem;">${tabBody}</div>
+      <div class="insp-stack">${tabBody}</div>
     `;
   }
 
@@ -692,17 +693,17 @@
 
     $("plansGrid").innerHTML = Object.entries(PLANS).map(([key, p]) => `
       <div class="panel plan-card">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <strong style="font-size:1.05rem;">${esc(p.name)}</strong>
+        <div class="row-between">
+          <strong class="plan-title">${esc(p.name)}</strong>
           ${key === "pro" ? `<span class="badge b-accent">Mais usado</span>` : ""}
         </div>
-        <div class="muted" style="font-size:0.76rem;">${esc(p.desc)}</div>
+        <div class="lbl-sm">${esc(p.desc)}</div>
         <div class="plan-price">R$ ${p.price}<span> /mês</span></div>
-        <div class="muted" style="font-size:0.74rem; padding:0.45rem 0; border-top:1px solid var(--line); border-bottom:1px solid var(--line);">
+        <div class="plan-limits">
           ${p.maxCondos || "Ilimitados"} cond. • ${p.maxUsers || "Ilimitados"} usuários
         </div>
         <div class="plan-feats">
-          ${FEATURES.filter((f) => p.features[f.key]).map((f) => `<div class="plan-feat-row"><span style="color:var(--accent-soft-ink); font-weight:800;">+</span><span>${esc(f.label)}</span></div>`).join("")}
+          ${FEATURES.filter((f) => p.features[f.key]).map((f) => `<div class="plan-feat-row"><span class="plan-plus">+</span><span>${esc(f.label)}</span></div>`).join("")}
         </div>
         <button type="button" class="btn ${key === "pro" ? "btn-accent" : "btn-soft"} btn-full" data-new-plan="${key}">Emitir neste plano</button>
       </div>
@@ -724,7 +725,7 @@
           const sLbl = sev === "critical" ? "Crítico" : sev === "warning" ? "Aviso" : "Info";
           return `
             <tr>
-              <td class="mono muted" style="white-space:nowrap;">${esc(fmtDateTime(r.created_at))}</td>
+              <td class="mono muted nowrap">${esc(fmtDateTime(r.created_at))}</td>
               <td><span class="badge ${sCls}">${sLbl}</span></td>
               <td class="mono" style="font-weight:700;">${esc(r.action)}</td>
               <td>${esc(r.actor)}</td>
@@ -748,7 +749,7 @@
     $("backupsList").innerHTML = backups.length
       ? backups.map((b) => `
           <div class="subpanel bkp-row">
-            <div class="truncate"><div class="mono" style="font-weight:700; font-size:0.75rem;">${esc(b.filename)}</div><div class="muted" style="font-size:0.68rem;">${esc(fmtDateTime(b.createdAt))}</div></div>
+            <div class="truncate"><div class="mono bkp-name">${esc(b.filename)}</div><div class="bkp-date">${esc(fmtDateTime(b.createdAt))}</div></div>
             <span class="badge b-accent mono">${esc(b.sizeKb)} KB</span>
           </div>
         `).join("")
