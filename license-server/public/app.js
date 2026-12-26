@@ -632,6 +632,20 @@
           </div>
           <button type="button" class="btn btn-sm btn-soft" data-reset-pc="${c.id}">Liberar troca de PC</button>
         </div>
+        <div class="subpanel kv-card">
+          <div>
+            <div class="kv-lbl">Relay Mobile (App sem Tailscale)</div>
+            <div class="row-inline">
+              <span class="badge ${c.relayOnline ? "badge-ok" : "badge-warn"}">${c.relayOnline ? "WSS Online" : "WSS Offline"}</span>
+              <span class="badge ${c.mobileRelayEnabled !== false ? "badge-info" : "badge-err"}">${c.mobileRelayEnabled !== false ? "Liberado" : "Bloqueado"}</span>
+              ${c.relaySlug ? `<span class="mono muted">${esc(c.relaySlug)}</span>` : ""}
+            </div>
+          </div>
+          <div class="row-inline">
+            <button type="button" class="btn btn-sm" data-copy-app="1">Copiar Link do App</button>
+            <button type="button" class="btn btn-sm ${c.mobileRelayEnabled !== false ? "btn-err" : "btn-soft"}" data-toggle-relay="${c.id}" data-relay-next="${c.mobileRelayEnabled !== false ? "false" : "true"}">${c.mobileRelayEnabled !== false ? "Bloquear Relay" : "Liberar Relay"}</button>
+          </div>
+        </div>
         <div class="insp-footer">
           <button type="button" class="btn btn-sm" data-edit-lic="${c.id}">Editar dados / MRR</button>
           <button type="button" class="btn btn-sm btn-err" data-del-lic="${c.id}">Excluir licença</button>
@@ -1005,6 +1019,27 @@
       if (extBtn && c) {
         const res = await api(`/api/admin/licenses/${c.id}/extend`, { method: "POST", body: JSON.stringify({ days: Number(extBtn.dataset.extDays) }) });
         toast(`Validade: ${fmtDateBr(res.license.expiresAt)}`);
+        await loadAll();
+        return;
+      }
+      const copyApp = e.target.closest("[data-copy-app]");
+      if (copyApp) {
+        const link = "https://painel.taild919a9.ts.net/api/license/app/";
+        try { await navigator.clipboard.writeText(link); toast("Link do App copiado!"); } catch { toast(link); }
+        return;
+      }
+      const toggleRelay = e.target.closest("[data-toggle-relay]");
+      if (toggleRelay) {
+        const enable = toggleRelay.dataset.relayNext === "true";
+        const ok = await askConfirm(
+          enable ? "Liberar Relay Mobile" : "Bloquear Relay Mobile",
+          enable ? "Permitir que o app mobile acesse esta base via túnel WSS?" : "Desconectar o túnel WSS imediatamente e bloquear o acesso mobile a esta base?",
+          enable ? "Liberar Relay" : "Bloquear Relay",
+          !enable
+        );
+        if (!ok) return;
+        await api(`/api/admin/licenses/${toggleRelay.dataset.toggleRelay}/relay`, { method: "PATCH", body: JSON.stringify({ enabled: enable }) });
+        toast(enable ? "Relay Mobile liberado!" : "Relay Mobile bloqueado!", enable ? "ok" : "warn");
         await loadAll();
         return;
       }

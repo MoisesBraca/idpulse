@@ -18,6 +18,8 @@ import {
   setCachedSnapshot,
   normalizeBaseUrl,
   applyPairingFromLocation,
+  isCloudRelayHosted,
+  isRelayUrl,
 } from "./lib/storage";
 import { apiRequest, setUnauthorizedHandler } from "./lib/api";
 import LoginScreen from "./components/LoginScreen";
@@ -58,9 +60,10 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [connectionState, setConnectionState] = useState({
     online: false,
+    relayBlocked: false,
     latencyMs: null,
-    label: "Tailscale",
-    kind: "tailscale",
+    label: isCloudRelayHosted() ? "Relay HTTPS" : "Tailscale",
+    kind: isCloudRelayHosted() ? "relay" : "tailscale",
   });
 
   const [toast, setToast] = useState(null);
@@ -99,8 +102,9 @@ export default function App() {
   const fetchData = useCallback(async () => {
     if (!token || !serverUrl) return;
     setRefreshing(true);
-    const profKind = activeProfile?.kind || (serverUrl.includes("100.") ? "tailscale" : "lan");
-    const profLabel = profKind === "lan" ? "Wi-Fi Local" : profKind === "tunnel" ? "Tunnel" : "Tailscale";
+    const inRelay = isCloudRelayHosted() || isRelayUrl(serverUrl);
+    const profKind = inRelay ? "relay" : activeProfile?.kind || (serverUrl.includes("100.") ? "tailscale" : "lan");
+    const profLabel = inRelay ? "Relay HTTPS" : profKind === "lan" ? "Wi-Fi Local" : profKind === "tunnel" ? "Tunnel" : "Tailscale";
     try {
       const { data, latencyMs } = await apiRequest("/api/data");
       setCondos(Array.isArray(data?.condos) ? data.condos : []);
@@ -110,14 +114,24 @@ export default function App() {
       setCachedSnapshot(data);
       setConnectionState({
         online: true,
+        relayBlocked: false,
         latencyMs,
         label: profLabel,
         kind: profKind,
       });
     } catch (err) {
-      if (err?.isNetwork) {
+      if (err?.code === "RELAY_DISABLED") {
         setConnectionState({
           online: false,
+          relayBlocked: true,
+          latencyMs: null,
+          label: "Bloqueado",
+          kind: "relay",
+        });
+      } else if (err?.code === "BASE_OFFLINE" || err?.isNetwork) {
+        setConnectionState({
+          online: false,
+          relayBlocked: false,
           latencyMs: null,
           label: profLabel,
           kind: profKind,
@@ -207,6 +221,10 @@ export default function App() {
         <LoginScreen
           serverUrl={serverUrl}
           serverProfile={activeProfile}
+          onSelectRelayBase={(url) => {
+            setActiveServerUrl(url);
+            setServerUrl(url);
+          }}
           onOpenServerModal={() => setServerModalOpen(true)}
           onLoginSuccess={handleLoginSuccess}
           showToast={showToast}
@@ -215,10 +233,18 @@ export default function App() {
         <div className="app-shell">
           {!connectionState.online && (
             <div className="offline-banner">
-              <span>Sem túnel Tailscale — exibindo cache local</span>
-              <button type="button" onClick={() => setServerModalOpen(true)}>
-                Configurar
-              </button>
+              <span>
+                {connectionState.relayBlocked
+                  ? "Acesso Mobile Relay bloqueado pelo administrador"
+                  : connectionState.kind === "relay"
+                    ? "Base temporariamente offline — exibindo cache local"
+                    : "Sem túnel Tailscale — exibindo cache local"}
+              </span>
+              {!isCloudRelayHosted() && (
+                <button type="button" onClick={() => setServerModalOpen(true)}>
+                  Configurar
+                </button>
+              )}
             </div>
           )}
 

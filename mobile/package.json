@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --host --port 5174",
     "build": "vite build",
+    "build:central": "vite build && node -e \"const fs=require('fs'); fs.rmSync('../license-server/public/app',{recursive:true,force:true}); fs.cpSync('dist','../license-server/public/app',{recursive:true});\"",
     "preview": "vite preview --host",
     "cap:sync": "npx cap sync android"
   },

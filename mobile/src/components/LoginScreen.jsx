@@ -1,20 +1,25 @@
 import React, { useState, useEffect } from "react";
 import { Activity, Server, ShieldCheck, KeyRound, Eye, EyeOff, RefreshCw } from "lucide-react";
-import { apiRequest, pingServer } from "../lib/api";
+import { apiRequest, fetchRelayBases, pingServer } from "../lib/api";
+import { buildRelayBaseUrl, isCloudRelayHosted, isRelayUrl, setSavedRelaySlug } from "../lib/storage";
 
 export default function LoginScreen({
   serverUrl,
   serverProfile,
+  onSelectRelayBase,
   onOpenServerModal,
   onLoginSuccess,
   showToast,
 }) {
+  const relayMode = isCloudRelayHosted() || isRelayUrl(serverUrl);
+  const [relayBases, setRelayBases] = useState([]);
+  const [loadingBases, setLoadingBases] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPass, setShowPass] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [health, setHealth] = useState({ checked: false, ok: false, latencyMs: null });
+  const [health, setHealth] = useState({ checked: false, ok: false, baseOnline: true, latencyMs: null });
 
   // Troca obrigatória de senha
   const [pendingAuth, setPendingAuth] = useState(null);
@@ -23,12 +28,39 @@ export default function LoginScreen({
 
   async function checkHealth(url) {
     if (!url) {
-      setHealth({ checked: true, ok: false, latencyMs: null });
+      setHealth({ checked: true, ok: false, baseOnline: false, latencyMs: null });
       return;
     }
     const res = await pingServer(url);
-    setHealth({ checked: true, ok: res.ok, latencyMs: res.latencyMs, error: res.error });
+    setHealth({
+      checked: true,
+      ok: res.ok,
+      baseOnline: res.baseOnline !== false,
+      latencyMs: res.latencyMs,
+      error: res.error,
+    });
   }
+
+  useEffect(() => {
+    if (!isCloudRelayHosted()) return;
+    let active = true;
+    setLoadingBases(true);
+    fetchRelayBases()
+      .then((bases) => {
+        if (!active) return;
+        setRelayBases(bases);
+        if (bases.length > 0 && !serverUrl) {
+          const preferred = bases.find((b) => b.online) || bases[0];
+          const url = buildRelayBaseUrl(preferred.slug);
+          setSavedRelaySlug(preferred.slug);
+          onSelectRelayBase?.(url, preferred);
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingBases(false);
+      });
+    return () => { active = false; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     checkHealth(serverUrl);
@@ -97,9 +129,11 @@ export default function LoginScreen({
 
   const badgeClass = !health.checked
     ? "badge-muted"
-    : health.ok
-      ? "badge-success"
-      : "badge-danger";
+    : !health.ok
+      ? "badge-danger"
+      : !health.baseOnline
+        ? "badge-warning"
+        : "badge-success";
 
   return (
     <div className="login-wrap">
@@ -109,45 +143,95 @@ export default function LoginScreen({
         </div>
         <div>
           <h1 className="screen-title">ID Pulse Mobile</h1>
-          <p className="screen-subtitle">Operação em campo via Tailscale</p>
+          <p className="screen-subtitle">
+            {relayMode ? "Login Zero-Config • Sem Tailscale" : "Operação em campo via Tailscale"}
+          </p>
         </div>
       </div>
 
-      <button
-        type="button"
-        className="card"
-        onClick={onOpenServerModal}
-        style={{
-          textAlign: "left",
-          cursor: "pointer",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 10,
-          color: "inherit",
-          fontFamily: "inherit",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-          <Server size={18} style={{ color: "var(--primary)", flexShrink: 0 }} />
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 13, fontWeight: 600 }} className="truncate">
-              {serverProfile?.name || "Servidor ID Pulse"}
+      {isCloudRelayHosted() ? (
+        <div className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>Ponte Cloud Relay (HTTPS)</div>
+              <div className="mono muted truncate" style={{ fontSize: 12 }}>
+                {window.location.host}/api/license/app
+              </div>
             </div>
-            <div className="mono muted truncate" style={{ fontSize: 12 }}>
-              {serverUrl || "Não configurado"}
-            </div>
+            <span className={`badge ${badgeClass}`}>
+              <span
+                className={`dot ${
+                  !health.checked ? "dot-primary" : !health.ok ? "dot-danger" : !health.baseOnline ? "dot-warning" : "dot-success dot-live"
+                }`}
+              />
+              {!health.checked ? "..." : !health.ok ? "Offline" : !health.baseOnline ? "Base OFF" : `WSS • ${health.latencyMs}ms`}
+            </span>
+          </div>
+
+          <div className="field">
+            <label htmlFor="relay-base-select">Base / Empresa</label>
+            <select
+              id="relay-base-select"
+              className="select"
+              value={relayBases.find((b) => buildRelayBaseUrl(b.slug) === serverUrl)?.slug || ""}
+              onChange={(e) => {
+                const slug = e.target.value;
+                const chosen = relayBases.find((b) => b.slug === slug);
+                if (chosen) {
+                  setSavedRelaySlug(chosen.slug);
+                  onSelectRelayBase?.(buildRelayBaseUrl(chosen.slug), chosen);
+                }
+              }}
+            >
+              {loadingBases && <option value="">Carregando bases...</option>}
+              {!loadingBases && relayBases.length === 0 && (
+                <option value="">Nenhuma base com Relay liberado</option>
+              )}
+              {relayBases.map((b) => (
+                <option key={b.slug} value={b.slug}>
+                  {b.name}{b.hostname ? ` (${b.hostname})` : ""} • {b.online ? "Online" : "Offline"}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
-        <span className={`badge ${badgeClass}`}>
-          <span
-            className={`dot ${
-              !health.checked ? "dot-primary" : health.ok ? "dot-success dot-live" : "dot-danger"
-            }`}
-          />
-          {!health.checked ? "..." : health.ok ? `${health.latencyMs}ms` : "Offline"}
-        </span>
-      </button>
+      ) : (
+        <button
+          type="button"
+          className="card"
+          onClick={onOpenServerModal}
+          style={{
+            textAlign: "left",
+            cursor: "pointer",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+            color: "inherit",
+            fontFamily: "inherit",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+            <Server size={18} style={{ color: "var(--primary)", flexShrink: 0 }} />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 13, fontWeight: 600 }} className="truncate">
+                {serverProfile?.name || "Servidor ID Pulse"}
+              </div>
+              <div className="mono muted truncate" style={{ fontSize: 12 }}>
+                {serverUrl || "Não configurado"}
+              </div>
+            </div>
+          </div>
+          <span className={`badge ${badgeClass}`}>
+            <span
+              className={`dot ${
+                !health.checked ? "dot-primary" : health.ok ? "dot-success dot-live" : "dot-danger"
+              }`}
+            />
+            {!health.checked ? "..." : health.ok ? `${health.latencyMs}ms` : "Offline"}
+          </span>
+        </button>
+      )}
 
       {!pendingAuth ? (
         <form className="card" onSubmit={handleLogin} style={{ display: "flex", flexDirection: "column", gap: 13 }}>
@@ -258,7 +342,9 @@ export default function LoginScreen({
       )}
 
       <p className="muted" style={{ textAlign: "center", fontSize: 12, margin: 0 }}>
-        Sessão protegida por JWT 24h • Zero portas abertas via Tailscale ACL
+        {relayMode
+          ? "Sem IP, sem porta e sem VPN • Túnel WSS autenticado por licença"
+          : "Sessão protegida por JWT 24h • Zero portas abertas via Tailscale ACL"}
       </p>
     </div>
   );

@@ -1,4 +1,13 @@
-import { getActiveServerUrl, getToken, normalizeBaseUrl } from "./storage";
+import { getActiveServerUrl, getRelayOrigin, getToken, normalizeBaseUrl } from "./storage";
+
+export async function fetchRelayBases(originOverride) {
+  const origin = (originOverride || getRelayOrigin() || "").replace(/\/+$/, "");
+  if (!origin) return [];
+  const res = await fetch(`${origin}/api/license/relay/bases`, { cache: "no-store" });
+  if (!res.ok) return [];
+  const data = await res.json().catch(() => ({}));
+  return Array.isArray(data?.bases) ? data.bases : [];
+}
 
 let onUnauthorizedHandler = null;
 
@@ -31,7 +40,14 @@ export async function pingServer(baseOverride, timeoutMs = 4500) {
       return { ok: false, latencyMs, error: `HTTP ${res.status}` };
     }
     const data = await res.json().catch(() => ({}));
-    return { ok: Boolean(data?.ok !== false), latencyMs, driver: data?.driver || "" };
+    return {
+      ok: Boolean(data?.ok !== false),
+      relay: Boolean(data?.relay),
+      baseOnline: data?.baseOnline !== undefined ? Boolean(data.baseOnline) : true,
+      lastSeenAt: data?.lastSeenAt || "",
+      latencyMs,
+      driver: data?.driver || "",
+    };
   } catch (err) {
     return {
       ok: false,
@@ -88,6 +104,7 @@ export async function apiRequest(path, options = {}) {
         : `Erro HTTP ${res.status}`;
       const err = new Error(msg);
       err.status = res.status;
+      err.code = (payload && typeof payload === "object" && payload.code) ? payload.code : "";
       err.data = payload;
       throw err;
     }

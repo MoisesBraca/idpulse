@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { X, Video, RefreshCw, DoorOpen, ShieldAlert, RotateCw } from "lucide-react";
 import { apiRequest, buildApiUrl } from "../lib/api";
-import { getToken } from "../lib/storage";
+import { getActiveServerUrl, getToken, isCloudRelayHosted, isRelayUrl } from "../lib/storage";
 import { deviceTypeLabel, formatOfflineSince } from "../lib/format";
 
 export default function DeviceSheet({
@@ -15,6 +15,7 @@ export default function DeviceSheet({
 }) {
   const [streamKey, setStreamKey] = useState(0);
   const [streamError, setStreamError] = useState(false);
+  const [autoSnap, setAutoSnap] = useState(false);
   const [testing, setTesting] = useState(false);
   const [sipDiag, setSipDiag] = useState(null);
   const [doorStep, setDoorStep] = useState(0);
@@ -22,13 +23,25 @@ export default function DeviceSheet({
   const [rebootStep, setRebootStep] = useState(0);
   const [rebootLoading, setRebootLoading] = useState(false);
 
+  const relayMode = isCloudRelayHosted() || isRelayUrl(getActiveServerUrl());
+
   useEffect(() => {
     setStreamError(false);
     setStreamKey((k) => k + 1);
+    setAutoSnap(false);
     setSipDiag(null);
     setDoorStep(0);
     setRebootStep(0);
   }, [device?.id]);
+
+  useEffect(() => {
+    if (!device || !relayMode || !autoSnap) return;
+    const t = setInterval(() => {
+      setStreamError(false);
+      setStreamKey((k) => k + 1);
+    }, 3000);
+    return () => clearInterval(t);
+  }, [device, relayMode, autoSnap]);
 
   if (!device) return null;
 
@@ -36,7 +49,9 @@ export default function DeviceSheet({
   const canOpenDoor = (userRole === "operator" || isAdmin) && (device.type === "facial" || device.type === "centralizadora");
   const canStream = device.type === "facial" || device.type === "centralizadora";
   const streamUrl = canStream
-    ? buildApiUrl(`/api/rtsp/stream/${device.id}?format=mjpeg&token=${encodeURIComponent(getToken())}&r=${streamKey}`)
+    ? relayMode
+      ? buildApiUrl(`/api/rtsp/snapshot/${device.id}?token=${encodeURIComponent(getToken())}&r=${streamKey}`)
+      : buildApiUrl(`/api/rtsp/stream/${device.id}?format=mjpeg&token=${encodeURIComponent(getToken())}&r=${streamKey}`)
     : "";
 
   async function handleTestNow() {
@@ -137,22 +152,38 @@ export default function DeviceSheet({
               </div>
             )}
             <div className="rtsp-overlay-top">
-              <span className="badge badge-danger" style={{ background: "rgba(10,13,20,0.78)" }}>
-                <span className="dot dot-danger dot-live" />
-                RTSP AO VIVO
+              <span className={`badge ${relayMode ? "badge-primary" : "badge-danger"}`} style={{ background: "rgba(10,13,20,0.78)" }}>
+                <span className={`dot ${relayMode ? "dot-primary" : "dot-danger dot-live"}`} />
+                {relayMode ? "SNAPSHOT 4G" : "RTSP AO VIVO"}
               </span>
-              <button
-                type="button"
-                className="btn btn-sm"
-                style={{ pointerEvents: "auto", background: "rgba(10,13,20,0.8)", color: "#f8fafc", borderColor: "rgba(255,255,255,0.2)" }}
-                onClick={() => {
-                  setStreamError(false);
-                  setStreamKey((k) => k + 1);
-                }}
-              >
-                <RefreshCw size={13} />
-                Atualizar
-              </button>
+              <div style={{ display: "flex", gap: 6, pointerEvents: "auto" }}>
+                {relayMode && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{
+                      background: autoSnap ? "rgba(59,130,246,0.85)" : "rgba(10,13,20,0.8)",
+                      color: "#f8fafc",
+                      borderColor: "rgba(255,255,255,0.2)",
+                    }}
+                    onClick={() => setAutoSnap((v) => !v)}
+                  >
+                    {autoSnap ? "Auto 3s ON" : "Auto 3s"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ background: "rgba(10,13,20,0.8)", color: "#f8fafc", borderColor: "rgba(255,255,255,0.2)" }}
+                  onClick={() => {
+                    setStreamError(false);
+                    setStreamKey((k) => k + 1);
+                  }}
+                >
+                  <RefreshCw size={13} />
+                  {relayMode ? "Foto" : "Atualizar"}
+                </button>
+              </div>
             </div>
           </div>
         )}

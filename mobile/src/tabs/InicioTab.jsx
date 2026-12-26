@@ -81,11 +81,15 @@ export default function InicioTab({
   const maxBar = Math.max(1, ...hourBars.map((b) => b.count));
   const activeBar = hourBars.find((b) => b.hour === selectedHour) || hourBars[hourBars.length - 1];
 
-  const connBadgeClass = connectionState.online
-    ? connectionState.kind === "lan"
-      ? "badge-primary"
-      : "badge-success"
-    : "badge-danger";
+  const connBadgeClass = connectionState.relayBlocked
+    ? "badge-danger"
+    : connectionState.online
+      ? connectionState.kind === "lan"
+        ? "badge-primary"
+        : "badge-success"
+      : connectionState.kind === "relay"
+        ? "badge-warning"
+        : "badge-danger";
 
   return (
     <div className="screen-scroll">
@@ -103,14 +107,24 @@ export default function InicioTab({
           <button type="button" className={`badge badge-btn ${connBadgeClass}`} onClick={onOpenServerModal}>
             <span
               className={`dot ${
-                connectionState.online
-                  ? connectionState.kind === "lan"
-                    ? "dot-primary dot-live"
-                    : "dot-success dot-live"
-                  : "dot-danger"
+                connectionState.relayBlocked
+                  ? "dot-danger"
+                  : connectionState.online
+                    ? connectionState.kind === "lan"
+                      ? "dot-primary dot-live"
+                      : "dot-success dot-live"
+                    : connectionState.kind === "relay"
+                      ? "dot-warning"
+                      : "dot-danger"
               }`}
             />
-            {connectionState.online ? connectionState.label : "Offline"}
+            {connectionState.relayBlocked
+              ? "Bloqueado"
+              : connectionState.online
+                ? connectionState.label
+                : connectionState.kind === "relay"
+                  ? "Base OFF"
+                  : "Offline"}
             {connectionState.online && connectionState.latencyMs != null && (
               <span style={{ fontVariantNumeric: "tabular-nums" }}>{connectionState.latencyMs}ms</span>
             )}

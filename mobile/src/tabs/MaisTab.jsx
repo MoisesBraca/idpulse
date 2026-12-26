@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { ChevronRight, LogOut, Shield, Server, ExternalLink, Moon, Sun, Lock } from "lucide-react";
 import { downloadOrSharePdf, pingServer } from "../lib/api";
-import { getAdminPanelUrl, setAdminPanelUrl } from "../lib/storage";
+import { getAdminPanelUrl, isCloudRelayHosted, setAdminPanelUrl } from "../lib/storage";
 
 export default function MaisTab({
   user,
@@ -20,6 +20,7 @@ export default function MaisTab({
   const [adminUrl, setAdminUrl] = useState(() => getAdminPanelUrl());
   const [editingAdminUrl, setEditingAdminUrl] = useState(false);
   const isAdmin = user?.role === "admin";
+  const relayHosted = isCloudRelayHosted();
 
   async function runReport(key, opts) {
     setBusyReport(key);
@@ -167,13 +168,17 @@ export default function MaisTab({
             <div style={{ minWidth: 0, display: "flex", alignItems: "center", gap: 8 }}>
               <Server size={16} className="muted" style={{ flexShrink: 0 }} />
               <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>Servidor Ativo</div>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>
+                  {relayHosted ? "Ponte Cloud Relay" : "Servidor Ativo"}
+                </div>
                 <div className="mono muted truncate" style={{ fontSize: 12 }}>{serverUrl}</div>
               </div>
             </div>
-            <button type="button" className="btn btn-sm" onClick={onOpenServerModal}>
-              Trocar
-            </button>
+            {!relayHosted && (
+              <button type="button" className="btn btn-sm" onClick={onOpenServerModal}>
+                Trocar
+              </button>
+            )}
           </div>
 
           <button type="button" className="btn btn-full btn-sm" onClick={handlePing}>
@@ -206,7 +211,11 @@ export default function MaisTab({
             </div>
           </div>
 
-          {editingAdminUrl ? (
+          {relayHosted ? (
+            <p className="muted" style={{ margin: 0, fontSize: 12, lineHeight: 1.45 }}>
+              O Painel Admin de Licenças (<code className="mono">:4000</code>) continua <strong>100% privado</strong> e inacessível pela internet pública. Use Tailscale apenas quando quiser gerir licenças.
+            </p>
+          ) : editingAdminUrl ? (
             <div style={{ display: "flex", gap: 6 }}>
               <input
                 className="input mono"

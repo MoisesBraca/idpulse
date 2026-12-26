@@ -649,12 +649,23 @@ function resetLicenseStateForTests(override = null) {
   };
 }
 
+async function getLicenseConnectionInfo(db) {
+  const settingsMap = await readLicenseSettings(db);
+  const licenseKey = String(settingsMap.license_key || process.env.LICENSE_KEY || "").trim();
+  const serverUrl = String(settingsMap.license_server_url || DEFAULT_LICENSE_SERVER_URL)
+    .trim()
+    .replace(/\/+$/, "");
+  const machineId = await getOrCreateMachineId(db, settingsMap);
+  return { licenseKey, serverUrl, machineId };
+}
+
 module.exports = {
   ALL_FEATURES,
   DEFAULT_LICENSE_SERVER_URL,
   verifySignedPayload,
   syncLicenseWithServer,
   syncRemoteProvisioning,
+  getLicenseConnectionInfo,
   activateLicenseKey,
   getLicenseState,
   isLicenseActive,

@@ -45,6 +45,7 @@ const { runLogPruning } = require("./workers/logPruner");
 const { migrateSecrets } = require("./services/secrets");
 const { isOriginAllowed } = require("./services/security");
 const { runLocalBackup } = require("./services/localBackup");
+const { startCloudRelay, stopCloudRelay } = require("./services/cloudRelay");
 
 const DEVICE_PUBLIC_COLUMNS =
   "id, condo_id, name, type, ip, port, login, sip_enabled, sip_ramal, rtsp_url, rtsp_popup_enabled, suppress_condo_alerts, status, latency, sip_registered, sip_status, offline_since, last_checked, created_at";
@@ -333,6 +334,7 @@ async function startServer(customPort) {
     voipRoutes.attachVoipWebSocket(serverInstance);
   }
   voipEngine.init(db).catch((err) => console.warn("[VoIP] Aviso inicial:", err.message));
+  startCloudRelay({ db, localPort: PORT });
 
   const applyDynamicTimers = (cfg) => {
     if (monitorTimer) clearInterval(monitorTimer);
@@ -412,6 +414,7 @@ async function stopServer() {
       licenseTimer = null;
     }
     stopTelegramBot();
+    stopCloudRelay();
     stopRtspBridge();
     await voipEngine.stopAll().catch(() => {});
     closeVoipSocket();

@@ -4,6 +4,7 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const initSqlJs = require("sql.js");
+const { createRelayManager } = require("./relay");
 
 const SERVER_VERSION = "3.0.0";
 const DEFAULT_BACKUP_INTERVAL_HOURS = 24;
@@ -201,6 +202,7 @@ async function openLicenseDb(dataDir) {
   ensureColumn("licenses", "plan_name", "TEXT NOT NULL DEFAULT ''");
   ensureColumn("licenses", "inventory_json", "TEXT NOT NULL DEFAULT '{}'");
   ensureColumn("licenses", "inventory_updated_at", "TEXT DEFAULT ''");
+  ensureColumn("licenses", "mobile_relay_enabled", "INTEGER NOT NULL DEFAULT 1");
 
   function persist() {
     const tmp = `${dbPath}.tmp`;
@@ -420,6 +422,7 @@ function formatLicenseRow(row) {
     expiresAt: row.expires_at || "",
     machineId: row.machine_id || "",
     machineLocked: Boolean(row.machine_locked),
+    mobileRelayEnabled: row.mobile_relay_enabled === undefined ? true : Boolean(row.mobile_relay_enabled),
     features,
     limits: {
       maxCondos: Math.max(0, Number(row.max_condos) || 0),
@@ -731,8 +734,19 @@ async function createLicenseServer(options = {}) {
   }
 
   const app = express();
+  const relay = createRelayManager({ store, formatLicenseRow, recordAudit, getClientIp });
+  const enrichLicense = (row) => {
+    const lic = formatLicenseRow(row);
+    if (!lic) return null;
+    return {
+      ...lic,
+      relayOnline: relay.isLicenseOnline(lic.id),
+      relaySlug: relay.getSlugForLicense(lic),
+    };
+  };
+
   app.use((req, res, next) => {
-    res.setHeader("Permissions-Policy", "geolocation=(), camera=(), microphone=(), payment=(), usb=()");
+    res.setHeader("Permissions-Policy", "geolocation=(), camera=(self), microphone=(), payment=(), usb=()");
     const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
     if (req.secure || forwardedProto === "https") {
       res.setHeader("Strict-Transport-Security", "max-age=15552000; includeSubDomains");
@@ -747,8 +761,8 @@ async function createLicenseServer(options = {}) {
         scriptSrc: ["'self'"],
         styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
         fontSrc: ["'self'", "data:", "https://fonts.gstatic.com"],
-        imgSrc: ["'self'", "data:"],
-        connectSrc: ["'self'"],
+        imgSrc: ["'self'", "data:", "blob:"],
+        connectSrc: ["'self'", "ws:", "wss:"],
         objectSrc: ["'none'"],
         frameAncestors: ["'none'"],
         baseUri: ["'self'"],
@@ -758,6 +772,44 @@ async function createLicenseServer(options = {}) {
     },
     crossOriginEmbedderPolicy: false,
   }));
+
+  const relayLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    max: 300,
+    message: "Limite de requisições do Mobile Relay excedido.",
+  });
+  const relayLoginLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 25,
+    message: "Muitas tentativas de login. Aguarde 15 minutos.",
+  });
+
+  // Rotas do Cloud Relay montadas ANTES do express.json() para preservar corpo bruto/binário
+  app.get("/api/license/relay/bases", relayLimiter, (_req, res) => {
+    res.json({ bases: relay.listPublicBases() });
+  });
+  app.post(
+    "/api/license/relay/:slug/api/login",
+    relayLoginLimiter,
+    express.raw({ type: "*/*", limit: "64kb" }),
+    (req, res) => relay.proxyHttpRequest(req.params.slug, req, res)
+  );
+  app.all(
+    "/api/license/relay/:slug/api/*",
+    relayLimiter,
+    express.raw({ type: "*/*", limit: "600kb" }),
+    (req, res) => relay.proxyHttpRequest(req.params.slug, req, res)
+  );
+
+  // Mobile App PWA embarcado em /api/license/app (já exposto pelo Funnel sem mexer na VM)
+  const mobileAppDir = path.join(__dirname, "public", "app");
+  app.use("/api/license/app", express.static(mobileAppDir));
+  app.get(["/api/license/app", "/api/license/app/*"], (_req, res, next) => {
+    res.sendFile(path.join(mobileAppDir, "index.html"), (err) => {
+      if (err) next();
+    });
+  });
+
   app.use(express.json({ limit: "512kb" }));
 
   const loginLimiter = createRateLimiter({
@@ -1062,7 +1114,7 @@ async function createLicenseServer(options = {}) {
 
   app.get("/api/admin/licenses", adminRequired, (_req, res) => {
     const rows = store.all("SELECT * FROM licenses ORDER BY created_at DESC");
-    res.json({ licenses: rows.map(formatLicenseRow) });
+    res.json({ licenses: rows.map(enrichLicense) });
   });
 
   app.get("/api/admin/licenses/export.csv", adminRequired, (_req, res) => {
@@ -1218,6 +1270,9 @@ async function createLicenseServer(options = {}) {
     );
 
     const updated = store.get("SELECT * FROM licenses WHERE id = ?", [id]);
+    if (status === "disabled") {
+      relay.disconnectLicense(id, "Licença desativada");
+    }
     bumpDailyTelemetry({ addValidation: false });
     const isQuickStatus = body.status !== undefined && body.status !== prev.status && Object.keys(body).length <= 2;
     const action = isQuickStatus ? "STATUS_ALTERADO" : "EDITAR_LICENCA";
@@ -1225,7 +1280,30 @@ async function createLicenseServer(options = {}) {
       ? `Status: ${prev.status} -> ${status}`
       : `Privilégios/dados atualizados (${Object.values(features).filter(Boolean).length}/${Object.keys(DEFAULT_FEATURES).length} módulos)`;
     recordAudit(req.admin.u, action, clientName, details, getClientIp(req));
-    res.json({ success: true, license: formatLicenseRow(updated) });
+    res.json({ success: true, license: enrichLicense(updated) });
+  });
+
+  app.patch("/api/admin/licenses/:id/relay", adminRequired, (req, res) => {
+    const id = Number(req.params.id);
+    const existing = store.get("SELECT * FROM licenses WHERE id = ?", [id]);
+    if (!existing) return res.status(404).json({ error: "Licença não encontrada." });
+    const enabled = Boolean(req.body?.enabled);
+    store.run(
+      "UPDATE licenses SET mobile_relay_enabled = ?, updated_at = ? WHERE id = ?",
+      [enabled ? 1 : 0, new Date().toISOString(), id]
+    );
+    if (!enabled) {
+      relay.disconnectLicense(id, "Relay Mobile bloqueado pelo administrador");
+    }
+    const updated = store.get("SELECT * FROM licenses WHERE id = ?", [id]);
+    recordAudit(
+      req.admin.u,
+      enabled ? "RELAY_MOBILE_LIBERADO" : "RELAY_MOBILE_BLOQUEADO",
+      existing.client_name,
+      `Chave ${existing.license_key}`,
+      getClientIp(req)
+    );
+    res.json({ success: true, license: enrichLicense(updated) });
   });
 
   app.post("/api/admin/licenses/:id/reset-machine", adminRequired, (req, res) => {
@@ -1292,6 +1370,7 @@ async function createLicenseServer(options = {}) {
   app.delete("/api/admin/licenses/:id", adminRequired, (req, res) => {
     const id = Number(req.params.id);
     const existing = store.get("SELECT client_name, license_key FROM licenses WHERE id = ?", [id]);
+    relay.disconnectLicense(id, "Licença excluída");
     store.run("DELETE FROM remote_commands WHERE license_id = ?", [id]);
     store.run("DELETE FROM licenses WHERE id = ?", [id]);
     if (existing) {
@@ -1454,14 +1533,23 @@ async function createLicenseServer(options = {}) {
     res.sendFile(path.join(__dirname, "public", "index.html"));
   });
 
-  return { app, store, publicKeyPem, privateKeyPem, runDbBackup, listDbBackups };
+  return {
+    app,
+    store,
+    publicKeyPem,
+    privateKeyPem,
+    runDbBackup,
+    listDbBackups,
+    relay,
+    attachRelay: (httpServer) => relay.attachWebSocketServer(httpServer),
+  };
 }
 
 if (require.main === module) {
   const PORT = Number(process.env.PORT) || 4000;
   const HOST = process.env.HOST || "0.0.0.0";
   createLicenseServer()
-    .then(({ app, store, runDbBackup }) => {
+    .then(({ app, store, runDbBackup, attachRelay, relay }) => {
       try { runDbBackup(false); } catch (err) { console.warn("[Backup] Aviso inicial:", err.message); }
       const backupTimer = setInterval(() => {
         try { runDbBackup(false); } catch (err) { console.warn("[Backup] Aviso:", err.message); }
@@ -1470,10 +1558,13 @@ if (require.main === module) {
       const srv = app.listen(PORT, HOST, () => {
         console.log(`\n🔐 ID Pulse License Server v${SERVER_VERSION} rodando em http://${HOST}:${PORT}`);
         console.log(`   API Pública (Funnel): /api/license/validate`);
+        console.log(`   App Mobile (Relay):   /api/license/app/`);
         console.log(`   Painel Admin: http://localhost:${PORT}\n`);
       });
+      attachRelay(srv);
       const shutdown = () => {
         clearInterval(backupTimer);
+        relay.closeAll();
         srv.close(() => {
           store.close();
           process.exit(0);

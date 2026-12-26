@@ -41,6 +41,74 @@ router.get("/status", authRequired("viewer"), (req, res) => {
   res.json(getRtspStatus());
 });
 
+// Snapshot JPEG leve sob demanda (ideal para 4G / Cloud Relay sem manter MJPEG infinito)
+router.get("/snapshot/:deviceId", acceptQueryToken, authRequired("viewer"), async (req, res) => {
+  const deviceId = Number(req.params.deviceId);
+  if (!Number.isInteger(deviceId) || deviceId <= 0) {
+    return res.status(400).json({ error: "ID do dispositivo inválido" });
+  }
+
+  try {
+    const devRes = await db.query(
+      "SELECT id, name, type, ip, login, senha, rtsp_url FROM devices WHERE id = $1",
+      [deviceId]
+    );
+    if (devRes.rows.length === 0) {
+      return res.status(404).json({ error: "Dispositivo não encontrado" });
+    }
+
+    const device = devRes.rows[0];
+    if (device.type === "vpn") {
+      return res.status(400).json({ error: "Dispositivos VPN não possuem câmera RTSP" });
+    }
+
+    const rtspUrl = buildRtspUrl(device);
+    const streamName = `dev_${device.id}`;
+    await ensureRunning();
+    await registerStream(streamName, rtspUrl);
+
+    const upstreamReq = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: GO2RTC_PORT,
+        path: `/api/frame.jpeg?src=${encodeURIComponent(streamName)}`,
+        method: "GET",
+        timeout: 6000,
+      },
+      (upstreamRes) => {
+        const chunks = [];
+        upstreamRes.on("data", (c) => chunks.push(c));
+        upstreamRes.on("end", () => {
+          if (res.headersSent) return;
+          const buf = Buffer.concat(chunks);
+          if (upstreamRes.statusCode >= 400 || buf.length === 0) {
+            return res.status(502).json({ error: "Não foi possível capturar snapshot RTSP agora." });
+          }
+          res.setHeader("Content-Type", upstreamRes.headers["content-type"] || "image/jpeg");
+          res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+          res.send(buf);
+        });
+      }
+    );
+
+    upstreamReq.on("timeout", () => {
+      upstreamReq.destroy(new Error("timeout"));
+    });
+    upstreamReq.on("error", (err) => {
+      console.error(`[RTSP] Erro snapshot dispositivo #${deviceId}:`, err.message);
+      if (!res.headersSent) {
+        res.status(502).json({ error: safeErrorMessage(err, "Falha ao capturar snapshot RTSP") });
+      }
+    });
+    upstreamReq.end();
+  } catch (err) {
+    console.error(`[RTSP] Erro snapshot dispositivo #${deviceId}:`, err.message);
+    if (!res.headersSent) {
+      res.status(502).json({ error: safeErrorMessage(err, "Falha ao capturar snapshot RTSP") });
+    }
+  }
+});
+
 router.post("/webrtc/:deviceId", authRequired("viewer"), async (req, res) => {
   const deviceId = Number(req.params.deviceId);
   const sdp = typeof req.body?.sdp === "string" ? req.body.sdp : "";

@@ -6,6 +6,7 @@ const KEYS = {
   theme: "idpulse_m_theme",
   confirmDoor: "idpulse_m_confirm_door",
   adminPanelUrl: "idpulse_m_admin_panel_url",
+  relaySlug: "idpulse_m_relay_slug",
   snapshot: "idpulse_m_cached_snapshot",
   digifortCache: "idpulse_m_digifort_cache",
 };
@@ -32,10 +33,51 @@ export function normalizeBaseUrl(raw) {
   try {
     const parsed = new URL(s);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    // Preserva prefixo do Cloud Relay (/api/license/relay/<slug>) quando presente
+    const relayMatch = parsed.pathname.match(/^(\/api\/license\/relay\/[^/]+)/i);
+    if (relayMatch) {
+      return `${parsed.protocol}//${parsed.host}${relayMatch[1].replace(/\/+$/, "")}`;
+    }
     return `${parsed.protocol}//${parsed.host}`;
   } catch {
     return "";
   }
+}
+
+export function isCloudRelayHosted() {
+  if (typeof window === "undefined") return false;
+  return window.location.pathname.startsWith("/api/license/app");
+}
+
+export function isRelayUrl(url) {
+  return /\/api\/license\/relay\/[^/]+/i.test(String(url || ""));
+}
+
+export function getRelayOrigin() {
+  if (typeof window !== "undefined" && isCloudRelayHosted()) {
+    return window.location.origin;
+  }
+  const saved = localStorage.getItem(KEYS.activeUrl) || "";
+  const m = saved.match(/^(https?:\/\/[^/]+)/i);
+  return m ? m[1] : "";
+}
+
+export function getSavedRelaySlug() {
+  return localStorage.getItem(KEYS.relaySlug) || "";
+}
+
+export function setSavedRelaySlug(slug) {
+  const clean = String(slug || "").trim().toLowerCase();
+  if (clean) localStorage.setItem(KEYS.relaySlug, clean);
+  else localStorage.removeItem(KEYS.relaySlug);
+  return clean;
+}
+
+export function buildRelayBaseUrl(slug, originOverride) {
+  const origin = originOverride || getRelayOrigin();
+  const cleanSlug = String(slug || "").trim().toLowerCase();
+  if (!origin || !cleanSlug) return "";
+  return `${origin}/api/license/relay/${cleanSlug}`;
 }
 
 export function isWebHostedOrigin() {
@@ -86,6 +128,13 @@ export function saveProfiles(profiles) {
 }
 
 export function getActiveServerUrl() {
+  if (isCloudRelayHosted()) {
+    const slug = getSavedRelaySlug();
+    if (slug) return buildRelayBaseUrl(slug);
+    const saved = normalizeBaseUrl(localStorage.getItem(KEYS.activeUrl) || "");
+    if (saved && isRelayUrl(saved)) return saved;
+    return "";
+  }
   const saved = normalizeBaseUrl(localStorage.getItem(KEYS.activeUrl) || "");
   if (saved) return saved;
   const profiles = getInitialProfiles();
