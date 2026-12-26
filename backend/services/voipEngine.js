@@ -400,6 +400,7 @@ class VoipEngine extends EventEmitter {
     this.autoAnswerEnabled = false;
     this.quickDirectory = DEFAULT_QUICK_DIRECTORY.map((d) => ({ ...d }));
     this.aiVoiceName = "";
+    this.aiVoiceFallback = false;
     this.aiGreetingPcm = null;
     this.aiLoopCache = new Map();
     this.aiHeldTodayCount = 0;
@@ -492,6 +493,7 @@ class VoipEngine extends EventEmitter {
           const buf = Buffer.from(map.get("voip_ai_custom_wav_b64"), "base64");
           this.aiGreetingPcm = parseWavToPcm8k(buf);
           this.aiVoiceName = "Áudio .WAV personalizado";
+          this.aiVoiceFallback = false;
           this.aiLoopCache.clear();
         } catch {
           this.aiGreetingPcm = null;
@@ -502,6 +504,7 @@ class VoipEngine extends EventEmitter {
           .then((resTts) => {
             this.aiGreetingPcm = resTts.pcm;
             this.aiVoiceName = resTts.voiceName;
+            this.aiVoiceFallback = Boolean(resTts.fallback);
             this.aiLoopCache.clear();
             this._emitState();
           })
@@ -1673,6 +1676,7 @@ class VoipEngine extends EventEmitter {
       const tts = await synthesizePtBrTtsToPcm8k(next.greetingText);
       this.aiGreetingPcm = tts.pcm;
       this.aiVoiceName = tts.voiceName;
+      this.aiVoiceFallback = Boolean(tts.fallback);
     }
 
     this.aiLoopCache.clear();
@@ -1684,6 +1688,7 @@ class VoipEngine extends EventEmitter {
     const pcm = parseWavToPcm8k(wavBuf);
     this.aiGreetingPcm = pcm;
     this.aiVoiceName = "Áudio .WAV personalizado";
+    this.aiVoiceFallback = false;
     this.aiConfig = { ...this.aiConfig, audioSource: "custom_wav" };
     this.aiLoopCache.clear();
     await this._upsertSetting("voip_ai_custom_wav_b64", wavBuf.toString("base64"));
@@ -1698,6 +1703,7 @@ class VoipEngine extends EventEmitter {
         const tts = await synthesizePtBrTtsToPcm8k(this.aiConfig.greetingText);
         this.aiGreetingPcm = tts.pcm;
         this.aiVoiceName = tts.voiceName;
+        this.aiVoiceFallback = Boolean(tts.fallback);
         this.aiLoopCache.clear();
       } else {
         this.aiGreetingPcm = generateComfortChimePcm8k();
@@ -1786,6 +1792,44 @@ class VoipEngine extends EventEmitter {
       }, 400);
     }
     await this._finalizeCall(call, "transferred", `Transferida para ${cleanTarget}`);
+    return this.getSnapshot();
+  }
+
+  async attendedTransfer(sourceCallId, targetCallId) {
+    const source = this.calls.get(sourceCallId);
+    const target = this.calls.get(targetCallId);
+    if (!source || !target || sourceCallId === targetCallId) {
+      throw new Error("Selecione uma chamada em espera e outra em consulta válidas.");
+    }
+    if (source.state !== "held" && source.state !== "active") {
+      throw new Error("Chamada de origem precisa estar ativa ou em espera.");
+    }
+    if (target.state !== "active" && target.state !== "held") {
+      throw new Error("Chamada de consulta precisa estar ativa ou em espera.");
+    }
+    if (source.accountId !== target.accountId) {
+      throw new Error("Transferência assistida exige que ambas as chamadas estejam na mesma conta SIP.");
+    }
+
+    const rt = this.accounts.get(source.accountId);
+    if (this._hasTransport(rt)) {
+      const baseUri = String(target.remoteUri || `sip:${target.callerId}@${rt.cfg.server}`).split("?")[0];
+      const replaces = encodeURIComponent(
+        `${target.callId};to-tag=${target.remoteTag || ""};from-tag=${target.localTag || ""}`
+      );
+      this._sendInDialogRequest(rt, source, "REFER", [
+        `Refer-To: <${baseUri}?Replaces=${replaces}>`,
+        `Referred-By: <sip:${rt.cfg.username}@${rt.cfg.server}>`,
+      ]);
+      const byeTimer = setTimeout(() => {
+        if (this.calls.has(sourceCallId)) this._sendInDialogRequest(rt, source, "BYE");
+        if (this.calls.has(targetCallId)) this._sendInDialogRequest(rt, target, "BYE");
+      }, 400);
+      if (byeTimer.unref) byeTimer.unref();
+    }
+
+    await this._finalizeCall(source, "transferred", `Transferência assistida para ${target.callerId}`);
+    await this._finalizeCall(target, "answered", "Consulta de transferência");
     return this.getSnapshot();
   }
 
@@ -2147,6 +2191,7 @@ class VoipEngine extends EventEmitter {
       autoAnswer: this.autoAnswerEnabled,
       aiConfig: { ...this.aiConfig },
       aiVoiceName: this.aiVoiceName,
+      aiVoiceFallback: Boolean(this.aiVoiceFallback),
       aiHeldTodayCount: this.aiHeldTodayCount,
       quickDirectory: this.quickDirectory,
       accounts,

@@ -8,6 +8,8 @@ const { isLicenseActive, hasFeature } = require("../services/license");
 const { voipEngine } = require("../services/voipEngine");
 const { getAppSettings } = require("../services/appSettings");
 const { generateVoipReportPdf } = require("../services/pdfReport");
+const { logAudit } = require("../services/audit");
+const { slugifyFilename } = require("../services/telegram");
 
 const router = express.Router();
 
@@ -193,6 +195,19 @@ router.post("/calls/:callId/transfer", authRequired("operator"), async (req, res
   }
 });
 
+router.post("/calls/:callId/attended-transfer", authRequired("operator"), async (req, res) => {
+  try {
+    res.json(
+      await voipEngine.attendedTransfer(
+        decodeURIComponent(req.params.callId),
+        String(req.body?.targetCallId || "")
+      )
+    );
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 router.post("/calls/:callId/note", authRequired("operator"), (req, res) => {
   voipEngine.setNote(decodeURIComponent(req.params.callId), req.body?.note);
   res.json({ ok: true });
@@ -229,6 +244,7 @@ router.get("/ai-config", authRequired("operator"), (_req, res) => {
     autoAnswer: snap.autoAnswer,
     quickDirectory: snap.quickDirectory,
     voiceName: snap.aiVoiceName || "",
+    voiceFallback: Boolean(snap.aiVoiceFallback),
     hasAudio: Boolean(voipEngine.aiGreetingPcm),
   });
 });
@@ -323,12 +339,69 @@ router.get("/history", authRequired("operator"), async (req, res) => {
       dispositions[k] = (dispositions[k] || 0) + 1;
     }
 
+    const condosRes = await db.query(
+      "SELECT DISTINCT condo_name FROM voip_call_logs WHERE condo_name <> '' ORDER BY condo_name ASC"
+    ).catch(() => ({ rows: [] }));
+    const condos = (condosRes.rows || []).map((row) => row.condo_name).filter(Boolean);
+
     res.json({
       logs,
+      condos,
       metrics: { total, answered, missed, avgWaitSec, avgDurationSec, slaPct, viaAiCount, dispositions },
     });
   } catch (err) {
     res.status(500).json({ error: err.message || "Erro ao carregar histórico VoIP." });
+  }
+});
+
+// Exclusão individual de registro do histórico VoIP (apenas Admin)
+router.delete("/history/:id", authRequired("admin"), async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "ID inválido." });
+  try {
+    const r = await db.query("DELETE FROM voip_call_logs WHERE id = $1", [id]);
+    await logAudit(req, "EXCLUIR_LOG_VOIP", `Chamada #${id}`, `Removidos: ${r.rowCount || 0}`);
+    res.json({ ok: true, deleted: r.rowCount || 0 });
+  } catch (err) {
+    res.status(500).json({ error: err.message || "Erro ao excluir registro do histórico." });
+  }
+});
+
+// Limpeza em lote do histórico VoIP (apenas Admin: all | missed | older)
+router.delete("/history", authRequired("admin"), async (req, res) => {
+  const scope = String(req.query.scope || req.body?.scope || "all").trim().toLowerCase();
+  const days = Math.max(1, Math.min(365, Number(req.query.days || req.body?.days) || 30));
+  const condo = String(req.query.condo || req.body?.condo || "").trim();
+
+  if (!["all", "missed", "older"].includes(scope)) {
+    return res.status(400).json({ error: "Escopo inválido. Use all, missed ou older." });
+  }
+
+  try {
+    const where = [];
+    const params = [];
+    if (scope === "missed") {
+      where.push("status NOT IN ('answered', 'transferred')");
+    } else if (scope === "older") {
+      params.push(new Date(Date.now() - days * 86400 * 1000));
+      where.push(`ended_at < $${params.length}`);
+    }
+    if (condo) {
+      params.push(condo);
+      where.push(`condo_name = $${params.length}`);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const r = await db.query(`DELETE FROM voip_call_logs ${whereSql}`, params);
+    const deleted = r.rowCount || 0;
+    await logAudit(
+      req,
+      "LIMPAR_HISTORICO_VOIP",
+      condo || "Todos os condomínios",
+      `Escopo: ${scope}${scope === "older" ? ` (>${days}d)` : ""} • ${deleted} apagado(s)`
+    );
+    res.json({ ok: true, deleted });
+  } catch (err) {
+    res.status(500).json({ error: err.message || "Erro ao limpar histórico VoIP." });
   }
 });
 
@@ -354,8 +427,9 @@ router.get("/report/pdf", authRequired("operator"), async (req, res) => {
       companyName: appCfg.companyName,
       customLogoBase64: appCfg.companyLogoBase64 || "",
     });
+    const slug = condo ? `-${slugifyFilename(condo)}` : "";
     res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", 'attachment; filename="relatorio-voip-idpulse.pdf"');
+    res.setHeader("Content-Disposition", `attachment; filename="relatorio-voip${slug}.pdf"`);
     res.send(pdfBuffer);
   } catch (err) {
     res.status(500).json({ error: err.message || "Erro ao gerar relatório PDF VoIP." });

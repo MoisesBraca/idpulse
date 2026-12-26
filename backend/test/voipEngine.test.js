@@ -562,3 +562,105 @@ test("generateVoipReportPdf gera buffer PDF valido com SLA, IA e tabulacao", asy
   assert.ok(buf.length > 500);
   assert.equal(buf.subarray(0, 5).toString("ascii"), "%PDF-");
 });
+
+test("VoipEngine: attendedTransfer envia REFER com Replaces e registra status transferred", async () => {
+  const pabx = dgram.createSocket("udp4");
+  const engine = new VoipEngine();
+  const receivedSip = [];
+  let clientRinfo = null;
+
+  pabx.on("message", (buf, rinfo) => {
+    const text = buf.toString("utf8");
+    if (text === "\r\n\r\n") return;
+    const msg = parseSipMessage(text);
+    if (!msg) return;
+    receivedSip.push(msg);
+    clientRinfo = rinfo;
+    if (!msg.isResponse && (msg.method === "REGISTER" || msg.method === "INVITE" || msg.method === "REFER" || msg.method === "BYE")) {
+      const code = msg.method === "REFER" ? "202 Accepted" : "200 OK";
+      const sdp = msg.method === "INVITE"
+        ? "v=0\r\no=p 1 1 IN IP4 127.0.0.1\r\ns=C\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 41000 RTP/AVP 0\r\n"
+        : "";
+      const res = [
+        `SIP/2.0 ${code}`,
+        `Via: ${msg.headers.via}`,
+        `From: ${msg.headers.from}`,
+        `To: ${msg.headers.to};tag=srv-${msg.cseqMethod}`,
+        `Call-ID: ${msg.callId}`,
+        `CSeq: ${msg.headers.cseq}`,
+        ...(sdp ? ["Content-Type: application/sdp"] : []),
+        `Content-Length: ${Buffer.byteLength(sdp)}`,
+        "",
+        sdp,
+      ].join("\r\n");
+      pabx.send(Buffer.from(res), rinfo.port, rinfo.address);
+    }
+  });
+
+  try {
+    await new Promise((r) => pabx.bind(0, "127.0.0.1", r));
+    const pabxPort = pabx.address().port;
+    const db = createMockVoipDb([
+      {
+        id: 1,
+        label: "Atend. 04",
+        partner: "Próprio",
+        server: "127.0.0.1",
+        port: pabxPort,
+        transport: "UDP",
+        username: "6439449417",
+        auth_user: "6439449417",
+        password: encryptSecret("pw"),
+        display_name: "Atend. 04",
+        color: "#10b981",
+        enabled: true,
+      },
+    ]);
+
+    await engine.init(db);
+    await new Promise((r) => setTimeout(r, 100));
+
+    // Chamada de entrada (origem)
+    const inv = [
+      `INVITE sip:6439449417@127.0.0.1:${clientRinfo.port} SIP/2.0`,
+      `Via: SIP/2.0/UDP 127.0.0.1:${pabxPort};branch=z9hG4bK-att1`,
+      "Max-Forwards: 70",
+      'From: "Morador" <sip:111@127.0.0.1>;tag=orig-tag',
+      "To: <sip:6439449417@127.0.0.1>",
+      "Call-ID: att-source",
+      "CSeq: 1 INVITE",
+      `Contact: <sip:111@127.0.0.1:${pabxPort}>`,
+      "Content-Type: application/sdp",
+      "Content-Length: 0",
+      "",
+      "",
+    ].join("\r\n");
+    pabx.send(Buffer.from(inv), clientRinfo.port, clientRinfo.address);
+    await new Promise((r) => setTimeout(r, 80));
+    await engine.answerCall("att-source");
+
+    // Consulta (coloca att-source em held automaticamente)
+    await engine.dialOut(1, "1002", "Operador");
+    await new Promise((r) => setTimeout(r, 100));
+    const snap = engine.getSnapshot();
+    const sourceCall = snap.calls.find((c) => c.callId === "att-source");
+    const targetCall = snap.calls.find((c) => c.callId !== "att-source");
+    assert.ok(sourceCall && targetCall);
+    assert.equal(sourceCall.state, "held");
+    assert.equal(targetCall.state, "active");
+
+    // Conclui transferência assistida
+    await engine.attendedTransfer(sourceCall.callId, targetCall.callId);
+    await new Promise((r) => setTimeout(r, 60));
+
+    const refer = receivedSip.find((m) => m.method === "REFER" && m.callId === "att-source");
+    assert.ok(refer, "REFER deve ser enviado na chamada de origem");
+    assert.match(refer.headers["refer-to"] || "", /\?Replaces=/);
+    assert.ok(decodeURIComponent(refer.headers["refer-to"]).includes(targetCall.callId));
+    assert.ok(db.logs.some((l) => l.status === "transferred" && l.note.includes("assistida")));
+    assert.equal(engine.getSnapshot().calls.length, 0);
+  } finally {
+    await engine.stopAll();
+    pabx.close();
+  }
+});

@@ -93,11 +93,15 @@ export default function VoipCenter({
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Histórico & BI
-  const [historyData, setHistoryData] = useState({ logs: [], metrics: {} });
+  const [historyData, setHistoryData] = useState({ logs: [], metrics: {}, condos: [] });
   const [loadingHist, setLoadingHist] = useState(false);
   const [histDays, setHistDays] = useState(7);
+  const [histCondo, setHistCondo] = useState('');
+  const [histSearch, setHistSearch] = useState('');
   const [histFilter, setHistFilter] = useState('all');
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [clearConfirmScope, setClearConfirmScope] = useState(null); // null | 'missed' | 'older30' | 'all'
+  const [clearingHist, setClearingHist] = useState(false);
 
   // Config IA (editável)
   const [aiDraft, setAiDraft] = useState(null);
@@ -171,7 +175,7 @@ export default function VoipCenter({
     api.get('/voip/history?limit=120&days=1')
       .then(({ data }) => {
         if (!cancelled && data) {
-          setHistoryData({ logs: data.logs || [], metrics: data.metrics || {} });
+          setHistoryData({ logs: data.logs || [], metrics: data.metrics || {}, condos: data.condos || [] });
         }
       })
       .catch(() => {});
@@ -279,18 +283,21 @@ export default function VoipCenter({
     };
   }, [activeDeviceId, token]);
 
-  const loadHistory = useCallback(async (daysOverride) => {
+  const loadHistory = useCallback(async (daysOverride, condoOverride) => {
     const days = daysOverride ?? histDays;
+    const condo = condoOverride !== undefined ? condoOverride : histCondo;
     setLoadingHist(true);
     try {
-      const { data } = await api.get(`/voip/history?limit=150&days=${days}`);
-      setHistoryData({ logs: data.logs || [], metrics: data.metrics || {} });
+      const qs = new URLSearchParams({ limit: '150', days: String(days) });
+      if (condo) qs.set('condo', condo);
+      const { data } = await api.get(`/voip/history?${qs.toString()}`);
+      setHistoryData({ logs: data.logs || [], metrics: data.metrics || {}, condos: data.condos || [] });
     } catch {
       // ignora
     } finally {
       setLoadingHist(false);
     }
-  }, [histDays]);
+  }, [histDays, histCondo]);
 
   const callAction = useCallback(async (url, body = {}, okMsg = '') => {
     try {
@@ -538,11 +545,16 @@ export default function VoipCenter({
   const handleExportPdf = async () => {
     setExportingPdf(true);
     try {
-      const res = await api.get(`/voip/report/pdf?days=${histDays}`, { responseType: 'blob' });
+      const qs = new URLSearchParams({ days: String(histDays) });
+      if (histCondo) qs.set('condo', histCondo);
+      const res = await api.get(`/voip/report/pdf?${qs.toString()}`, { responseType: 'blob' });
       const url = URL.createObjectURL(res.data);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `relatorio-voip-${histDays}d.pdf`;
+      const condoSlug = histCondo
+        ? `-${histCondo.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 28)}`
+        : '';
+      a.download = `relatorio-voip${condoSlug}-${histDays}d.pdf`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -553,6 +565,55 @@ export default function VoipCenter({
     } finally {
       setExportingPdf(false);
     }
+  };
+
+  const handleDeleteHistoryItem = async (id) => {
+    try {
+      await api.delete(`/voip/history/${id}`);
+      addToast?.('success', 'Registro excluído do histórico.');
+      loadHistory();
+    } catch (err) {
+      addToast?.('error', err.response?.data?.error || 'Erro ao excluir registro.');
+    }
+  };
+
+  const handleClearHistory = async (scopeKey) => {
+    setClearingHist(true);
+    try {
+      const qs = new URLSearchParams();
+      if (scopeKey === 'older30') {
+        qs.set('scope', 'older');
+        qs.set('days', '30');
+      } else {
+        qs.set('scope', scopeKey);
+      }
+      if (histCondo) qs.set('condo', histCondo);
+      const { data } = await api.delete(`/voip/history?${qs.toString()}`);
+      setClearConfirmScope(null);
+      addToast?.('success', `Histórico limpo (${data?.deleted ?? 0} registro(s) removido(s)).`);
+      loadHistory();
+    } catch (err) {
+      addToast?.('error', err.response?.data?.error || 'Erro ao limpar histórico.');
+    } finally {
+      setClearingHist(false);
+    }
+  };
+
+  const handleConsultTransfer = () => {
+    const target = transferInput.trim();
+    if (!target) return addToast?.('warning', 'Informe o ramal para consultar.');
+    handleDialOut(target, activeCall?.accountId ? String(activeCall.accountId) : '');
+    setTransferInput('');
+    setShowTransferBox(false);
+    addToast?.('success', `Consultando ${target} — chamada anterior mantida em espera (Hold).`);
+  };
+
+  const handleCompleteAttendedTransfer = (sourceCallId, targetCallId) => {
+    callAction(
+      `/voip/calls/${encodeURIComponent(sourceCallId)}/attended-transfer`,
+      { targetCallId },
+      'Transferência assistida concluída!'
+    );
   };
 
   const handleAddAccount = async (e) => {
@@ -626,10 +687,15 @@ export default function VoipCenter({
     .map((s) => s.trim())
     .filter(Boolean);
 
+  const histSearchNorm = histSearch.trim().toLowerCase();
   const filteredLogs = (historyData.logs || []).filter((l) => {
-    if (histFilter === 'via_ai') return Boolean(l.via_ai);
-    if (histFilter === 'missed') return l.status !== 'answered' && l.status !== 'transferred';
-    if (histFilter === 'sla_miss') return (Number(l.wait_seconds) || 0) > 15;
+    if (histFilter === 'via_ai' && !l.via_ai) return false;
+    if (histFilter === 'missed' && (l.status === 'answered' || l.status === 'transferred')) return false;
+    if (histFilter === 'sla_miss' && (Number(l.wait_seconds) || 0) <= 15) return false;
+    if (histSearchNorm) {
+      const hay = `${l.condo_name || ''} ${l.caller_id || ''} ${l.device_name || ''} ${l.account_label || ''} ${l.note || ''}`.toLowerCase();
+      if (!hay.includes(histSearchNorm)) return false;
+    }
     return true;
   });
 
@@ -943,14 +1009,27 @@ export default function VoipCenter({
                           {c.deviceName} • {fmtDuration((nowMs - (c.answerStartMs || c.waitStartMs)) / 1000)}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        className="primary-btn"
-                        style={{ padding: '0.3rem 0.6rem', fontSize: '0.72rem', flexShrink: 0 }}
-                        onClick={() => handleResume(c.callId)}
-                      >
-                        <Play size={11} /> Retomar
-                      </button>
+                      <div style={{ display: 'flex', gap: '0.35rem', flexShrink: 0, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                        {activeCall && activeCall.state === 'active' && activeCall.accountId === c.accountId && (
+                          <button
+                            type="button"
+                            className="primary-btn"
+                            style={{ padding: '0.3rem 0.55rem', fontSize: '0.7rem', background: 'linear-gradient(135deg,#10b981,#059669)', color: '#fff' }}
+                            title="Concluir transferência assistida ligando as duas chamadas"
+                            onClick={() => handleCompleteAttendedTransfer(c.callId, activeCall.callId)}
+                          >
+                            <ArrowRightLeft size={11} /> Concluir Transf.
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="primary-btn"
+                          style={{ padding: '0.3rem 0.6rem', fontSize: '0.72rem', flexShrink: 0 }}
+                          onClick={() => handleResume(c.callId)}
+                        >
+                          <Play size={11} /> Retomar
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1161,16 +1240,26 @@ export default function VoipCenter({
                       </div>
 
                       {showTransferBox && (
-                        <div style={{ display: 'flex', gap: '0.45rem' }}>
+                        <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
                           <input
                             type="text"
                             className="voip-input"
+                            style={{ flex: 1, minWidth: 140 }}
                             placeholder="Ramal destino (ex: 1002)"
                             value={transferInput}
                             onChange={(e) => setTransferInput(e.target.value)}
                             onKeyDown={(e) => e.key === 'Enter' && handleTransfer()}
                           />
-                          <button type="button" className="primary-btn" style={{ padding: '0.45rem 0.85rem', fontSize: '0.78rem', flexShrink: 0 }} onClick={() => handleTransfer()}>
+                          <button
+                            type="button"
+                            className="secondary-btn"
+                            style={{ padding: '0.45rem 0.7rem', fontSize: '0.76rem', flexShrink: 0 }}
+                            title="Liga para o destino antes de transferir (mantém a chamada atual em espera)"
+                            onClick={handleConsultTransfer}
+                          >
+                            Consultar
+                          </button>
+                          <button type="button" className="primary-btn" style={{ padding: '0.45rem 0.85rem', fontSize: '0.76rem', flexShrink: 0 }} onClick={() => handleTransfer()}>
                             Transferir
                           </button>
                         </div>
@@ -1430,6 +1519,15 @@ export default function VoipCenter({
               {voipState?.aiVoiceName && (
                 <div style={{ fontSize: '0.7rem', color: 'var(--muted)', marginTop: 4 }}>
                   Áudio em cache: <strong>{voipState.aiVoiceName}</strong>
+                </div>
+              )}
+              {voipState?.aiVoiceFallback && currentAiDraft.audioSource === 'neural' && (
+                <div style={{
+                  marginTop: 6, padding: '0.5rem 0.7rem', borderRadius: 9,
+                  background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.4)',
+                  fontSize: '0.72rem', color: '#fecaca', lineHeight: 1.4,
+                }}>
+                  <strong>Voz PT-BR do Windows não detectada neste PC</strong> — usando tom de espera (chime). Para voz falada, instale o pacote de voz PT-BR do Windows ou envie um arquivo <strong>.WAV</strong> pronto abaixo.
                 </div>
               )}
             </div>
@@ -1721,7 +1819,7 @@ export default function VoipCenter({
                   onChange={(e) => {
                     const d = Number(e.target.value);
                     setHistDays(d);
-                    loadHistory(d);
+                    loadHistory(d, histCondo);
                   }}
                 >
                   <option value={1}>Hoje (24h)</option>
@@ -1729,6 +1827,21 @@ export default function VoipCenter({
                   <option value={30}>30 dias</option>
                 </select>
               </div>
+              <select
+                className="voip-select"
+                style={{ fontSize: '0.74rem', padding: '0.32rem 0.55rem' }}
+                value={histCondo}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setHistCondo(val);
+                  loadHistory(histDays, val);
+                }}
+              >
+                <option value="">Todos os condomínios</option>
+                {(historyData.condos || []).map((cn) => (
+                  <option key={cn} value={cn}>{cn}</option>
+                ))}
+              </select>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
                 {DISPOSITIONS.map((d) => {
                   const cnt = Number(metrics.dispositions?.[d.id] || 0);
@@ -1747,30 +1860,86 @@ export default function VoipCenter({
                 })}
               </div>
               <button type="button" className="primary-btn" disabled={exportingPdf} style={{ justifyContent: 'center', marginTop: 6 }} onClick={handleExportPdf}>
-                <FileText size={14} /> {exportingPdf ? 'Gerando PDF...' : 'Exportar PDF Síndico'}
+                <FileText size={14} /> {exportingPdf ? 'Gerando PDF...' : histCondo ? `Exportar PDF (${histCondo})` : 'Exportar PDF Síndico'}
               </button>
               <div style={{ fontSize: '0.7rem', color: 'var(--muted)' }}>
                 Gravações de áudio ficam armazenadas diretamente na nuvem PxTalk.
               </div>
             </div>
 
-            {/* Tabela de Histórico + Callback */}
+            {/* Tabela de Histórico + Callback + Exclusão Admin */}
             <div className="voip-panel" style={{ overflowX: 'auto' }}>
-              <div className="voip-panel-head" style={{ flexWrap: 'wrap' }}>
+              <div className="voip-panel-head" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
                 <span className="voip-panel-title">Histórico &amp; Retorno Rápido</span>
-                <div className="filter-chips" style={{ margin: 0 }}>
-                  {[
-                    { id: 'all', label: 'Todas' },
-                    { id: 'via_ai', label: 'Via IA' },
-                    { id: 'missed', label: 'Perdidas' },
-                    { id: 'sla_miss', label: 'SLA > 15s' },
-                  ].map((f) => (
-                    <button key={f.id} type="button" className={`filter-chip ${histFilter === f.id ? 'active' : ''}`} onClick={() => setHistFilter(f.id)}>
-                      {f.label}
-                    </button>
-                  ))}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', alignItems: 'center' }}>
+                  <input
+                    type="text"
+                    className="voip-input"
+                    style={{ width: 170, padding: '0.28rem 0.55rem', fontSize: '0.73rem' }}
+                    placeholder="Buscar ramal, local ou obs..."
+                    value={histSearch}
+                    onChange={(e) => setHistSearch(e.target.value)}
+                  />
+                  <div className="filter-chips" style={{ margin: 0 }}>
+                    {[
+                      { id: 'all', label: 'Todas' },
+                      { id: 'via_ai', label: 'Via IA' },
+                      { id: 'missed', label: 'Perdidas' },
+                      { id: 'sla_miss', label: 'SLA > 15s' },
+                    ].map((f) => (
+                      <button key={f.id} type="button" className={`filter-chip ${histFilter === f.id ? 'active' : ''}`} onClick={() => setHistFilter(f.id)}>
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
+
+              {role === 'admin' && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', alignItems: 'center', justifyContent: 'space-between', padding: '0.45rem 0.6rem', borderRadius: 9, background: '#0b0f17', border: '1px solid rgba(148,163,184,0.14)', fontSize: '0.72rem' }}>
+                  {clearConfirmScope ? (
+                    <>
+                      <span style={{ color: '#fecaca', fontWeight: 600 }}>
+                        Confirmar limpeza ({clearConfirmScope === 'missed' ? 'só perdidas' : clearConfirmScope === 'older30' ? 'anteriores a 30d' : 'TODO o histórico'}{histCondo ? ` de ${histCondo}` : ''})?
+                      </span>
+                      <div style={{ display: 'flex', gap: '0.4rem' }}>
+                        <button
+                          type="button"
+                          className="primary-btn"
+                          disabled={clearingHist}
+                          style={{ padding: '0.24rem 0.65rem', fontSize: '0.71rem', background: 'linear-gradient(135deg,#ef4444,#dc2626)', color: '#fff' }}
+                          onClick={() => handleClearHistory(clearConfirmScope)}
+                        >
+                          {clearingHist ? 'Apagando...' : 'Sim, apagar'}
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary-btn"
+                          style={{ padding: '0.24rem 0.55rem', fontSize: '0.71rem' }}
+                          onClick={() => setClearConfirmScope(null)}
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <span style={{ color: 'var(--muted)' }}>Gerenciar histórico (Admin):</span>
+                      <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                        <button type="button" className="secondary-btn" style={{ padding: '0.22rem 0.55rem', fontSize: '0.7rem' }} onClick={() => setClearConfirmScope('missed')}>
+                          <Trash2 size={11} /> Limpar Perdidas
+                        </button>
+                        <button type="button" className="secondary-btn" style={{ padding: '0.22rem 0.55rem', fontSize: '0.7rem' }} onClick={() => setClearConfirmScope('older30')}>
+                          <Trash2 size={11} /> Limpar &gt;30d
+                        </button>
+                        <button type="button" className="secondary-btn" style={{ padding: '0.22rem 0.55rem', fontSize: '0.7rem', color: '#f87171', borderColor: 'rgba(239,68,68,0.35)' }} onClick={() => setClearConfirmScope('all')}>
+                          <Trash2 size={11} /> Limpar Tudo
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
 
               {loadingHist ? (
                 <div style={{ color: 'var(--muted)', fontSize: '0.8rem' }}>Carregando histórico...</div>
@@ -1825,20 +1994,33 @@ export default function VoipCenter({
                               {l.status === 'answered' ? 'Atendida' : l.status === 'transferred' ? 'Transf.' : l.status === 'rejected' ? 'Desviada' : 'Perdida'}
                             </span>
                           </td>
-                          <td style={{ padding: '0.45rem' }}>
-                            {isMissed && l.caller_id ? (
-                              <button
-                                type="button"
-                                className="secondary-btn"
-                                style={{ fontSize: '0.7rem', padding: '0.24rem 0.55rem', whiteSpace: 'nowrap' }}
-                                onClick={() => {
-                                  setSubTab('live');
-                                  handleDialOut(l.caller_id, l.account_id ? String(l.account_id) : '');
-                                }}
-                              >
-                                <Phone size={11} /> Retornar
-                              </button>
-                            ) : '—'}
+                          <td style={{ padding: '0.45rem', whiteSpace: 'nowrap' }}>
+                            <div style={{ display: 'inline-flex', gap: '0.3rem', alignItems: 'center' }}>
+                              {isMissed && l.caller_id && (
+                                <button
+                                  type="button"
+                                  className="secondary-btn"
+                                  style={{ fontSize: '0.7rem', padding: '0.24rem 0.55rem', whiteSpace: 'nowrap' }}
+                                  onClick={() => {
+                                    setSubTab('live');
+                                    handleDialOut(l.caller_id, l.account_id ? String(l.account_id) : '');
+                                  }}
+                                >
+                                  <Phone size={11} /> Retornar
+                                </button>
+                              )}
+                              {role === 'admin' && (
+                                <button
+                                  type="button"
+                                  className="icon-btn icon-btn-sm danger"
+                                  title="Excluir este registro"
+                                  onClick={() => handleDeleteHistoryItem(l.id)}
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                              )}
+                              {!isMissed && role !== 'admin' && '—'}
+                            </div>
                           </td>
                         </tr>
                       );
