@@ -1,19 +1,21 @@
 {
   "name": "controlid-monitor-project",
-  "version": "3.13.0",
+  "version": "3.14.0",
   "description": "ID Pulse - Monitoramento de Dispositivos Control iD",
   "author": "Fox Protege",
   "main": "electron/main.js",
   "scripts": {
-    "install-all": "npm install --prefix backend && npm install --prefix frontend",
+    "install-all": "npm install --prefix backend && npm install --prefix frontend && npm install --prefix mobile",
     "dev-backend": "npm run dev --prefix backend",
     "dev-frontend": "npm run dev --prefix frontend",
+    "dev-mobile": "npm run dev --prefix mobile",
     "build-frontend": "npm run build --prefix frontend",
+    "build-mobile": "npm run build --prefix mobile",
     "start": "npm run build-frontend && npm start --prefix backend",
     "serve": "npm start --prefix backend",
     "electron:dev": "electron .",
-    "build:exe": "npm run build-frontend && electron-builder --win nsis --publish never",
-    "release:github": "npm run build-frontend && electron-builder --win nsis --publish always"
+    "build:exe": "npm run build-frontend && npm run build-mobile && electron-builder --win nsis --publish never",
+    "release:github": "npm run build-frontend && npm run build-mobile && electron-builder --win nsis --publish always"
   },
   "dependencies": {
     "electron-updater": "^6.8.11"
@@ -47,6 +49,7 @@
       "!backend/.env",
       "!backend/*.db*",
       "frontend/dist/**/*",
+      "mobile/dist/**/*",
       "package.json"
     ],
     "asarUnpack": [

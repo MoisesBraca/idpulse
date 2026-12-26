@@ -1,0 +1,9 @@
+{
+  "appId": "com.foxprotege.idpulse.mobile",
+  "appName": "ID Pulse",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  }
+}

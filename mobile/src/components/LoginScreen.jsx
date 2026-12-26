@@ -1,0 +1,265 @@
+import React, { useState, useEffect } from "react";
+import { Activity, Server, ShieldCheck, KeyRound, Eye, EyeOff, RefreshCw } from "lucide-react";
+import { apiRequest, pingServer } from "../lib/api";
+
+export default function LoginScreen({
+  serverUrl,
+  serverProfile,
+  onOpenServerModal,
+  onLoginSuccess,
+  showToast,
+}) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPass, setShowPass] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [health, setHealth] = useState({ checked: false, ok: false, latencyMs: null });
+
+  // Troca obrigatória de senha
+  const [pendingAuth, setPendingAuth] = useState(null);
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+
+  async function checkHealth(url) {
+    if (!url) {
+      setHealth({ checked: true, ok: false, latencyMs: null });
+      return;
+    }
+    const res = await pingServer(url);
+    setHealth({ checked: true, ok: res.ok, latencyMs: res.latencyMs, error: res.error });
+  }
+
+  useEffect(() => {
+    checkHealth(serverUrl);
+  }, [serverUrl]);
+
+  async function handleLogin(e) {
+    e.preventDefault();
+    setError("");
+    if (!username.trim() || !password) {
+      setError("Informe usuário e senha.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const { data } = await apiRequest("/api/login", {
+        method: "POST",
+        body: { username: username.trim(), password },
+        baseUrl: serverUrl,
+        token: "",
+        skipAuthRedirect: true,
+      });
+      if (data?.user?.mustChangePassword) {
+        setPendingAuth({ token: data.token, user: data.user, currentPassword: password });
+        setLoading(false);
+        return;
+      }
+      onLoginSuccess(data.token, data.user);
+    } catch (err) {
+      setError(err.message || "Falha ao autenticar.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleChangePassword(e) {
+    e.preventDefault();
+    setError("");
+    if (newPassword.length < 8) {
+      setError("A nova senha deve ter pelo menos 8 caracteres.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setError("As senhas não conferem.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const { data } = await apiRequest("/api/me/password", {
+        method: "POST",
+        baseUrl: serverUrl,
+        token: pendingAuth.token,
+        skipAuthRedirect: true,
+        body: {
+          currentPassword: pendingAuth.currentPassword,
+          newPassword,
+        },
+      });
+      showToast?.("Senha atualizada com sucesso", "success");
+      onLoginSuccess(data.token, data.user);
+    } catch (err) {
+      setError(err.message || "Não foi possível alterar a senha.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const badgeClass = !health.checked
+    ? "badge-muted"
+    : health.ok
+      ? "badge-success"
+      : "badge-danger";
+
+  return (
+    <div className="login-wrap">
+      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+        <div className="brand-mark">
+          <Activity size={26} />
+        </div>
+        <div>
+          <h1 className="screen-title">ID Pulse Mobile</h1>
+          <p className="screen-subtitle">Operação em campo via Tailscale</p>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        className="card"
+        onClick={onOpenServerModal}
+        style={{
+          textAlign: "left",
+          cursor: "pointer",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 10,
+          color: "inherit",
+          fontFamily: "inherit",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+          <Server size={18} style={{ color: "var(--primary)", flexShrink: 0 }} />
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 13, fontWeight: 600 }} className="truncate">
+              {serverProfile?.name || "Servidor ID Pulse"}
+            </div>
+            <div className="mono muted truncate" style={{ fontSize: 12 }}>
+              {serverUrl || "Não configurado"}
+            </div>
+          </div>
+        </div>
+        <span className={`badge ${badgeClass}`}>
+          <span
+            className={`dot ${
+              !health.checked ? "dot-primary" : health.ok ? "dot-success dot-live" : "dot-danger"
+            }`}
+          />
+          {!health.checked ? "..." : health.ok ? `${health.latencyMs}ms` : "Offline"}
+        </span>
+      </button>
+
+      {!pendingAuth ? (
+        <form className="card" onSubmit={handleLogin} style={{ display: "flex", flexDirection: "column", gap: 13 }}>
+          <div className="field">
+            <label htmlFor="login-user">Usuário</label>
+            <input
+              id="login-user"
+              className="input"
+              autoComplete="username"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="admin ou seu usuário"
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="login-pass">Senha</label>
+            <div style={{ position: "relative" }}>
+              <input
+                id="login-pass"
+                className="input"
+                type={showPass ? "text" : "password"}
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Digite sua senha"
+                style={{ paddingRight: 42 }}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPass((v) => !v)}
+                aria-label="Mostrar senha"
+                style={{
+                  position: "absolute",
+                  right: 6,
+                  top: "50%",
+                  transform: "translateY(-50%)",
+                  background: "transparent",
+                  border: 0,
+                  color: "var(--text-muted)",
+                  padding: 6,
+                  cursor: "pointer",
+                }}
+              >
+                {showPass ? <EyeOff size={18} /> : <Eye size={18} />}
+              </button>
+            </div>
+          </div>
+
+          {error && (
+            <div className="badge badge-danger" style={{ borderRadius: 10, padding: "8px 10px", whiteSpace: "normal" }}>
+              {error}
+            </div>
+          )}
+
+          <button className="btn btn-primary btn-full" type="submit" disabled={loading}>
+            <ShieldCheck size={17} />
+            {loading ? "Conectando..." : "Entrar no ID Pulse"}
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-sm btn-full"
+            onClick={() => checkHealth(serverUrl)}
+          >
+            <RefreshCw size={14} />
+            Testar conexão com o servidor
+          </button>
+        </form>
+      ) : (
+        <form className="card" onSubmit={handleChangePassword} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <KeyRound size={18} style={{ color: "var(--warning)" }} />
+            <div style={{ fontWeight: 700, fontSize: 14 }}>Troca obrigatória de senha</div>
+          </div>
+          <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+            Sua conta está usando a senha padrão. Crie uma nova senha forte (mínimo 8 caracteres).
+          </p>
+          <div className="field">
+            <label htmlFor="new-pass">Nova senha</label>
+            <input
+              id="new-pass"
+              className="input"
+              type="password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="conf-pass">Confirmar nova senha</label>
+            <input
+              id="conf-pass"
+              className="input"
+              type="password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+            />
+          </div>
+          {error && (
+            <div className="badge badge-danger" style={{ borderRadius: 10, padding: "8px 10px", whiteSpace: "normal" }}>
+              {error}
+            </div>
+          )}
+          <button className="btn btn-primary btn-full" type="submit" disabled={loading}>
+            {loading ? "Salvando..." : "Atualizar senha e entrar"}
+          </button>
+        </form>
+      )}
+
+      <p className="muted" style={{ textAlign: "center", fontSize: 12, margin: 0 }}>
+        Sessão protegida por JWT 24h • Zero portas abertas via Tailscale ACL
+      </p>
+    </div>
+  );
+}

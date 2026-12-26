@@ -225,6 +225,14 @@ function createApp() {
     res.status(404).json({ error: "Rota de API não encontrada" });
   });
 
+  const mobileDist = process.env.MOBILE_DIST_PATH || path.join(__dirname, "../mobile/dist");
+  app.use("/mobile", express.static(mobileDist));
+  app.get(["/mobile", "/mobile/*"], (_req, res, next) => {
+    res.sendFile(path.join(mobileDist, "index.html"), (err) => {
+      if (err) next();
+    });
+  });
+
   app.get("*", (req, res) => {
     res.sendFile(path.join(frontendDist, "index.html"), (err) => {
       if (err) {

@@ -471,6 +471,7 @@ if (gotLock) {
       process.env.HOST = config.allowNetwork ? "0.0.0.0" : "127.0.0.1";
       process.env.APP_VERSION = app.getVersion();
       process.env.FRONTEND_DIST_PATH = path.join(__dirname, "../frontend/dist");
+      process.env.MOBILE_DIST_PATH = path.join(__dirname, "../mobile/dist");
 
       serverModule = require("../backend/server");
       await serverModule.startServer(serverPort);

@@ -205,6 +205,10 @@ async function initDatabase() {
       offline_count   INTEGER DEFAULT 0,
       offline_summary TEXT DEFAULT '',
       notes           TEXT DEFAULT '',
+      photo_base64    TEXT DEFAULT '',
+      resolved        BOOLEAN DEFAULT FALSE,
+      resolved_at     TIMESTAMP DEFAULT NULL,
+      resolved_by     VARCHAR(50) DEFAULT '',
       created_at      TIMESTAMP DEFAULT NOW()
     );
   `);
@@ -310,6 +314,12 @@ async function initDatabase() {
         ["rtp_jitter_ms", "INTEGER DEFAULT 0"],
         ["rtp_loss_pct", "REAL DEFAULT 0"],
       ]);
+      await ensureSqliteColumns("shift_handovers", [
+        ["photo_base64", "TEXT DEFAULT ''"],
+        ["resolved", "BOOLEAN DEFAULT 0"],
+        ["resolved_at", "DATETIME DEFAULT NULL"],
+        ["resolved_by", "VARCHAR(50) DEFAULT ''"],
+      ]);
     } else {
       await db.query(`
         ALTER TABLE users
@@ -357,6 +367,13 @@ async function initDatabase() {
         ADD COLUMN IF NOT EXISTS sla_met BOOLEAN DEFAULT TRUE,
         ADD COLUMN IF NOT EXISTS rtp_jitter_ms INTEGER DEFAULT 0,
         ADD COLUMN IF NOT EXISTS rtp_loss_pct REAL DEFAULT 0;
+      `);
+      await db.query(`
+        ALTER TABLE shift_handovers
+        ADD COLUMN IF NOT EXISTS photo_base64 TEXT DEFAULT '',
+        ADD COLUMN IF NOT EXISTS resolved BOOLEAN DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMP DEFAULT NULL,
+        ADD COLUMN IF NOT EXISTS resolved_by VARCHAR(50) DEFAULT '';
       `);
     }
   } catch (migErr) {
