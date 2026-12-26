@@ -5,13 +5,15 @@ const fs = require("fs");
 const path = require("path");
 const initSqlJs = require("sql.js");
 
-const SERVER_VERSION = "2.0.0";
+const SERVER_VERSION = "3.0.0";
 const DEFAULT_BACKUP_INTERVAL_HOURS = 24;
 const DEFAULT_BACKUP_RETENTION_DAYS = 14;
 const MIN_BACKUP_KEEP = 5;
 const MAX_AUDIT_ROWS = 2000;
 const LOGIN_MAX_FAILURES = 10;
 const LOGIN_LOCK_WINDOW_MS = 15 * 60 * 1000;
+const VALID_REMOTE_ACTIONS = new Set(["ADD_CONDO", "ADD_DEVICE", "UPDATE_DEVICE", "REMOVE_DEVICE"]);
+const VALID_DEVICE_TYPES = new Set(["facial", "controladora", "vpn"]);
 
 const DEFAULT_FEATURES = {
   sip_calls: true,
@@ -153,6 +155,53 @@ async function openLicenseDb(dataDir) {
     );
   `);
 
+  db.run(`
+    CREATE TABLE IF NOT EXISTS remote_commands (
+      id             INTEGER PRIMARY KEY AUTOINCREMENT,
+      command_uid    TEXT UNIQUE NOT NULL,
+      license_id     INTEGER NOT NULL,
+      action         TEXT NOT NULL,
+      payload_json   TEXT NOT NULL,
+      signature      TEXT NOT NULL,
+      issued_at      TEXT NOT NULL,
+      status         TEXT NOT NULL DEFAULT 'pending',
+      result_message TEXT DEFAULT '',
+      acked_at       TEXT DEFAULT '',
+      created_by     TEXT DEFAULT 'admin',
+      created_at     TEXT NOT NULL
+    );
+  `);
+
+  db.run(`
+    CREATE TABLE IF NOT EXISTS daily_telemetry (
+      day          TEXT PRIMARY KEY,
+      validations  INTEGER NOT NULL DEFAULT 0,
+      mrr_snapshot REAL NOT NULL DEFAULT 0
+    );
+  `);
+
+  // Migrações não-destrutivas em bancos existentes
+  function ensureColumn(table, column, definition) {
+    const stmt = db.prepare(`PRAGMA table_info(${table})`);
+    let found = false;
+    while (stmt.step()) {
+      const row = stmt.getAsObject();
+      if (row.name === column) {
+        found = true;
+        break;
+      }
+    }
+    stmt.free();
+    if (!found) {
+      db.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  }
+
+  ensureColumn("licenses", "monthly_price", "REAL NOT NULL DEFAULT 0");
+  ensureColumn("licenses", "plan_name", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn("licenses", "inventory_json", "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn("licenses", "inventory_updated_at", "TEXT DEFAULT ''");
+
   function persist() {
     const tmp = `${dbPath}.tmp`;
     fs.writeFileSync(tmp, Buffer.from(db.export()));
@@ -197,12 +246,169 @@ async function openLicenseDb(dataDir) {
   };
 }
 
+function sanitizeInventory(raw) {
+  const condosIn = Array.isArray(raw?.condos) ? raw.condos.slice(0, 500) : [];
+  const devicesIn = Array.isArray(raw?.devices) ? raw.devices.slice(0, 2000) : [];
+
+  const condos = condosIn
+    .filter((c) => c && typeof c === "object")
+    .map((c) => ({
+      id: Number(c.id) || 0,
+      name: String(c.name || "").trim().slice(0, 120),
+      city: String(c.city || "").trim().slice(0, 100),
+      partner: String(c.partner || "").trim().slice(0, 100),
+    }))
+    .filter((c) => c.name);
+
+  const devices = devicesIn
+    .filter((d) => d && typeof d === "object")
+    .map((d) => ({
+      id: Number(d.id) || 0,
+      condo_id: Number(d.condo_id ?? d.condoId) || 0,
+      name: String(d.name || "").trim().slice(0, 120),
+      type: String(d.type || "facial").trim().toLowerCase().slice(0, 30),
+      ip: String(d.ip || "").trim().slice(0, 80),
+      port: String(d.port ?? "").trim().slice(0, 10),
+      login: String(d.login || "").trim().slice(0, 60),
+      sip_enabled: Boolean(d.sip_enabled ?? d.sipEnabled),
+      sip_ramal: String(d.sip_ramal ?? d.sipRamal ?? "").trim().slice(0, 30),
+      rtsp_url: String(d.rtsp_url ?? d.rtspUrl ?? "").trim().slice(0, 255),
+      rtsp_popup_enabled: Boolean(d.rtsp_popup_enabled ?? d.rtspPopupEnabled),
+      status: String(d.status || "checking").trim().slice(0, 25),
+      latency: d.latency == null ? null : Number(d.latency),
+    }))
+    .filter((d) => d.name);
+
+  return { condos, devices };
+}
+
+function redactCommandPayload(payload) {
+  if (!payload || typeof payload !== "object") return {};
+  const copy = { ...payload };
+  if ("senha" in copy && copy.senha) copy.senha = "[redacted]";
+  if ("password" in copy && copy.password) copy.password = "[redacted]";
+  return copy;
+}
+
+function parseInventoryJson(raw) {
+  try {
+    const parsed = JSON.parse(raw || "{}");
+    return sanitizeInventory(parsed);
+  } catch {
+    return { condos: [], devices: [] };
+  }
+}
+
+function formatRemoteCommandRow(row) {
+  if (!row) return null;
+  let parsedPayload = {};
+  try {
+    parsedPayload = JSON.parse(row.payload_json || "{}");
+  } catch { /* ignore */ }
+  return {
+    id: row.id,
+    commandUid: row.command_uid,
+    licenseId: row.license_id,
+    clientName: row.client_name || undefined,
+    action: row.action,
+    payload: redactCommandPayload(parsedPayload),
+    signature: row.signature ? `${row.signature.slice(0, 10)}…${row.signature.slice(-6)}` : "",
+    issuedAt: row.issued_at || "",
+    status: row.status || "pending",
+    resultMessage: row.result_message || "",
+    ackedAt: row.acked_at || "",
+    createdBy: row.created_by || "admin",
+    createdAt: row.created_at || "",
+  };
+}
+
+function validateRemoteCommandPayload(action, raw) {
+  const b = raw && typeof raw === "object" ? raw : {};
+  if (action === "ADD_CONDO") {
+    const name = String(b.name || "").trim().slice(0, 100);
+    if (!name) return { error: "Nome do condomínio é obrigatório." };
+    return {
+      payload: {
+        name,
+        city: String(b.city || "").trim().slice(0, 100),
+        partner: String(b.partner || "").trim().slice(0, 100),
+      },
+    };
+  }
+  if (action === "ADD_DEVICE") {
+    const name = String(b.name || "").trim().slice(0, 100);
+    const ip = String(b.ip || "").trim().slice(0, 80);
+    if (!name || !ip) return { error: "Nome e IP/Host do dispositivo são obrigatórios." };
+    const rawType = String(b.type || "facial").trim().toLowerCase();
+    const type = VALID_DEVICE_TYPES.has(rawType) ? rawType : "facial";
+    return {
+      payload: {
+        condoId: Number(b.condoId || b.condo_id) || 0,
+        condoName: String(b.condoName || b.condo_name || "").trim().slice(0, 100),
+        name,
+        type,
+        ip,
+        port: String(b.port ?? (type === "vpn" ? "0" : "80")).trim().slice(0, 10),
+        login: String(b.login || "admin").trim().slice(0, 50),
+        senha: String(b.senha ?? b.password ?? "").slice(0, 200),
+        sip_enabled: Boolean(b.sip_enabled ?? b.sipEnabled ?? b.sip_ramal ?? b.sipRamal),
+        sip_ramal: String(b.sip_ramal ?? b.sipRamal ?? "").trim().slice(0, 20),
+        rtsp_url: String(b.rtsp_url ?? b.rtspUrl ?? "").trim().slice(0, 255),
+        rtsp_popup_enabled: Boolean(b.rtsp_popup_enabled ?? b.rtspPopupEnabled ?? b.rtsp_url ?? b.rtspUrl),
+      },
+    };
+  }
+  if (action === "UPDATE_DEVICE") {
+    const deviceId = Number(b.deviceId || b.device_id || b.id);
+    if (!Number.isInteger(deviceId) || deviceId <= 0) {
+      return { error: "ID do dispositivo inválido para atualização." };
+    }
+    const payload = { deviceId };
+    if (b.name !== undefined) payload.name = String(b.name).trim().slice(0, 100);
+    if (b.type !== undefined) {
+      const t = String(b.type).trim().toLowerCase();
+      if (VALID_DEVICE_TYPES.has(t)) payload.type = t;
+    }
+    if (b.ip !== undefined) payload.ip = String(b.ip).trim().slice(0, 80);
+    if (b.port !== undefined) payload.port = String(b.port).trim().slice(0, 10);
+    if (b.login !== undefined) payload.login = String(b.login).trim().slice(0, 50);
+    if (b.senha !== undefined && String(b.senha) !== "") payload.senha = String(b.senha).slice(0, 200);
+    if (b.sip_enabled !== undefined || b.sipEnabled !== undefined) {
+      payload.sip_enabled = Boolean(b.sip_enabled ?? b.sipEnabled);
+    }
+    if (b.sip_ramal !== undefined || b.sipRamal !== undefined) {
+      payload.sip_ramal = String(b.sip_ramal ?? b.sipRamal).trim().slice(0, 20);
+    }
+    if (b.rtsp_url !== undefined || b.rtspUrl !== undefined) {
+      payload.rtsp_url = String(b.rtsp_url ?? b.rtspUrl).trim().slice(0, 255);
+    }
+    if (b.rtsp_popup_enabled !== undefined || b.rtspPopupEnabled !== undefined) {
+      payload.rtsp_popup_enabled = Boolean(b.rtsp_popup_enabled ?? b.rtspPopupEnabled);
+    }
+    return { payload };
+  }
+  if (action === "REMOVE_DEVICE") {
+    const deviceId = Number(b.deviceId || b.device_id || b.id);
+    if (!Number.isInteger(deviceId) || deviceId <= 0) {
+      return { error: "ID do dispositivo inválido para remoção." };
+    }
+    return {
+      payload: {
+        deviceId,
+        deviceName: String(b.deviceName || b.name || "").trim().slice(0, 100),
+      },
+    };
+  }
+  return { error: "Ação remota não suportada." };
+}
+
 function formatLicenseRow(row) {
   if (!row) return null;
   let features = { ...DEFAULT_FEATURES };
   try {
     features = normalizeFeatures(JSON.parse(row.features_json || "{}"));
   } catch { /* ignore */ }
+  const inv = parseInventoryJson(row.inventory_json);
   return {
     id: row.id,
     licenseKey: row.license_key,
@@ -218,6 +424,14 @@ function formatLicenseRow(row) {
     limits: {
       maxCondos: Math.max(0, Number(row.max_condos) || 0),
       maxUsers: Math.max(0, Number(row.max_users) || 0),
+    },
+    monthlyPrice: Math.max(0, Number(row.monthly_price) || 0),
+    planName: row.plan_name || "",
+    inventoryUpdatedAt: row.inventory_updated_at || "",
+    inventorySummary: {
+      condos: inv.condos.length,
+      devices: inv.devices.length,
+      onlineDevices: inv.devices.filter((d) => d.status === "online").length,
     },
     lastSeenAt: row.last_seen_at || "",
     lastHostname: row.last_hostname || "",
@@ -483,6 +697,31 @@ async function createLicenseServer(options = {}) {
     };
   }
 
+  function bumpDailyTelemetry({ addValidation = false } = {}) {
+    try {
+      const day = new Date().toISOString().slice(0, 10);
+      const mrrRow = store.get(
+        "SELECT COALESCE(SUM(monthly_price), 0) AS total FROM licenses WHERE status != 'disabled'"
+      );
+      const mrrSnapshot = Math.max(0, Number(mrrRow?.total) || 0);
+      const cur = store.get("SELECT day, validations FROM daily_telemetry WHERE day = ?", [day]);
+      if (cur) {
+        const nextVal = (Number(cur.validations) || 0) + (addValidation ? 1 : 0);
+        store.run(
+          "UPDATE daily_telemetry SET validations = ?, mrr_snapshot = ? WHERE day = ?",
+          [nextVal, mrrSnapshot, day]
+        );
+      } else {
+        store.run(
+          "INSERT INTO daily_telemetry (day, validations, mrr_snapshot) VALUES (?, ?, ?)",
+          [day, addValidation ? 1 : 0, mrrSnapshot]
+        );
+      }
+      const cutoff = new Date(Date.now() - 90 * 86400 * 1000).toISOString().slice(0, 10);
+      store.run("DELETE FROM daily_telemetry WHERE day < ?", [cutoff]);
+    } catch { /* ignore telemetry errors */ }
+  }
+
   function signLicensePayload(payload) {
     const payloadStr = JSON.stringify(payload);
     const signature = crypto
@@ -637,7 +876,113 @@ async function createLicenseServer(options = {}) {
     };
 
     const signed = signLicensePayload(payload);
+    bumpDailyTelemetry({ addValidation: true });
     res.json({ valid: isUsable, ...signed });
+  });
+
+  // Sincronização de inventário + fila de comandos remotos assinados (Ed25519)
+  app.post("/api/license/remote/sync", validateLimiter, (req, res) => {
+    const rawKey = typeof req.body?.licenseKey === "string" ? req.body.licenseKey.trim().toUpperCase() : "";
+    const product = typeof req.body?.product === "string" && req.body.product.trim()
+      ? req.body.product.trim().toLowerCase()
+      : "idpulse";
+    const machineId = typeof req.body?.machineId === "string" ? req.body.machineId.trim().slice(0, 128) : "";
+    const clientIp = getClientIp(req);
+
+    if (!rawKey) {
+      return res.status(400).json({ ok: false, error: "Informe a chave de licença." });
+    }
+
+    const row = store.get("SELECT * FROM licenses WHERE UPPER(license_key) = ?", [rawKey]);
+    if (!row) {
+      return res.status(404).json({ ok: false, error: "Licença não encontrada." });
+    }
+    const lic = formatLicenseRow(row);
+    if (lic.product.toLowerCase() !== product) {
+      return res.status(403).json({ ok: false, error: "Produto incompatível." });
+    }
+    if (lic.status === "disabled") {
+      return res.status(403).json({ ok: false, error: "Licença desativada." });
+    }
+    if (lic.expiresAt && /^\d{4}-\d{2}-\d{2}$/.test(lic.expiresAt)) {
+      if (Date.now() > new Date(`${lic.expiresAt}T23:59:59.999Z`).getTime()) {
+        return res.status(403).json({ ok: false, error: "Licença vencida." });
+      }
+    }
+    if (lic.machineLocked && lic.machineId && machineId && lic.machineId !== machineId) {
+      recordAudit("cliente", "MACHINE_MISMATCH", lic.clientName, "Tentativa de sync remoto de outro PC", clientIp, { throttleMs: 60000 });
+      return res.status(403).json({ ok: false, error: "Machine ID divergente." });
+    }
+
+    const nowIso = new Date().toISOString();
+
+    // 1. Processa ACKs enviados pelo cliente e remove senhas em trânsito do registro
+    const acks = Array.isArray(req.body?.acks) ? req.body.acks.slice(0, 50) : [];
+    for (const ack of acks) {
+      const uid = String(ack?.commandUid || "").trim();
+      if (!uid) continue;
+      const cmdRow = store.get(
+        "SELECT * FROM remote_commands WHERE command_uid = ? AND license_id = ?",
+        [uid, lic.id]
+      );
+      if (!cmdRow) continue;
+      const ok = Boolean(ack.ok);
+      const nextStatus = ok ? "acked" : "failed";
+      const resultMsg = String(ack.message || "").trim().slice(0, 260);
+      let redactedJson = cmdRow.payload_json;
+      try {
+        redactedJson = JSON.stringify(redactCommandPayload(JSON.parse(cmdRow.payload_json || "{}")));
+      } catch { /* ignore */ }
+      store.run(
+        `UPDATE remote_commands
+         SET status = ?, result_message = ?, acked_at = ?, payload_json = ?
+         WHERE id = ?`,
+        [nextStatus, resultMsg, nowIso, redactedJson, cmdRow.id]
+      );
+      recordAudit(
+        "cliente",
+        ok ? "REMOTE_CMD_ACK" : "REMOTE_CMD_FAILED",
+        lic.clientName,
+        `${uid} (${cmdRow.action})${resultMsg ? ` • ${resultMsg}` : ""}`,
+        clientIp
+      );
+    }
+
+    // 2. Atualiza snapshot de inventário (sem nunca persistir senhas)
+    if (req.body?.inventory && typeof req.body.inventory === "object") {
+      const sanitized = sanitizeInventory(req.body.inventory);
+      store.run(
+        "UPDATE licenses SET inventory_json = ?, inventory_updated_at = ?, last_seen_at = ?, last_ip = ? WHERE id = ?",
+        [JSON.stringify(sanitized), nowIso, nowIso, clientIp, lic.id]
+      );
+    }
+
+    // 3. Retorna até 20 comandos pendentes assinados com Ed25519
+    const pendingRows = store.all(
+      "SELECT * FROM remote_commands WHERE license_id = ? AND status = 'pending' ORDER BY id ASC LIMIT 20",
+      [lic.id]
+    );
+    const commands = pendingRows.map((r) => {
+      let payload = {};
+      try { payload = JSON.parse(r.payload_json || "{}"); } catch { /* ignore */ }
+      const payloadStr = JSON.stringify({
+        commandUid: r.command_uid,
+        licenseKey: lic.licenseKey,
+        action: r.action,
+        payload,
+        issuedAt: r.issued_at,
+      });
+      return {
+        commandUid: r.command_uid,
+        action: r.action,
+        payload,
+        payloadStr,
+        signature: r.signature,
+        issuedAt: r.issued_at,
+      };
+    });
+
+    res.json({ ok: true, commands });
   });
 
   // =========================================================================
@@ -690,6 +1035,12 @@ async function createLicenseServer(options = {}) {
   app.get("/api/admin/meta", adminRequired, (_req, res) => {
     const allLicenses = store.all("SELECT * FROM licenses ORDER BY created_at DESC").map(formatLicenseRow);
     const products = Array.from(new Set(allLicenses.map((l) => l.product).filter(Boolean))).sort();
+    const telemetry = store.all("SELECT day, validations, mrr_snapshot FROM daily_telemetry ORDER BY day DESC LIMIT 30").reverse();
+    const pendingCommandsCount = Number(store.get("SELECT COUNT(*) AS cnt FROM remote_commands WHERE status = 'pending'")?.cnt) || 0;
+    const ackedCommandsCount = Number(store.get("SELECT COUNT(*) AS cnt FROM remote_commands WHERE status = 'acked'")?.cnt) || 0;
+    const failedCommandsCount = Number(store.get("SELECT COUNT(*) AS cnt FROM remote_commands WHERE status = 'failed'")?.cnt) || 0;
+    const totalManagedDevices = allLicenses.reduce((sum, l) => sum + (l.inventorySummary?.devices || 0), 0);
+    const mrrTotal = allLicenses.filter((l) => l.status !== "disabled").reduce((sum, l) => sum + (l.monthlyPrice || 0), 0);
     res.json({
       publicKey: publicKeyPem,
       graceDays,
@@ -697,7 +1048,15 @@ async function createLicenseServer(options = {}) {
       serverVersion: SERVER_VERSION,
       uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
       products,
-      stats: computeStats(allLicenses),
+      stats: {
+        ...computeStats(allLicenses),
+        mrrTotal,
+        pendingCommandsCount,
+        ackedCommandsCount,
+        failedCommandsCount,
+        totalManagedDevices,
+      },
+      telemetry,
     });
   });
 
@@ -779,6 +1138,8 @@ async function createLicenseServer(options = {}) {
     const features = normalizeFeatures(body.features);
     const maxCondos = Math.max(0, parseInt(body.limits?.maxCondos ?? body.maxCondos, 10) || 0);
     const maxUsers = Math.max(0, parseInt(body.limits?.maxUsers ?? body.maxUsers, 10) || 0);
+    const monthlyPrice = Math.max(0, Number(body.monthlyPrice) || 0);
+    const planName = String(body.planName || "").trim().slice(0, 60);
     const notes = String(body.notes || "").trim().slice(0, 500);
     const nowIso = new Date().toISOString();
 
@@ -790,15 +1151,16 @@ async function createLicenseServer(options = {}) {
     store.run(
       `INSERT INTO licenses (
         license_key, product, client_name, contact, status, message, expires_at,
-        machine_id, machine_locked, features_json, max_condos, max_users, notes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?)`,
+        machine_id, machine_locked, features_json, max_condos, max_users, monthly_price, plan_name, notes, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         licenseKey, product, clientName, contact, status, message, expiresAt,
-        machineLocked, JSON.stringify(features), maxCondos, maxUsers, notes, nowIso, nowIso,
+        machineLocked, JSON.stringify(features), maxCondos, maxUsers, monthlyPrice, planName, notes, nowIso, nowIso,
       ]
     );
 
     const created = store.get("SELECT * FROM licenses WHERE license_key = ?", [licenseKey]);
+    bumpDailyTelemetry({ addValidation: false });
     recordAudit(req.admin.u, "CRIAR_LICENCA", clientName, `Chave ${licenseKey} • Produto ${product} • Status ${status}`, getClientIp(req));
     res.json({ success: true, license: formatLicenseRow(created) });
   });
@@ -835,21 +1197,28 @@ async function createLicenseServer(options = {}) {
     const maxUsers = body.limits?.maxUsers !== undefined || body.maxUsers !== undefined
       ? Math.max(0, parseInt(body.limits?.maxUsers ?? body.maxUsers, 10) || 0)
       : prev.limits.maxUsers;
+    const monthlyPrice = body.monthlyPrice !== undefined
+      ? Math.max(0, Number(body.monthlyPrice) || 0)
+      : prev.monthlyPrice;
+    const planName = body.planName !== undefined
+      ? String(body.planName || "").trim().slice(0, 60)
+      : prev.planName;
     const notes = body.notes !== undefined ? String(body.notes || "").trim().slice(0, 500) : prev.notes;
     const nowIso = new Date().toISOString();
 
     store.run(
       `UPDATE licenses
        SET product = ?, client_name = ?, contact = ?, status = ?, message = ?, expires_at = ?,
-           machine_locked = ?, features_json = ?, max_condos = ?, max_users = ?, notes = ?, updated_at = ?
+           machine_locked = ?, features_json = ?, max_condos = ?, max_users = ?, monthly_price = ?, plan_name = ?, notes = ?, updated_at = ?
        WHERE id = ?`,
       [
         product, clientName, contact, status, message, expiresAt,
-        machineLocked, JSON.stringify(features), maxCondos, maxUsers, notes, nowIso, id,
+        machineLocked, JSON.stringify(features), maxCondos, maxUsers, monthlyPrice, planName, notes, nowIso, id,
       ]
     );
 
     const updated = store.get("SELECT * FROM licenses WHERE id = ?", [id]);
+    bumpDailyTelemetry({ addValidation: false });
     const isQuickStatus = body.status !== undefined && body.status !== prev.status && Object.keys(body).length <= 2;
     const action = isQuickStatus ? "STATUS_ALTERADO" : "EDITAR_LICENCA";
     const details = status !== prev.status
@@ -923,10 +1292,103 @@ async function createLicenseServer(options = {}) {
   app.delete("/api/admin/licenses/:id", adminRequired, (req, res) => {
     const id = Number(req.params.id);
     const existing = store.get("SELECT client_name, license_key FROM licenses WHERE id = ?", [id]);
+    store.run("DELETE FROM remote_commands WHERE license_id = ?", [id]);
     store.run("DELETE FROM licenses WHERE id = ?", [id]);
     if (existing) {
       recordAudit(req.admin.u, "EXCLUIR_LICENCA", existing.client_name, `Chave ${existing.license_key}`, getClientIp(req));
     }
+    bumpDailyTelemetry({ addValidation: false });
+    res.json({ success: true });
+  });
+
+  // Rotas de Provisionamento Remoto (Admin)
+  app.get("/api/admin/commands", adminRequired, (_req, res) => {
+    const rows = store.all(
+      `SELECT rc.*, l.client_name
+       FROM remote_commands rc
+       LEFT JOIN licenses l ON l.id = rc.license_id
+       ORDER BY rc.id DESC LIMIT 40`
+    );
+    res.json({ commands: rows.map(formatRemoteCommandRow) });
+  });
+
+  app.get("/api/admin/licenses/:id/remote", adminRequired, (req, res) => {
+    const id = Number(req.params.id);
+    const existing = store.get("SELECT * FROM licenses WHERE id = ?", [id]);
+    if (!existing) return res.status(404).json({ error: "Licença não encontrada." });
+    const license = formatLicenseRow(existing);
+    const inventory = parseInventoryJson(existing.inventory_json);
+    const cmdRows = store.all(
+      `SELECT rc.*, l.client_name
+       FROM remote_commands rc
+       LEFT JOIN licenses l ON l.id = rc.license_id
+       WHERE rc.license_id = ?
+       ORDER BY rc.id DESC LIMIT 50`,
+      [id]
+    );
+    res.json({
+      license,
+      inventory,
+      inventoryUpdatedAt: license.inventoryUpdatedAt || "",
+      commands: cmdRows.map(formatRemoteCommandRow),
+    });
+  });
+
+  app.post("/api/admin/licenses/:id/commands", adminRequired, (req, res) => {
+    const id = Number(req.params.id);
+    const existing = store.get("SELECT * FROM licenses WHERE id = ?", [id]);
+    if (!existing) return res.status(404).json({ error: "Licença não encontrada." });
+    const lic = formatLicenseRow(existing);
+
+    const action = String(req.body?.action || "").trim().toUpperCase();
+    if (!VALID_REMOTE_ACTIONS.has(action)) {
+      return res.status(400).json({ error: "Ação remota inválida." });
+    }
+    const validated = validateRemoteCommandPayload(action, req.body?.payload || {});
+    if (validated.error) {
+      return res.status(400).json({ error: validated.error });
+    }
+
+    const commandUid = `CMD-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+    const issuedAt = new Date().toISOString();
+    const payloadStr = JSON.stringify({
+      commandUid,
+      licenseKey: lic.licenseKey,
+      action,
+      payload: validated.payload,
+      issuedAt,
+    });
+    const signature = crypto
+      .sign(null, Buffer.from(payloadStr, "utf8"), privateKeyPem)
+      .toString("base64");
+
+    store.run(
+      `INSERT INTO remote_commands (command_uid, license_id, action, payload_json, signature, issued_at, status, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      [commandUid, lic.id, action, JSON.stringify(validated.payload), signature, issuedAt, req.admin.u, issuedAt]
+    );
+
+    const targetLabel = validated.payload.name || validated.payload.deviceName || `#${validated.payload.deviceId || ""}`;
+    recordAudit(req.admin.u, "REMOTE_CMD_QUEUED", lic.clientName, `${commandUid} • ${action} • ${targetLabel}`, getClientIp(req));
+    const createdRow = store.get(
+      `SELECT rc.*, l.client_name FROM remote_commands rc LEFT JOIN licenses l ON l.id = rc.license_id WHERE rc.command_uid = ?`,
+      [commandUid]
+    );
+    res.json({ success: true, command: formatRemoteCommandRow(createdRow) });
+  });
+
+  app.delete("/api/admin/commands/:commandUid", adminRequired, (req, res) => {
+    const uid = String(req.params.commandUid || "").trim();
+    const row = store.get(
+      `SELECT rc.*, l.client_name FROM remote_commands rc LEFT JOIN licenses l ON l.id = rc.license_id WHERE rc.command_uid = ?`,
+      [uid]
+    );
+    if (!row) return res.status(404).json({ error: "Comando não encontrado." });
+    if (row.status !== "pending") {
+      return res.status(400).json({ error: "Apenas comandos pendentes podem ser cancelados." });
+    }
+    store.run("DELETE FROM remote_commands WHERE id = ?", [row.id]);
+    recordAudit(req.admin.u, "REMOTE_CMD_CANCELADO", row.client_name || "", `${uid} (${row.action})`, getClientIp(req));
     res.json({ success: true });
   });
 

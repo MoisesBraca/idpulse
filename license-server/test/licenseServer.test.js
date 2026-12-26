@@ -170,7 +170,7 @@ test("license-server cria cliente, assina validacao Ed25519, trava PC e bloqueia
     });
     assert.equal(metaRes.status, 200);
     const metaBody = await metaRes.json();
-    assert.equal(metaBody.serverVersion, "2.0.0");
+    assert.equal(metaBody.serverVersion, "3.0.0");
     assert.equal(metaBody.stats.total, 1);
 
     const auditRes = await fetch(`${base}/api/admin/audit?limit=50`, {
@@ -237,6 +237,130 @@ test("license-server bloqueia brute-force no login apos 10 falhas e registra aud
 
     const logs = store.all("SELECT action FROM license_audit_logs WHERE action = 'BRUTEFORCE_BLOQUEADO'");
     assert.equal(logs.length, 1);
+  } finally {
+    await new Promise((r) => server.close(r));
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("license-server gerencia comandos remotos Ed25519, redige senha apos ACK e cancela pendentes", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "idpulse-lic-rem-"));
+  const { app, store, publicKeyPem } = await createLicenseServer({
+    dataDir: tmpDir,
+    adminUser: "admin",
+    adminPass: "senha-remota-123",
+  });
+
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    const { token } = await (await fetch(`${base}/api/admin/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: "senha-remota-123" }),
+    })).json();
+
+    const { license } = await (await fetch(`${base}/api/admin/licenses`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        clientName: "Cliente Remoto",
+        planName: "Pro",
+        monthlyPrice: 290,
+      }),
+    })).json();
+    assert.equal(license.monthlyPrice, 290);
+    assert.equal(license.planName, "Pro");
+
+    // Vincula PC-REMOTO
+    await fetch(`${base}/api/license/validate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ licenseKey: license.licenseKey, product: "idpulse", machineId: "PC-REMOTO" }),
+    });
+
+    // Enfileira ADD_DEVICE com senha
+    const cmdRes = await fetch(`${base}/api/admin/licenses/${license.id}/commands`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        action: "ADD_DEVICE",
+        payload: {
+          condoName: "Portal Teste",
+          name: "Facial Entrada",
+          type: "facial",
+          ip: "172.16.10.50",
+          port: "80",
+          login: "admin",
+          senha: "SegredoSuperForte!",
+          sip_ramal: "1815",
+        },
+      }),
+    });
+    assert.equal(cmdRes.status, 200);
+    const { command } = await cmdRes.json();
+    // UI admin nunca deve receber a senha em texto puro
+    assert.equal(command.payload.senha, "[redacted]");
+
+    // Cliente sincroniza inventario (mesmo se tentar mandar senha, deve ser removida) e recebe comando assinado
+    const sync1 = await (await fetch(`${base}/api/license/remote/sync`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        licenseKey: license.licenseKey,
+        product: "idpulse",
+        machineId: "PC-REMOTO",
+        inventory: {
+          condos: [{ id: 1, name: "Portal Teste", partner: "2BSpace" }],
+          devices: [{ id: 10, condo_id: 1, name: "Old", type: "facial", ip: "10.0.0.1", port: "80", senha: "NAO_SALVAR" }],
+        },
+        acks: [],
+      }),
+    })).json();
+    assert.equal(sync1.ok, true);
+    assert.equal(sync1.commands.length, 1);
+    const delivered = sync1.commands[0];
+    assert.equal(delivered.payload.senha, "SegredoSuperForte!");
+    assert.equal(
+      crypto.verify(null, Buffer.from(delivered.payloadStr, "utf8"), publicKeyPem, Buffer.from(delivered.signature, "base64")),
+      true
+    );
+
+    // Verifica que inventario não gravou senha
+    const invRow = store.get("SELECT inventory_json FROM licenses WHERE id = ?", [license.id]);
+    assert.equal(invRow.inventory_json.includes("NAO_SALVAR"), false);
+
+    // Cliente envia ACK e confirma que a senha foi redatada no banco da Central
+    await fetch(`${base}/api/license/remote/sync`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        licenseKey: license.licenseKey,
+        product: "idpulse",
+        machineId: "PC-REMOTO",
+        acks: [{ commandUid: delivered.commandUid, ok: true, message: "Criado com sucesso" }],
+      }),
+    });
+    const dbCmd = store.get("SELECT status, payload_json FROM remote_commands WHERE command_uid = ?", [delivered.commandUid]);
+    assert.equal(dbCmd.status, "acked");
+    assert.equal(dbCmd.payload_json.includes("SegredoSuperForte!"), false);
+    assert.equal(dbCmd.payload_json.includes("[redacted]"), true);
+
+    // Enfileira comando extra e testa cancelamento
+    const cancelCreate = await (await fetch(`${base}/api/admin/licenses/${license.id}/commands`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ action: "ADD_CONDO", payload: { name: "Temporario" } }),
+    })).json();
+    const cancelRes = await fetch(`${base}/api/admin/commands/${cancelCreate.command.commandUid}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(cancelRes.status, 200);
   } finally {
     await new Promise((r) => server.close(r));
     store.close();

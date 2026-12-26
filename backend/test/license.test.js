@@ -167,3 +167,159 @@ test("Integracao ID Pulse <-> License Server: ativacao, privilegios, offline 3 d
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("Provisionamento remoto E2E: ADD_CONDO + ADD_DEVICE criptografado, ACK e inventario na Central", async () => {
+  process.env.DATA_ENCRYPTION_KEY = process.env.DATA_ENCRYPTION_KEY || "test-e2e-enc-key-123456789012345";
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "idpulse-e2e-prov-"));
+  const { app, store: licStore } = await createLicenseServer({
+    dataDir: tmpDir,
+    adminUser: "admin",
+    adminPass: "e2epass123",
+    graceDays: 3,
+  });
+
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  // Mock DB com suporte a settings, condos, devices e audit_logs
+  const settings = new Map();
+  const condos = [];
+  const devices = [];
+  let nextCondoId = 1;
+  let nextDevId = 1;
+
+  const mockDb = {
+    async query(sql, params = []) {
+      const s = String(sql).trim();
+      if (/SELECT\s+key,\s*value\s+FROM\s+settings/i.test(s)) {
+        return {
+          rows: Array.from(settings.entries())
+            .filter(([k]) => params.length === 0 || params.includes(k))
+            .map(([key, value]) => ({ key, value })),
+        };
+      }
+      if (/INSERT\s+INTO\s+settings/i.test(s)) {
+        settings.set(String(params[0]), String(params[1] ?? ""));
+        return { rows: [], rowCount: 1 };
+      }
+      if (/UPDATE\s+settings/i.test(s)) {
+        settings.set(String(params[1]), String(params[0] ?? ""));
+        return { rows: [], rowCount: 1 };
+      }
+      if (/SELECT\s+COUNT\(\*\)\s+AS\s+cnt\s+FROM\s+condos/i.test(s)) {
+        return { rows: [{ cnt: condos.length }] };
+      }
+      if (/SELECT\s+id\s+FROM\s+condos\s+WHERE\s+LOWER\(name\)/i.test(s)) {
+        const hit = condos.find((c) => c.name.toLowerCase() === String(params[0]).toLowerCase());
+        return { rows: hit ? [{ id: hit.id }] : [] };
+      }
+      if (/SELECT\s+id\s+FROM\s+condos\s+WHERE\s+id\s*=/i.test(s)) {
+        const hit = condos.find((c) => c.id === Number(params[0]));
+        return { rows: hit ? [{ id: hit.id }] : [] };
+      }
+      if (/SELECT\s+id,\s*name,\s*city,\s*partner\s+FROM\s+condos/i.test(s)) {
+        return { rows: [...condos] };
+      }
+      if (/INSERT\s+INTO\s+condos/i.test(s)) {
+        condos.push({ id: nextCondoId++, name: params[0], city: params[1] || "", partner: params[2] || "" });
+        return { rows: [], rowCount: 1 };
+      }
+      if (/SELECT\s+id,\s*condo_id,\s*name/i.test(s)) {
+        return { rows: [...devices] };
+      }
+      if (/INSERT\s+INTO\s+devices/i.test(s)) {
+        devices.push({
+          id: nextDevId++,
+          condo_id: params[0],
+          name: params[1],
+          type: params[2],
+          ip: params[3],
+          port: params[4],
+          login: params[5],
+          senha: params[6],
+          sip_enabled: params[7],
+          sip_ramal: params[8],
+          rtsp_url: params[9],
+          rtsp_popup_enabled: params[10],
+          status: "checking",
+          latency: null,
+        });
+        return { rows: [], rowCount: 1 };
+      }
+      if (/INSERT\s+INTO\s+audit_logs/i.test(s)) {
+        return { rows: [], rowCount: 1 };
+      }
+      return { rows: [] };
+    },
+  };
+
+  try {
+    const { token } = await (await fetch(`${base}/api/admin/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: "e2epass123" }),
+    })).json();
+
+    const { license } = await (await fetch(`${base}/api/admin/licenses`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ clientName: "Cliente E2E" }),
+    })).json();
+
+    // 1. Ativa no ID Pulse
+    await activateLicenseKey(mockDb, license.licenseKey, `${base}/api/license`);
+
+    // 2. Central enfileira ADD_CONDO e ADD_DEVICE (com senha)
+    await fetch(`${base}/api/admin/licenses/${license.id}/commands`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ action: "ADD_CONDO", payload: { name: "Solar das Flores", partner: "Fox" } }),
+    });
+    await fetch(`${base}/api/admin/licenses/${license.id}/commands`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        action: "ADD_DEVICE",
+        payload: {
+          condoName: "Solar das Flores",
+          name: "Facial Portaria",
+          type: "facial",
+          ip: "172.16.20.10",
+          port: "80",
+          login: "admin",
+          senha: "DeviceSecret@2026",
+          sip_ramal: "1901",
+        },
+      }),
+    });
+
+    // 3. ID Pulse executa sync (valida Ed25519, aplica comandos e manda ACK + inventário)
+    await syncLicenseWithServer(mockDb);
+
+    assert.equal(condos.length, 1);
+    assert.equal(condos[0].name, "Solar das Flores");
+    assert.equal(devices.length, 1);
+    assert.equal(devices[0].name, "Facial Portaria");
+    assert.match(devices[0].senha, /^enc:v1:/);
+    assert.equal(devices[0].senha.includes("DeviceSecret@2026"), false);
+
+    // 4. Confirma na Central que inventário chegou (sem senha) e comandos foram ACKed com senha redatada
+    const remoteRes = await (await fetch(`${base}/api/admin/licenses/${license.id}/remote`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })).json();
+    assert.equal(remoteRes.inventory.condos.length, 1);
+    assert.equal(remoteRes.inventory.devices.length, 1);
+    assert.equal("senha" in remoteRes.inventory.devices[0], false);
+    assert.equal(remoteRes.commands.length, 2);
+    assert.ok(remoteRes.commands.every((c) => c.status === "acked"));
+    const devCmd = remoteRes.commands.find((c) => c.action === "ADD_DEVICE");
+    assert.equal(devCmd.payload.senha, "[redacted]");
+  } finally {
+    resetLicenseStateForTests();
+    await new Promise((r) => server.close(r));
+    licStore.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

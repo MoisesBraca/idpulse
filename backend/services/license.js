@@ -2,6 +2,8 @@ const axios = require("axios");
 const crypto = require("crypto");
 const os = require("os");
 const { upsertSetting } = require("./telegram");
+const { encryptSecret } = require("./secrets");
+const { logAudit } = require("./audit");
 
 const DEFAULT_LICENSE_SERVER_URL =
   process.env.LICENSE_SERVER_URL || "https://painel.taild919a9.ts.net/api/license";
@@ -27,7 +29,230 @@ const LICENSE_SETTINGS_KEYS = [
   "license_cached_payload",
   "license_cached_signature",
   "license_last_verified_at",
+  "license_executed_cmds_json",
 ];
+
+const executedRemoteCmds = new Set();
+let executedCmdsLoaded = false;
+
+function loadExecutedCmds(settingsMap) {
+  if (executedCmdsLoaded) return;
+  executedCmdsLoaded = true;
+  try {
+    const arr = JSON.parse(settingsMap.license_executed_cmds_json || "[]");
+    if (Array.isArray(arr)) {
+      for (const uid of arr) {
+        if (uid) executedRemoteCmds.add(String(uid));
+      }
+    }
+  } catch { /* ignore */ }
+}
+
+async function markCmdExecuted(db, commandUid) {
+  executedRemoteCmds.add(String(commandUid));
+  const recent = Array.from(executedRemoteCmds).slice(-100);
+  executedRemoteCmds.clear();
+  for (const uid of recent) executedRemoteCmds.add(uid);
+  try {
+    await upsertSetting(db, "license_executed_cmds_json", JSON.stringify(recent));
+  } catch { /* ignore */ }
+}
+
+async function collectLocalInventory(db) {
+  try {
+    const condosRes = await db.query(
+      "SELECT id, name, city, partner FROM condos ORDER BY name ASC"
+    );
+    const devsRes = await db.query(
+      "SELECT id, condo_id, name, type, ip, port, login, sip_enabled, sip_ramal, rtsp_url, rtsp_popup_enabled, status, latency FROM devices ORDER BY id ASC"
+    );
+    return {
+      condos: condosRes?.rows || [],
+      devices: devsRes?.rows || [],
+    };
+  } catch {
+    // Em mocks de teste ou bancos sem tabelas operacionais, apenas ignora
+    return null;
+  }
+}
+
+async function executeRemoteCommand(db, parsed) {
+  const action = String(parsed?.action || "").toUpperCase();
+  const p = parsed?.payload && typeof parsed.payload === "object" ? parsed.payload : {};
+  const auditActor = { user: { id: null, username: "central-remota" } };
+
+  if (action === "ADD_CONDO") {
+    const name = String(p.name || "").trim().slice(0, 100);
+    if (!name) throw new Error("Nome do condomínio vazio.");
+    const { maxCondos } = getLimits();
+    if (maxCondos > 0) {
+      const cntRes = await db.query("SELECT COUNT(*) AS cnt FROM condos");
+      const current = Number(cntRes.rows[0]?.cnt || 0);
+      if (current >= maxCondos) {
+        throw new Error(`Limite de ${maxCondos} condomínio(s) atingido na licença.`);
+      }
+    }
+    const existing = await db.query("SELECT id FROM condos WHERE LOWER(name) = LOWER($1)", [name]);
+    if (existing.rows.length > 0) {
+      return `Condomínio "${name}" já existia (#${existing.rows[0].id}).`;
+    }
+    await db.query(
+      "INSERT INTO condos (name, city, partner) VALUES ($1, $2, $3)",
+      [name, String(p.city || "").trim().slice(0, 100), String(p.partner || "").trim().slice(0, 100)]
+    );
+    await logAudit(auditActor, "PROVISIONAMENTO_REMOTO", name, `Condomínio adicionado (${parsed.commandUid})`);
+    return `Condomínio "${name}" criado com sucesso.`;
+  }
+
+  if (action === "ADD_DEVICE") {
+    const name = String(p.name || "").trim().slice(0, 100);
+    const ip = String(p.ip || "").trim().slice(0, 80);
+    if (!name || !ip) throw new Error("Nome e IP do dispositivo são obrigatórios.");
+
+    let condoId = Number(p.condoId) || 0;
+    if (condoId > 0) {
+      const checkCondo = await db.query("SELECT id FROM condos WHERE id = $1", [condoId]);
+      if (!checkCondo.rows?.length) condoId = 0;
+    }
+    if (!condoId && p.condoName) {
+      const cName = String(p.condoName).trim().slice(0, 100);
+      const found = await db.query("SELECT id FROM condos WHERE LOWER(name) = LOWER($1)", [cName]);
+      if (found.rows?.length) {
+        condoId = Number(found.rows[0].id);
+      } else {
+        await db.query("INSERT INTO condos (name, city, partner) VALUES ($1, '', '')", [cName]);
+        const created = await db.query("SELECT id FROM condos WHERE LOWER(name) = LOWER($1)", [cName]);
+        condoId = Number(created.rows[0]?.id || 0);
+      }
+    }
+    if (!condoId) {
+      throw new Error("Condomínio destino não encontrado no ID Pulse.");
+    }
+
+    const type = ["facial", "controladora", "vpn"].includes(String(p.type || "").toLowerCase())
+      ? String(p.type).toLowerCase()
+      : "facial";
+    const port = String(p.port ?? (type === "vpn" ? "0" : "80")).trim().slice(0, 10);
+    const login = String(p.login || "admin").trim().slice(0, 50);
+    const encPass = encryptSecret(p.senha ? String(p.senha) : "admin");
+    const sipRamal = String(p.sip_ramal || "").trim().slice(0, 20);
+    const sipEnabled = Boolean(p.sip_enabled || sipRamal);
+    const rtspUrl = String(p.rtsp_url || "").trim().slice(0, 255);
+    const rtspPopup = Boolean(p.rtsp_popup_enabled || rtspUrl);
+
+    await db.query(
+      `INSERT INTO devices (condo_id, name, type, ip, port, login, senha, sip_enabled, sip_ramal, rtsp_url, rtsp_popup_enabled, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'checking')`,
+      [condoId, name, type, ip, port, login, encPass, sipEnabled, sipRamal, rtspUrl, rtspPopup]
+    );
+    await logAudit(auditActor, "PROVISIONAMENTO_REMOTO", name, `${type} ${ip}:${port} (${parsed.commandUid})`);
+    return `Dispositivo "${name}" (${ip}) adicionado.`;
+  }
+
+  if (action === "UPDATE_DEVICE") {
+    const deviceId = Number(p.deviceId);
+    if (!Number.isInteger(deviceId) || deviceId <= 0) throw new Error("ID de dispositivo inválido.");
+    const curRes = await db.query("SELECT * FROM devices WHERE id = $1", [deviceId]);
+    if (!curRes.rows?.length) throw new Error(`Dispositivo #${deviceId} não encontrado.`);
+    const cur = curRes.rows[0];
+    const name = p.name !== undefined ? String(p.name).trim().slice(0, 100) : cur.name;
+    const type = p.type && ["facial", "controladora", "vpn"].includes(String(p.type).toLowerCase())
+      ? String(p.type).toLowerCase()
+      : cur.type;
+    const ip = p.ip !== undefined ? String(p.ip).trim().slice(0, 80) : cur.ip;
+    const port = p.port !== undefined ? String(p.port).trim().slice(0, 10) : cur.port;
+    const login = p.login !== undefined ? String(p.login).trim().slice(0, 50) : cur.login;
+    const senha = p.senha ? encryptSecret(String(p.senha)) : cur.senha;
+    const sipEnabled = p.sip_enabled !== undefined ? Boolean(p.sip_enabled) : Boolean(cur.sip_enabled);
+    const sipRamal = p.sip_ramal !== undefined ? String(p.sip_ramal).trim().slice(0, 20) : (cur.sip_ramal || "");
+    const rtspUrl = p.rtsp_url !== undefined ? String(p.rtsp_url).trim().slice(0, 255) : (cur.rtsp_url || "");
+    const rtspPopup = p.rtsp_popup_enabled !== undefined ? Boolean(p.rtsp_popup_enabled) : Boolean(cur.rtsp_popup_enabled);
+
+    await db.query(
+      `UPDATE devices
+       SET name=$1, type=$2, ip=$3, port=$4, login=$5, senha=$6, sip_enabled=$7, sip_ramal=$8, rtsp_url=$9, rtsp_popup_enabled=$10
+       WHERE id=$11`,
+      [name, type, ip, port, login, senha, sipEnabled, sipRamal, rtspUrl, rtspPopup, deviceId]
+    );
+    await logAudit(auditActor, "PROVISIONAMENTO_REMOTO", name, `Dispositivo #${deviceId} atualizado (${parsed.commandUid})`);
+    return `Dispositivo "${name}" atualizado.`;
+  }
+
+  if (action === "REMOVE_DEVICE") {
+    const deviceId = Number(p.deviceId);
+    if (!Number.isInteger(deviceId) || deviceId <= 0) throw new Error("ID de dispositivo inválido.");
+    const curRes = await db.query("SELECT name FROM devices WHERE id = $1", [deviceId]);
+    const label = curRes.rows[0]?.name || `#${deviceId}`;
+    await db.query("DELETE FROM devices WHERE id = $1", [deviceId]);
+    await logAudit(auditActor, "PROVISIONAMENTO_REMOTO", label, `Dispositivo removido (${parsed.commandUid})`);
+    return `Dispositivo "${label}" removido.`;
+  }
+
+  throw new Error(`Ação remota desconhecida: ${action}`);
+}
+
+async function syncRemoteProvisioning(db, { serverUrl, licenseKey, machineId, pubKey, settingsMap = {} }) {
+  if (!licenseState.active || !pubKey || !licenseKey) return;
+  loadExecutedCmds(settingsMap);
+
+  const inventory = await collectLocalInventory(db);
+  if (!inventory) return;
+
+  const syncRes = await axios.post(
+    `${serverUrl}/remote/sync`,
+    { licenseKey, product: "idpulse", machineId, inventory, acks: [] },
+    { timeout: 10000, validateStatus: () => true }
+  );
+  if (syncRes.status < 200 || syncRes.status >= 300 || !Array.isArray(syncRes.data?.commands)) {
+    return;
+  }
+
+  const acks = [];
+  for (const cmd of syncRes.data.commands) {
+    const uid = String(cmd?.commandUid || "").trim();
+    if (!uid) continue;
+
+    if (!verifySignedPayload(cmd.payloadStr, cmd.signature, pubKey)) {
+      acks.push({ commandUid: uid, ok: false, message: "Assinatura Ed25519 inválida" });
+      continue;
+    }
+
+    let parsed;
+    try {
+      parsed = JSON.parse(cmd.payloadStr);
+    } catch {
+      acks.push({ commandUid: uid, ok: false, message: "Payload JSON inválido" });
+      continue;
+    }
+
+    if (parsed.licenseKey !== licenseKey || parsed.commandUid !== uid) {
+      acks.push({ commandUid: uid, ok: false, message: "Identificador/chave divergente" });
+      continue;
+    }
+
+    if (executedRemoteCmds.has(uid)) {
+      acks.push({ commandUid: uid, ok: true, message: "Comando já aplicado anteriormente (anti-replay)." });
+      continue;
+    }
+
+    try {
+      const msg = await executeRemoteCommand(db, parsed);
+      await markCmdExecuted(db, uid);
+      acks.push({ commandUid: uid, ok: true, message: msg });
+    } catch (err) {
+      acks.push({ commandUid: uid, ok: false, message: String(err.message || "Falha ao executar comando").slice(0, 200) });
+    }
+  }
+
+  if (acks.length > 0) {
+    const updatedInventory = await collectLocalInventory(db);
+    await axios.post(
+      `${serverUrl}/remote/sync`,
+      { licenseKey, product: "idpulse", machineId, inventory: updatedInventory || inventory, acks },
+      { timeout: 10000, validateStatus: () => true }
+    );
+  }
+}
 
 let licenseState = {
   enforced: process.env.LICENSE_ENFORCE === "true",
@@ -307,7 +532,13 @@ async function syncLicenseWithServer(db, opts = {}) {
       await upsertSetting(db, "license_last_verified_at", String(Date.now()));
     }
 
-    return applyPayloadToState(payload, { serverUrl, offlineMode: false, enforced });
+    const nextState = applyPayloadToState(payload, { serverUrl, offlineMode: false, enforced });
+    if (nextState.active && !opts.skipRemoteSync) {
+      await syncRemoteProvisioning(db, { serverUrl, licenseKey, machineId, pubKey, settingsMap }).catch((e) => {
+        console.warn("[RemoteProvisioning] Aviso:", e.message);
+      });
+    }
+    return nextState;
   } catch (err) {
     // Se falhou na ativação explícita de uma nova chave, propaga o erro para a UI
     if (opts.throwOnNetworkError) {
@@ -397,6 +628,8 @@ function featureRequired(featureKey) {
 }
 
 function resetLicenseStateForTests(override = null) {
+  executedRemoteCmds.clear();
+  executedCmdsLoaded = false;
   licenseState = {
     enforced: false,
     configured: false,
@@ -421,6 +654,7 @@ module.exports = {
   DEFAULT_LICENSE_SERVER_URL,
   verifySignedPayload,
   syncLicenseWithServer,
+  syncRemoteProvisioning,
   activateLicenseKey,
   getLicenseState,
   isLicenseActive,
