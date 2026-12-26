@@ -963,9 +963,9 @@ export default function SettingsModal({ onClose, onSaved, updateState, license, 
                 )}
 
                 <p style={{ fontSize: '0.73rem', color: 'var(--muted)', margin: 0, lineHeight: 1.45 }}>
-                  Comandos no celular: <code>/status</code>, <code>/offline</code>, <code>/vpns</code>, <code>/condominios</code>
-                  {hasFeat('voip_center') ? <>, <code>/voip</code>, <code>/voippdf</code></> : null}, <code>/picos</code>, <code>/equipamentos</code>, <code>/pdf</code>
-                  {hasFeat('digifort') ? <>, <code>/cftv</code>, <code>/final</code></> : null}, <code>/backup</code>.
+                  Comandos no celular: <code>/menu</code>, <code>/status</code>, <code>/offline</code>, <code>/vpns</code>, <code>/parceiros</code>, <code>/relatorios</code>
+                  {hasFeat('voip_center') ? <>, <code>/voip</code>, <code>/voippdf</code></> : null}
+                  {hasFeat('digifort') ? <>, <code>/final &lt;parceiro&gt;</code>, <code>/final separados</code>, <code>/cftv</code></> : null}, <code>/equipamentos</code>, <code>/backup</code>.
                 </p>
               </div>
             )}

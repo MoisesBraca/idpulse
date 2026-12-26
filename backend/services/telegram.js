@@ -29,6 +29,31 @@ function parseChatIds(raw) {
     .filter(Boolean);
 }
 
+function slugifyFilename(str) {
+  return String(str || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 32);
+}
+
+async function answerTelegramCallback(botToken, callbackQueryId, text = "") {
+  if (!botToken || !callbackQueryId) return;
+  try {
+    const url = `https://api.telegram.org/bot${encodeURIComponent(botToken)}/answerCallbackQuery`;
+    await axios.post(
+      url,
+      {
+        callback_query_id: callbackQueryId,
+        text: String(text || "").slice(0, 180),
+      },
+      { timeout: 5000 }
+    );
+  } catch { /* ignora timeout de callback */ }
+}
+
 async function getTelegramConfig(db) {
   try {
     const res = await db.query(
@@ -423,7 +448,7 @@ async function checkWeeklyPdfReport(db) {
   }
 }
 
-async function sendStatusReportPdfToTelegram(db, targetChatId = null) {
+async function sendStatusReportPdfToTelegram(db, targetChatId = null, partnerFilter = null) {
   const { generateCondosStatusPdf } = require("./pdfReport");
   const { getAppSettings } = require("./appSettings");
   const { checkDevice } = require("./monitor");
@@ -433,8 +458,21 @@ async function sendStatusReportPdfToTelegram(db, targetChatId = null) {
   const destinations = targetChatId ? [String(targetChatId)] : cfg.chatIds;
   if (destinations.length === 0) throw new Error("Chat ID do Telegram não configurado.");
 
-  const condos = (await db.query("SELECT * FROM condos ORDER BY name")).rows;
-  let devices = (await db.query("SELECT * FROM devices ORDER BY type, name")).rows;
+  let condos = (await db.query("SELECT * FROM condos ORDER BY name")).rows;
+  let scopeLabel = "Todos os condomínios";
+  if (partnerFilter) {
+    if (partnerFilter === "__none__") {
+      condos = condos.filter((c) => !String(c.partner || "").trim());
+      scopeLabel = "Próprios / Sem Parceiro";
+    } else {
+      const targetLower = partnerFilter.toLowerCase();
+      condos = condos.filter((c) => String(c.partner || "").trim().toLowerCase() === targetLower);
+      scopeLabel = `Parceiro: ${partnerFilter}`;
+    }
+  }
+  const condoIds = new Set(condos.map((c) => Number(c.id)));
+  let devices = (await db.query("SELECT * FROM devices ORDER BY type, name")).rows
+    .filter((d) => !partnerFilter || condoIds.has(Number(d.condo_id)));
 
   // Teste ao vivo de todos os equipamentos (VPNs, NVRs/DVRs, Faciais e Controladoras)
   if (devices.length > 0) {
@@ -470,7 +508,7 @@ async function sendStatusReportPdfToTelegram(db, targetChatId = null) {
   const appCfg = await getAppSettings(db);
   const pdfBuf = await generateCondosStatusPdf({
     condosData,
-    scopeLabel: "Todos os condomínios",
+    scopeLabel,
     liveChecked: true,
     companyName: appCfg.companyName,
     customLogoBase64: appCfg.companyLogoBase64,
@@ -483,9 +521,12 @@ async function sendStatusReportPdfToTelegram(db, targetChatId = null) {
   const nvrOn = nvrs.filter((d) => d.status === "online").length;
 
   const dateTag = new Date().toISOString().slice(0, 10);
-  const filename = `relatorio_equipamentos_${dateTag}.pdf`;
+  const pSlug = partnerFilter ? `_${slugifyFilename(partnerFilter === "__none__" ? "proprios" : partnerFilter)}` : "";
+  const filename = `relatorio_equipamentos${pSlug}_${dateTag}.pdf`;
+  const partnerLabel = partnerFilter === "__none__" ? "Próprios / Sem Parceiro" : partnerFilter;
   const caption = [
-    `📋 <b>Relatório Diário de Equipamentos (Teste ao Vivo)</b>`,
+    `📋 <b>Relatório de Equipamentos${partnerFilter ? ` — ${escapeHtml(partnerLabel)}` : " (Teste ao Vivo)"}</b>`,
+    partnerFilter ? `🤝 Parceiro: <b>${escapeHtml(partnerLabel)}</b>` : null,
     `🏢 Condomínios: ${condos.length} • ✅ Online: ${online}/${total} • 🔴 Falha: ${offline}`,
     nvrs.length > 0 ? `🎥 NVRs/DVRs: ${nvrOn}/${nvrs.length} online` : null,
   ].filter(Boolean).join("\n");
@@ -568,13 +609,16 @@ async function sendDigifortPdfToTelegram(db, targetChatId = null, partnerFilter 
 
   const s = reportData.summary || {};
   const dateTag = new Date().toISOString().slice(0, 10);
-  const filename = `relatorio_cftv_digifort_${dateTag}.pdf`;
+  const singlePartnerName = partnerFilter === "__none__" ? "Próprios / Sem Parceiro" : partnerFilter;
+  const pSlug = partnerFilter ? `_${slugifyFilename(partnerFilter === "__none__" ? "proprios" : partnerFilter)}` : "";
+  const filename = `relatorio_cftv${pSlug}_${dateTag}.pdf`;
   const caption = [
-    `🎥 <b>Relatório Diário de CFTV — Digifort</b>`,
+    `🎥 <b>Relatório de CFTV — Digifort${partnerFilter ? ` (${escapeHtml(singlePartnerName)})` : ""}</b>`,
+    partnerFilter ? `🤝 Parceiro: <b>${escapeHtml(singlePartnerName)}</b>` : null,
     `📼 DVRs/NVRs: ${s.totalDvrs || 0}${s.pingTestedCount > 0 ? ` (Ping: ${s.pingOnlineCount}/${s.pingTestedCount} OK)` : ""}`,
     `📷 Câmeras: ✅ ${s.workingCameras || 0}/${s.activeCameras || 0} OK • 🔴 ${s.offlineCameras || 0} com falha`,
-    `🤝 Seções/Parceiros: ${s.sectionsCount || 0} (PR: ${s.prCount || 0} • PF: ${s.pfCount || 0})`,
-  ].join("\n");
+    !partnerFilter ? `🤝 Seções/Parceiros: ${s.sectionsCount || 0} (PR: ${s.prCount || 0} • PF: ${s.pfCount || 0})` : null,
+  ].filter(Boolean).join("\n");
 
   for (const cid of destinations) {
     await sendTelegramDocument(cfg.botToken, cid, pdfBuf, filename, caption);
@@ -609,9 +653,13 @@ async function sendUnifiedFinalPdfToTelegram(db, targetChatId = null, partnerFil
       return cp ? pSet.has(cp) : incNone;
     });
   } else if (partnerFilter) {
-    condos = condos.filter(
-      (c) => String(c.partner || "").trim().toLowerCase() === partnerFilter.toLowerCase()
-    );
+    if (partnerFilter === "__none__") {
+      condos = condos.filter((c) => !String(c.partner || "").trim());
+    } else {
+      condos = condos.filter(
+        (c) => String(c.partner || "").trim().toLowerCase() === partnerFilter.toLowerCase()
+      );
+    }
   }
 
   const condoIds = new Set(condos.map((c) => Number(c.id)));
@@ -693,13 +741,16 @@ async function sendUnifiedFinalPdfToTelegram(db, targetChatId = null, partnerFil
 
   const s = unifiedData.summary || {};
   const dateTag = new Date().toISOString().slice(0, 10);
-  const filename = `relatorio_final_acesso_cftv_${dateTag}.pdf`;
+  const singlePartnerName = partnerFilter === "__none__" ? "Próprios / Sem Parceiro" : partnerFilter;
+  const pSlug = partnerFilter ? `_${slugifyFilename(partnerFilter === "__none__" ? "proprios" : partnerFilter)}` : "";
+  const filename = `relatorio_final${pSlug}_${dateTag}.pdf`;
   const caption = [
-    `📋 <b>Relatório Final Diário — Acesso e CFTV (Separado por Parceiro)</b>`,
+    `📋 <b>Relatório Final — Acesso e CFTV${partnerFilter ? ` (${escapeHtml(singlePartnerName)})` : " (Por Parceiro)"}</b>`,
+    partnerFilter ? `🤝 Parceiro: <b>${escapeHtml(singlePartnerName)}</b>` : null,
     `🏢 Condomínios: ${s.condosCount || 0} • 🔐 Acesso: ${s.accessOk || 0}/${s.accessTotal || 0} OK`,
     `🎥 CFTV (Digifort): ${s.dvrsTotal || 0} DVRs • 📷 ${s.camerasOk || 0}/${s.camerasTotal || 0} câmeras OK`,
     (s.pendingCount || 0) > 0 ? `⚠️ Pendências: ${s.pendingCount}` : `✅ Tudo operacional`,
-  ].join("\n");
+  ].filter(Boolean).join("\n");
 
   for (const cid of destinations) {
     await sendTelegramDocument(cfg.botToken, cid, pdfBuf, filename, caption);
@@ -885,6 +936,8 @@ module.exports = {
   parseChatIds,
   sendTelegramRaw,
   sendTelegramDocument,
+  answerTelegramCallback,
+  slugifyFilename,
   sendDatabaseBackupToTelegram,
   checkDailyTelegramBackup,
   sendExecutivePdfToTelegram,

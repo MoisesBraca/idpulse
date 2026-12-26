@@ -2,6 +2,7 @@ const axios = require("axios");
 const {
   getTelegramConfig,
   sendTelegramRaw,
+  answerTelegramCallback,
   sendDatabaseBackupToTelegram,
   sendExecutivePdfToTelegram,
   sendStatusReportPdfToTelegram,
@@ -21,27 +22,18 @@ let pollingActive = false;
 let lastUpdateId = 0;
 let pollTimeout = null;
 
+// Teclado fixo sempre simétrico: 4 linhas × 2 botões (sem botões órfãos esticados)
 function buildMenuKeyboard() {
   const voipCenter = hasFeature("voip_center");
-  const digifort = hasFeature("digifort");
-
   const rows = [
     [{ text: "📊 Status" }, { text: "🔴 Offline" }],
     [{ text: "🛡️ VPNs" }, { text: "🏢 Condomínios" }],
-    voipCenter
-      ? [{ text: "🎧 Central VoIP" }, { text: "📞 Picos Hoje" }]
-      : [{ text: "📞 Picos Hoje" }],
-    digifort
-      ? [{ text: "🖥️ Equipamentos PDF" }, { text: "📋 Relatório Final" }]
-      : [{ text: "🖥️ Equipamentos PDF" }],
+    [{ text: "🤝 Parceiros" }, { text: "📄 Relatórios" }],
+    [
+      voipCenter ? { text: "🎧 Central VoIP" } : { text: "📞 Picos Hoje" },
+      { text: "💾 Backup" },
+    ],
   ];
-
-  const row5 = [];
-  if (voipCenter) row5.push({ text: "📄 PDF VoIP" });
-  if (digifort) row5.push({ text: "🎥 CFTV Digifort" });
-  if (row5.length > 0) rows.push(row5);
-
-  rows.push([{ text: "📄 PDF Picos 7d" }, { text: "💾 Backup Agora" }]);
 
   return {
     reply_markup: {
@@ -50,6 +42,179 @@ function buildMenuKeyboard() {
       one_time_keyboard: false,
     },
   };
+}
+
+function normalizePartnerKey(str) {
+  return String(str || "")
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\s+/g, " ");
+}
+
+async function listDistinctPartners(db) {
+  const map = new Map();
+  let hasUnassigned = false;
+
+  try {
+    const pRes = await db.query("SELECT name FROM partners");
+    for (const r of pRes.rows || []) {
+      const clean = String(r.name || "").trim().replace(/\s+/g, " ");
+      if (!clean) continue;
+      const key = normalizePartnerKey(clean);
+      if (!map.has(key)) map.set(key, clean);
+    }
+  } catch { /* ignora */ }
+
+  try {
+    const cRes = await db.query("SELECT DISTINCT partner FROM condos");
+    for (const r of cRes.rows || []) {
+      const clean = String(r.partner || "").trim().replace(/\s+/g, " ");
+      if (!clean) {
+        hasUnassigned = true;
+        continue;
+      }
+      const key = normalizePartnerKey(clean);
+      if (!map.has(key)) map.set(key, clean);
+    }
+  } catch { /* ignora */ }
+
+  try {
+    const dRes = await db.query("SELECT DISTINCT partner FROM digifort_dvr_partners");
+    for (const r of dRes.rows || []) {
+      const clean = String(r.partner || "").trim().replace(/\s+/g, " ");
+      if (!clean) continue;
+      const key = normalizePartnerKey(clean);
+      if (!map.has(key)) map.set(key, clean);
+    }
+  } catch { /* ignora */ }
+
+  const list = Array.from(map.values()).sort((a, b) => a.localeCompare(b, "pt-BR"));
+  return { list, hasUnassigned };
+}
+
+async function resolvePartnerArg(db, rawArg) {
+  const clean = normalizePartnerKey(rawArg);
+  if (!clean) return null;
+  if (["proprio", "proprios", "sem parceiro", "sem_parceiro", "none"].includes(clean)) {
+    return "__none__";
+  }
+  const { list } = await listDistinctPartners(db);
+  const exact = list.find((name) => normalizePartnerKey(name) === clean);
+  if (exact) return exact;
+  const starts = list.find((name) => normalizePartnerKey(name).startsWith(clean));
+  if (starts) return starts;
+  const partial = list.find((name) => normalizePartnerKey(name).includes(clean));
+  return partial || null;
+}
+
+async function buildPartnersInlineMessage(db) {
+  const { list, hasUnassigned } = await listDistinctPartners(db);
+  const items = list.map((name) => ({
+    text: `📄 ${name}`,
+    callback_data: `pf:${name.slice(0, 56)}`,
+  }));
+  if (hasUnassigned) {
+    items.push({ text: "📄 Próprios", callback_data: "pf:__none__" });
+  }
+
+  if (items.length === 0) {
+    return {
+      text: "🤝 <b>Relatórios por Parceiro</b>\nNenhum parceiro cadastrado ainda.",
+      extra: buildMenuKeyboard(),
+    };
+  }
+
+  const inlineKeyboard = [];
+  for (let i = 0; i < items.length; i += 2) {
+    inlineKeyboard.push(items.slice(i, i + 2));
+  }
+  inlineKeyboard.push([
+    { text: "📦 Enviar TODOS separados (1 PDF cada)", callback_data: "pf_all" },
+  ]);
+
+  return {
+    text: [
+      `🤝 <b>Relatórios por Parceiro</b>`,
+      `Toque no parceiro para receber o PDF individual (pronto para encaminhar no WhatsApp):`,
+    ].join("\n"),
+    extra: { reply_markup: { inline_keyboard: inlineKeyboard } },
+  };
+}
+
+function buildReportsInlineMessage() {
+  const digifort = hasFeature("digifort");
+  const voipCenter = hasFeature("voip_center");
+  const rows = [];
+
+  if (digifort) {
+    rows.push([
+      { text: "📋 Final (Todos)", callback_data: "rep:final" },
+      { text: "🤝 Por Parceiro", callback_data: "rep:partners" },
+    ]);
+    rows.push([
+      { text: "🖥️ Equipamentos", callback_data: "rep:equip" },
+      { text: "🎥 CFTV Digifort", callback_data: "rep:cftv" },
+    ]);
+  } else {
+    rows.push([
+      { text: "🖥️ Equipamentos", callback_data: "rep:equip" },
+      { text: "🤝 Por Parceiro", callback_data: "rep:partners" },
+    ]);
+  }
+
+  if (voipCenter) {
+    rows.push([
+      { text: "🎧 VoIP (24h)", callback_data: "rep:voip" },
+      { text: "📞 Picos (7d)", callback_data: "rep:picos" },
+    ]);
+    rows.push([{ text: "📞 Picos Hoje (texto)", callback_data: "rep:picos_hoje" }]);
+  } else {
+    rows.push([{ text: "📞 Picos (7d)", callback_data: "rep:picos" }]);
+  }
+
+  return {
+    text: [
+      `📄 <b>Central de Relatórios PDF</b>`,
+      `Escolha o relatório para gerar e receber agora:`,
+    ].join("\n"),
+    extra: { reply_markup: { inline_keyboard: rows } },
+  };
+}
+
+async function sendAllPartnersSeparately(db, botToken, chatId) {
+  const { list, hasUnassigned } = await listDistinctPartners(db);
+  const targets = [...list];
+  if (hasUnassigned) targets.push("__none__");
+
+  if (targets.length === 0) {
+    await sendTelegramRaw(botToken, chatId, "🤝 Nenhum parceiro encontrado para gerar relatórios separados.", buildMenuKeyboard());
+    return;
+  }
+
+  await sendTelegramRaw(
+    botToken,
+    chatId,
+    `⏳ Gerando <b>${targets.length} PDF${targets.length > 1 ? "s" : ""} individuais</b> por parceiro...`
+  );
+
+  const useUnified = hasFeature("digifort");
+  let sent = 0;
+  for (const p of targets) {
+    try {
+      if (useUnified) {
+        await sendUnifiedFinalPdfToTelegram(db, chatId, p);
+      } else {
+        await sendStatusReportPdfToTelegram(db, chatId, p);
+      }
+      sent += 1;
+    } catch (err) {
+      const label = p === "__none__" ? "Próprios / Sem Parceiro" : p;
+      await sendTelegramRaw(botToken, chatId, `⚠️ Falha ao gerar PDF de <b>${escapeHtml(label)}</b>: ${escapeHtml(err.message)}`);
+    }
+  }
+  await sendTelegramRaw(botToken, chatId, `✅ Concluído: <b>${sent}/${targets.length}</b> relatórios individuais enviados.`, buildMenuKeyboard());
 }
 
 function normalizeCmd(text) {
@@ -292,7 +457,13 @@ async function buildPeaksMessage(db) {
 }
 
 async function handleIncomingMessage(db, botToken, chatId, text) {
-  const cmd = normalizeCmd(text);
+  const raw = String(text || "").trim();
+  const cmd = normalizeCmd(raw);
+  // Extrai comando base + argumento (ex.: "/final 2BSpace" -> base="/final", arg="2BSpace")
+  const parts = raw.split(/\s+/);
+  const baseCmd = normalizeCmd(parts[0] || "");
+  const rawArg = parts.slice(1).join(" ").trim();
+  const argNorm = normalizeCmd(rawArg);
   let reply = null;
 
   if (cmd === "/start" || cmd === "/ajuda" || cmd === "ajuda" || cmd === "oi" || cmd === "ola" || cmd === "menu") {
@@ -300,79 +471,120 @@ async function handleIncomingMessage(db, botToken, chatId, text) {
     const lines = [
       `👋 <b>Assistente ${escapeHtml(appCfg.companyName || "ID Pulse")}</b>`,
       ``,
-      `Use os botões abaixo ou digite um comando:`,
-      `• /status — resumo geral (acesso, VPN, VoIP e Central)`,
-      `• /offline — listar VPNs, faciais e SIP fora`,
-      `• /vpns — status e ping de todas as VPNs`,
+      `Use o menu fixo abaixo ou digite:`,
+      `• /status — resumo geral da operação`,
+      `• /offline — listar itens fora do ar`,
+      `• /vpns — status e ping das VPNs`,
       `• /condominios — resumo por condomínio`,
+      `• /parceiros — botões p/ PDF individual de cada parceiro`,
+      `• /relatorios — menu rápido de todos os PDFs`,
     ];
     if (hasFeature("voip_center")) {
-      lines.push(
-        `• /voip — contas SIP, IA e métricas ao vivo da Central`,
-        `• /voippdf — relatório PDF da Central VoIP (24h)`
-      );
+      lines.push(`• /voip — Central VoIP, IA e SLA de hoje`);
+      lines.push(`• /voippdf — PDF da Central VoIP (24h)`);
+    }
+    if (hasFeature("digifort")) {
+      lines.push(`• /final <i>Parceiro</i> — PDF final só do parceiro`);
+      lines.push(`• /final separados — 1 PDF para cada parceiro`);
+      lines.push(`• /cftv <i>Parceiro</i> — PDF CFTV (Digifort)`);
     }
     lines.push(
-      `• /picos — ligações e horário de pico de hoje`,
-      `• /equipamentos — PDF ao vivo de equipamentos`,
-      `• /pdf — PDF executivo de picos (7 dias)`
+      `• /equipamentos <i>Parceiro</i> — PDF ao vivo`,
+      `• /picos • /pdf — ligações e picos (7d)`,
+      `• /backup — cópia criptografada do banco`
     );
-    if (hasFeature("digifort")) {
-      lines.push(
-        `• /cftv — PDF de DVRs e câmeras (Digifort)`,
-        `• /final — PDF final unificado (Acesso + CFTV)`
-      );
-    }
-    lines.push(`• /backup — enviar cópia criptografada do banco`);
     reply = lines.join("\n");
-  } else if (cmd === "/voippdf" || cmd.includes("pdf voip")) {
+  } else if (baseCmd === "/parceiros" || cmd === "parceiros" || cmd.includes("parceiro")) {
+    const picker = await buildPartnersInlineMessage(db);
+    await sendTelegramRaw(botToken, chatId, picker.text, picker.extra);
+    return;
+  } else if (baseCmd === "/relatorios" || cmd === "relatorios" || cmd.includes("relatorio pdf") || cmd === "📄 relatorios") {
+    const menu = buildReportsInlineMessage();
+    await sendTelegramRaw(botToken, chatId, menu.text, menu.extra);
+    return;
+  } else if (baseCmd === "/voippdf" || cmd.includes("pdf voip")) {
     try {
       await sendVoipReportPdfToTelegram(db, 1, chatId);
       return;
     } catch (err) {
       reply = `⚠️ Não foi possível gerar/enviar o PDF VoIP: ${escapeHtml(err.message)}`;
     }
-  } else if (cmd === "/voip" || cmd.includes("central voip")) {
+  } else if (baseCmd === "/voip" || cmd.includes("central voip")) {
     reply = await buildVoipMessage(db);
-  } else if (cmd === "/equipamentos" || cmd.includes("equipamentos")) {
+  } else if (baseCmd === "/equipamentos" || cmd.includes("equipamentos")) {
     try {
-      await sendStatusReportPdfToTelegram(db, chatId);
+      let partnerFilter = null;
+      if (baseCmd === "/equipamentos" && rawArg) {
+        if (["separados", "separado", "todos", "individual"].includes(argNorm)) {
+          await sendAllPartnersSeparately(db, botToken, chatId);
+          return;
+        }
+        partnerFilter = await resolvePartnerArg(db, rawArg);
+        if (!partnerFilter) {
+          const picker = await buildPartnersInlineMessage(db);
+          await sendTelegramRaw(botToken, chatId, `❓ Parceiro <b>${escapeHtml(rawArg)}</b> não encontrado.\n\n${picker.text}`, picker.extra);
+          return;
+        }
+      }
+      await sendStatusReportPdfToTelegram(db, chatId, partnerFilter);
       return;
     } catch (err) {
       reply = `⚠️ Não foi possível gerar/enviar o PDF de equipamentos: ${escapeHtml(err.message)}`;
     }
-  } else if (cmd === "/final" || cmd.includes("relatorio final")) {
+  } else if (baseCmd === "/final" || cmd.includes("relatorio final")) {
     try {
-      await sendUnifiedFinalPdfToTelegram(db, chatId);
+      let partnerFilter = null;
+      if (baseCmd === "/final" && rawArg) {
+        if (["separados", "separado", "todos", "individual"].includes(argNorm)) {
+          await sendAllPartnersSeparately(db, botToken, chatId);
+          return;
+        }
+        partnerFilter = await resolvePartnerArg(db, rawArg);
+        if (!partnerFilter) {
+          const picker = await buildPartnersInlineMessage(db);
+          await sendTelegramRaw(botToken, chatId, `❓ Parceiro <b>${escapeHtml(rawArg)}</b> não encontrado.\n\n${picker.text}`, picker.extra);
+          return;
+        }
+      }
+      await sendUnifiedFinalPdfToTelegram(db, chatId, partnerFilter);
       return;
     } catch (err) {
       reply = `⚠️ Não foi possível gerar/enviar o Relatório Final: ${escapeHtml(err.message)}`;
     }
-  } else if (cmd === "/cftv" || cmd === "/cameras" || cmd.includes("cftv") || cmd.includes("digifort")) {
+  } else if (baseCmd === "/cftv" || baseCmd === "/cameras" || cmd.includes("cftv") || cmd.includes("digifort")) {
     try {
-      await sendDigifortPdfToTelegram(db, chatId);
+      let partnerFilter = null;
+      if ((baseCmd === "/cftv" || baseCmd === "/cameras") && rawArg) {
+        partnerFilter = await resolvePartnerArg(db, rawArg);
+        if (!partnerFilter) {
+          const picker = await buildPartnersInlineMessage(db);
+          await sendTelegramRaw(botToken, chatId, `❓ Parceiro <b>${escapeHtml(rawArg)}</b> não encontrado.\n\n${picker.text}`, picker.extra);
+          return;
+        }
+      }
+      await sendDigifortPdfToTelegram(db, chatId, partnerFilter);
       return;
     } catch (err) {
       reply = `⚠️ Não foi possível gerar/enviar o PDF de CFTV: ${escapeHtml(err.message)}`;
     }
-  } else if (cmd === "/pdf" || cmd.includes("pdf")) {
+  } else if (baseCmd === "/pdf" || cmd.includes("pdf")) {
     try {
       await sendExecutivePdfToTelegram(db, 7, chatId);
       return;
     } catch (err) {
       reply = `⚠️ Não foi possível gerar/enviar o PDF: ${escapeHtml(err.message)}`;
     }
-  } else if (cmd === "/status" || cmd.includes("status")) {
+  } else if (baseCmd === "/status" || cmd.includes("status")) {
     reply = await buildStatusMessage(db);
-  } else if (cmd === "/offline" || cmd.includes("offline")) {
+  } else if (baseCmd === "/offline" || cmd.includes("offline")) {
     reply = await buildOfflineMessage(db);
-  } else if (cmd === "/vpns" || cmd === "/vpn" || cmd.includes("vpn")) {
+  } else if (baseCmd === "/vpns" || baseCmd === "/vpn" || cmd.includes("vpn")) {
     reply = await buildVpnsMessage(db);
-  } else if (cmd === "/condominios" || cmd.includes("condominio")) {
+  } else if (baseCmd === "/condominios" || cmd.includes("condominio")) {
     reply = await buildCondosMessage(db);
-  } else if (cmd === "/picos" || cmd.includes("pico") || cmd.includes("atendimento")) {
+  } else if (baseCmd === "/picos" || cmd.includes("pico") || cmd.includes("atendimento")) {
     reply = await buildPeaksMessage(db);
-  } else if (cmd === "/backup" || cmd.includes("backup")) {
+  } else if (baseCmd === "/backup" || cmd.includes("backup")) {
     try {
       await sendDatabaseBackupToTelegram(db, chatId);
       return;
@@ -383,6 +595,71 @@ async function handleIncomingMessage(db, botToken, chatId, text) {
 
   if (reply) {
     await sendTelegramRaw(botToken, chatId, reply, buildMenuKeyboard());
+  }
+}
+
+async function handleCallbackQuery(db, botToken, cb) {
+  const data = String(cb.data || "");
+  const chatId = cb.message?.chat?.id;
+  if (!chatId) return;
+
+  if (data === "pf_all") {
+    await answerTelegramCallback(botToken, cb.id, "Gerando PDFs individuais...");
+    await sendAllPartnersSeparately(db, botToken, chatId);
+    return;
+  }
+
+  if (data.startsWith("pf:")) {
+    const partner = data.slice(3);
+    const label = partner === "__none__" ? "Próprios" : partner;
+    await answerTelegramCallback(botToken, cb.id, `Gerando PDF de ${label}...`);
+    try {
+      if (hasFeature("digifort")) {
+        await sendUnifiedFinalPdfToTelegram(db, chatId, partner);
+      } else {
+        await sendStatusReportPdfToTelegram(db, chatId, partner);
+      }
+    } catch (err) {
+      await sendTelegramRaw(botToken, chatId, `⚠️ Erro ao gerar PDF de <b>${escapeHtml(label)}</b>: ${escapeHtml(err.message)}`);
+    }
+    return;
+  }
+
+  if (data === "rep:partners") {
+    await answerTelegramCallback(botToken, cb.id, "Abrindo parceiros...");
+    const picker = await buildPartnersInlineMessage(db);
+    await sendTelegramRaw(botToken, chatId, picker.text, picker.extra);
+    return;
+  }
+  if (data === "rep:final") {
+    await answerTelegramCallback(botToken, cb.id, "Gerando Relatório Final...");
+    await sendUnifiedFinalPdfToTelegram(db, chatId);
+    return;
+  }
+  if (data === "rep:equip") {
+    await answerTelegramCallback(botToken, cb.id, "Testando equipamentos...");
+    await sendStatusReportPdfToTelegram(db, chatId);
+    return;
+  }
+  if (data === "rep:cftv") {
+    await answerTelegramCallback(botToken, cb.id, "Gerando PDF CFTV...");
+    await sendDigifortPdfToTelegram(db, chatId);
+    return;
+  }
+  if (data === "rep:voip") {
+    await answerTelegramCallback(botToken, cb.id, "Gerando PDF VoIP...");
+    await sendVoipReportPdfToTelegram(db, 1, chatId);
+    return;
+  }
+  if (data === "rep:picos") {
+    await answerTelegramCallback(botToken, cb.id, "Gerando PDF Picos 7d...");
+    await sendExecutivePdfToTelegram(db, 7, chatId);
+    return;
+  }
+  if (data === "rep:picos_hoje") {
+    await answerTelegramCallback(botToken, cb.id, "Consultando picos de hoje...");
+    const msg = await buildPeaksMessage(db);
+    await sendTelegramRaw(botToken, chatId, msg, buildMenuKeyboard());
   }
 }
 
@@ -403,7 +680,7 @@ async function pollOnce(db) {
         params: {
           offset: lastUpdateId + 1,
           timeout: 10,
-          allowed_updates: JSON.stringify(["message"]),
+          allowed_updates: JSON.stringify(["message", "callback_query"]),
         },
         timeout: 15000,
       });
@@ -411,6 +688,17 @@ async function pollOnce(db) {
       const updates = res.data?.result || [];
       for (const upd of updates) {
         if (upd.update_id > lastUpdateId) lastUpdateId = upd.update_id;
+
+        if (upd.callback_query) {
+          const cb = upd.callback_query;
+          const cid = String(cb.message?.chat?.id || "");
+          if (!allowedChats.has(cid)) continue;
+          await handleCallbackQuery(db, cfg.botToken, cb).catch((err) => {
+            console.warn("[TelegramBot] Erro ao processar botão:", err.message);
+          });
+          continue;
+        }
+
         const msg = upd.message;
         if (!msg || !msg.text || !msg.chat?.id) continue;
 
@@ -451,4 +739,14 @@ function stopTelegramBot() {
   }
 }
 
-module.exports = { startTelegramBot, stopTelegramBot, buildStatusMessage, buildVoipMessage, buildMenuKeyboard };
+module.exports = {
+  startTelegramBot,
+  stopTelegramBot,
+  buildStatusMessage,
+  buildVoipMessage,
+  buildMenuKeyboard,
+  listDistinctPartners,
+  resolvePartnerArg,
+  buildPartnersInlineMessage,
+  buildReportsInlineMessage,
+};
