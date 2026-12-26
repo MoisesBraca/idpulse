@@ -3,543 +3,385 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Painel Central de Licenças e Privilégios</title>
-  <style>
-    :root {
-      --bg: #0b1120;
-      --surface: #111827;
-      --card: #1e293b;
-      --border: #334155;
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --primary: #3b82f6;
-      --primary-hover: #2563eb;
-      --ok: #10b981;
-      --warn: #f59e0b;
-      --err: #ef4444;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.45;
-    }
-    .container { max-width: 1180px; margin: 0 auto; padding: 1.25rem; }
-    .topbar {
-      display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; justify-content: space-between;
-      padding-bottom: 1rem; border-bottom: 1px solid var(--border); margin-bottom: 1.25rem;
-    }
-    .brand h1 { margin: 0; font-size: 1.25rem; }
-    .brand p { margin: 0.15rem 0 0; font-size: 0.8rem; color: var(--muted); }
-    .btn {
-      border: 1px solid var(--border); background: var(--card); color: var(--text);
-      padding: 0.5rem 0.85rem; border-radius: 8px; cursor: pointer; font-size: 0.82rem; font-weight: 600;
-      display: inline-flex; align-items: center; gap: 0.35rem;
-    }
-    .btn:hover { filter: brightness(1.12); }
-    .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
-    .btn-ok { background: rgba(16,185,129,0.16); border-color: rgba(16,185,129,0.4); color: #34d399; }
-    .btn-warn { background: rgba(245,158,11,0.16); border-color: rgba(245,158,11,0.4); color: #fbbf24; }
-    .btn-err { background: rgba(239,68,68,0.16); border-color: rgba(239,68,68,0.4); color: #f87171; }
-    .btn-sm { padding: 0.32rem 0.6rem; font-size: 0.75rem; }
-    .kpis {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.75rem; margin-bottom: 1.25rem;
-    }
-    .kpi {
-      background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 0.9rem 1rem;
-    }
-    .kpi .lbl { font-size: 0.72rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-    .kpi .val { font-size: 1.55rem; font-weight: 700; margin-top: 0.2rem; }
-    .toolbar { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-bottom: 1rem; align-items: center; }
-    input, select, textarea {
-      background: var(--surface); border: 1px solid var(--border); color: var(--text);
-      padding: 0.5rem 0.7rem; border-radius: 8px; font-size: 0.84rem; width: 100%;
-    }
-    .toolbar input { max-width: 300px; }
-    .toolbar select { max-width: 180px; }
-    .cards { display: grid; gap: 0.85rem; }
-    .lic-card {
-      background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 1rem;
-      display: flex; flex-direction: column; gap: 0.7rem;
-    }
-    .lic-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 0.6rem; }
-    .lic-title { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
-    .lic-title strong { font-size: 1rem; }
-    .badge {
-      display: inline-block; padding: 0.16rem 0.55rem; border-radius: 999px; font-size: 0.7rem; font-weight: 700;
-      text-transform: uppercase;
-    }
-    .b-active { background: rgba(16,185,129,0.18); color: #34d399; }
-    .b-warning { background: rgba(245,158,11,0.18); color: #fbbf24; }
-    .b-disabled { background: rgba(239,68,68,0.18); color: #f87171; }
-    .b-prod { background: rgba(59,130,246,0.18); color: #60a5fa; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-    .key-box {
-      background: var(--bg); border: 1px dashed var(--border); border-radius: 6px;
-      padding: 0.25rem 0.55rem; font-size: 0.82rem; color: #93c5fd;
-    }
-    .meta-row { display: flex; flex-wrap: wrap; gap: 1rem; font-size: 0.78rem; color: var(--muted); }
-    .feat-list { display: flex; flex-wrap: wrap; gap: 0.35rem; }
-    .feat-pill {
-      font-size: 0.71rem; padding: 0.15rem 0.48rem; border-radius: 6px;
-      background: rgba(59,130,246,0.14); color: #93c5fd; border: 1px solid rgba(59,130,246,0.28);
-    }
-    .feat-pill.off { background: transparent; color: #64748b; border-color: #1e293b; text-decoration: line-through; }
-    .actions { display: flex; flex-wrap: wrap; gap: 0.45rem; }
-    .overlay {
-      position: fixed; inset: 0; background: rgba(0,0,0,0.72); display: none;
-      align-items: center; justify-content: center; padding: 1rem; z-index: 50;
-    }
-    .overlay.show { display: flex; }
-    .modal {
-      background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
-      width: 100%; max-width: 640px; max-height: 92vh; overflow-y: auto; padding: 1.25rem;
-    }
-    .modal h2 { margin: 0 0 0.85rem; font-size: 1.05rem; }
-    .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.75rem; }
-    .field { margin-bottom: 0.75rem; }
-    .field label { display: block; font-size: 0.76rem; color: var(--muted); margin-bottom: 0.28rem; }
-    .check-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0.45rem; }
-    .check-item {
-      display: flex; align-items: center; gap: 0.45rem; padding: 0.42rem 0.6rem; border-radius: 8px;
-      border: 1px solid var(--border); background: var(--bg); font-size: 0.8rem; cursor: pointer;
-    }
-    .check-item input { width: auto; }
-    .login-wrap {
-      min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 1rem;
-    }
-    .login-box {
-      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
-      padding: 1.75rem; width: 100%; max-width: 380px;
-    }
-    .toast {
-      position: fixed; bottom: 1rem; right: 1rem; background: var(--card); border: 1px solid var(--primary);
-      padding: 0.65rem 1rem; border-radius: 10px; font-size: 0.82rem; display: none; z-index: 90;
-    }
-    .toast.show { display: block; }
-  </style>
+  <title>ID Pulse — Central de Licenças e Privilégios</title>
+  <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <div id="loginView" class="login-wrap" style="display:none;">
-    <form id="loginForm" class="login-box">
-      <h2 style="margin:0 0 0.25rem;">Painel de Licenças</h2>
-      <p style="margin:0 0 1.25rem; font-size:0.8rem; color:var(--muted);">Acesso exclusivo do administrador</p>
-      <div class="field"><label>Usuário</label><input id="lUser" required autocomplete="username" value="admin" /></div>
-      <div class="field"><label>Senha</label><input id="lPass" type="password" required autocomplete="current-password" /></div>
-      <div id="lErr" style="color:var(--err); font-size:0.8rem; margin-bottom:0.75rem; display:none;"></div>
-      <button type="submit" class="btn btn-primary" style="width:100%; justify-content:center;">Entrar</button>
-    </form>
-  </div>
-
-  <div id="appView" class="container" style="display:none;">
-    <div class="topbar">
-      <div class="brand">
-        <h1>Painel Central de Licenças e Privilégios</h1>
-        <p>Controle remoto de clientes, módulos liberados e limites — Multi-Produto</p>
-      </div>
-      <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
-        <button class="btn" id="btnPubKey">Chave Pública (Ed25519)</button>
-        <button class="btn btn-primary" id="btnNew">+ Novo Cliente / Licença</button>
-        <button class="btn" id="btnLogout">Sair</button>
-      </div>
-    </div>
-
-    <div class="kpis" id="kpis"></div>
-
-    <div class="toolbar">
-      <input id="qSearch" placeholder="Buscar cliente, chave, contato ou produto..." />
-      <select id="qStatus">
-        <option value="">Todos os status</option>
-        <option value="active">Ativas</option>
-        <option value="warning">Em Aviso</option>
-        <option value="disabled">Desativadas</option>
-      </select>
-      <button class="btn" id="btnRefresh">Atualizar</button>
-    </div>
-
-    <div id="list" class="cards"></div>
-  </div>
-
-  <!-- Modal Criar / Editar Licença -->
-  <div id="editOverlay" class="overlay">
-    <form id="editForm" class="modal">
-      <h2 id="modalTitle">Nova Licença</h2>
-      <input type="hidden" id="fId" />
-      <div class="grid2">
-        <div class="field"><label>Nome do Cliente *</label><input id="fClient" required placeholder="Ex: Condomínio / Empresa X" /></div>
-        <div class="field"><label>Produto</label><input id="fProduct" value="idpulse" placeholder="idpulse" /></div>
-      </div>
-      <div class="grid2">
-        <div class="field"><label>Contato (WhatsApp / E-mail)</label><input id="fContact" placeholder="Ex: (15) 99999-0000" /></div>
-        <div class="field">
-          <label>Status</label>
-          <select id="fStatus">
-            <option value="active">Ativa (liberada)</option>
-            <option value="warning">Aviso (faixa amarela no topo)</option>
-            <option value="disabled">Desativada (bloqueada)</option>
-          </select>
+  <!-- Login -->
+  <section id="loginView" class="login-shell hidden">
+    <form id="loginForm" class="login-card" autocomplete="on">
+      <div class="login-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="M8 12h2l1.5-3 2 6 1.5-3H17"/>
+          </svg>
         </div>
-      </div>
-      <div class="grid2">
-        <div class="field"><label>Validade (opcional — vazio = sem vencimento)</label><input id="fExpires" type="date" /></div>
-        <div class="field"><label>Travar a 1 computador (Machine ID)</label>
-          <select id="fLocked">
-            <option value="true">Sim (1 PC por chave)</option>
-            <option value="false">Não (livre)</option>
-          </select>
+        <div>
+          <h1>Central de Privilégios</h1>
+          <p>Controle remoto de licenças &amp; módulos • ID Pulse</p>
         </div>
-      </div>
-      <div class="field"><label>Mensagem personalizada (exibida em Aviso ou Bloqueio)</label><input id="fMsg" placeholder="Ex: Mensalidade em aberto — fale no WhatsApp (15) 99999-0000" /></div>
-
-      <div class="grid2">
-        <div class="field"><label>Máx. Condomínios (0 = ilimitado)</label><input id="fMaxCondos" type="number" min="0" value="0" /></div>
-        <div class="field"><label>Máx. Funcionários (0 = ilimitado)</label><input id="fMaxUsers" type="number" min="0" value="0" /></div>
       </div>
 
       <div class="field">
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.4rem; margin-bottom:0.4rem;">
-          <label style="margin:0;">Privilégios / Módulos Liberados</label>
-          <div style="display:flex; gap:0.35rem;">
+        <label for="lUser">Usuário administrador</label>
+        <input id="lUser" type="text" required autocomplete="username" value="admin" />
+      </div>
+
+      <div class="field">
+        <label for="lPass">Senha</label>
+        <div class="pw-wrap">
+          <input id="lPass" type="password" required autocomplete="current-password" placeholder="Digite sua senha" />
+          <button type="button" id="btnTogglePw" class="pw-toggle" aria-label="Mostrar ou ocultar senha">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="lErr" class="form-error hidden"></div>
+
+      <button id="btnLoginSubmit" type="submit" class="btn btn-primary btn-full">Entrar na Central</button>
+
+      <div class="login-foot">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+        </svg>
+        <span>Assinatura criptográfica Ed25519 • Sessão protegida</span>
+      </div>
+    </form>
+  </section>
+
+  <!-- App -->
+  <div id="appView" class="app-shell hidden">
+    <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
+
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-head">
+        <div class="brand-mark sm" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="M8 12h2l1.5-3 2 6 1.5-3H17"/>
+          </svg>
+        </div>
+        <div>
+          <strong>Central Privilégios</strong>
+          <small id="serverVer">ID Pulse License • v2.0</small>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Navegação principal">
+        <button type="button" class="nav-item active" data-tab="licenses">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/>
+            <path d="M20 8v6M23 11h-6"/>
+          </svg>
+          <span>Clientes &amp; Licenças</span>
+          <span class="nav-badge" id="navCountLicenses">0</span>
+        </button>
+
+        <button type="button" class="nav-item" data-tab="audit">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+            <path d="M14 2v6h6M8 13h8M8 17h5"/>
+          </svg>
+          <span>Auditoria &amp; Segurança</span>
+          <span class="nav-badge" id="navCountAudit">0</span>
+        </button>
+
+        <button type="button" class="nav-item" data-tab="system">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>
+          </svg>
+          <span>Backups &amp; Ed25519</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="server-pill">
+          <span class="dot pulse"></span>
+          <span id="sidebarUptime">Servidor ativo • Online</span>
+        </div>
+        <button type="button" class="btn btn-sm btn-full" id="btnLogout">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>
+          </svg>
+          <span>Sair da sessão</span>
+        </button>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" id="btnMobileMenu" class="btn btn-icon mobile-menu-btn" aria-label="Abrir menu">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
+            </svg>
+          </button>
+          <div>
+            <h2 id="pageTitle">Clientes &amp; Licenças</h2>
+            <p id="pageSub">Gestão remota de chaves, módulos liberados e validade</p>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <button type="button" class="btn" id="btnRefresh" title="Sincronizar dados">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+            </svg>
+            <span>Atualizar</span>
+          </button>
+          <button type="button" class="btn" id="btnExportCsv">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            <span>Exportar CSV</span>
+          </button>
+          <button type="button" class="btn btn-primary" id="btnNew">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+              <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+            </svg>
+            <span>Novo Cliente</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- Aba: Licenças -->
+        <section id="tab-licenses">
+          <div id="kpis" class="kpi-grid"></div>
+
+          <div class="toolbar">
+            <div class="search-box">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+              </svg>
+              <input id="qSearch" type="search" placeholder="Buscar cliente, chave, contato ou PC...  ( / )" />
+            </div>
+
+            <select id="qStatus" aria-label="Filtrar por status">
+              <option value="">Todos os status</option>
+              <option value="active">Ativas</option>
+              <option value="warning">Em aviso</option>
+              <option value="disabled">Desativadas</option>
+            </select>
+
+            <select id="qProduct" aria-label="Filtrar por produto">
+              <option value="">Todos os produtos</option>
+            </select>
+
+            <select id="qPresence" aria-label="Filtrar por presença ou validade">
+              <option value="">Todas as situações</option>
+              <option value="online_now">Online agora (&lt;5m)</option>
+              <option value="online_24h">Ativos nas últimas 24h</option>
+              <option value="expiring">Vencendo em 7 dias</option>
+              <option value="expired">Vencidas</option>
+            </select>
+
+            <div class="segmented" role="group" aria-label="Modo de visualização">
+              <button type="button" data-view="cards" class="active">Cards</button>
+              <button type="button" data-view="table">Tabela</button>
+            </div>
+          </div>
+
+          <div id="licensesContainer"></div>
+        </section>
+
+        <!-- Aba: Auditoria -->
+        <section id="tab-audit" class="hidden">
+          <div class="toolbar">
+            <div class="search-box">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+              </svg>
+              <input id="auditSearch" type="search" placeholder="Filtrar por ator, alvo, detalhe ou IP..." />
+            </div>
+            <select id="auditAction" aria-label="Filtrar por tipo de evento">
+              <option value="">Todos os eventos</option>
+              <option value="LOGIN_OK">Login OK</option>
+              <option value="LOGIN_FALHO">Login falho</option>
+              <option value="BRUTEFORCE_BLOQUEADO">Brute-force bloqueado</option>
+              <option value="LOGOUT">Logout</option>
+              <option value="CRIAR_LICENCA">Criar licença</option>
+              <option value="EDITAR_LICENCA">Editar privilégios</option>
+              <option value="STATUS_ALTERADO">Status alterado</option>
+              <option value="RENOVAR_VALIDADE">Renovar validade</option>
+              <option value="RESET_MAQUINA">Liberar troca de PC</option>
+              <option value="REGENERAR_CHAVE">Regenerar chave</option>
+              <option value="EXCLUIR_LICENCA">Excluir licença</option>
+              <option value="MACHINE_MISMATCH">PC divergente (cliente)</option>
+              <option value="CHAVE_INVALIDA">Chave inválida (cliente)</option>
+              <option value="BACKUP_MANUAL">Backup manual</option>
+            </select>
+            <button type="button" class="btn" id="btnAuditRefresh">Atualizar logs</button>
+          </div>
+
+          <div id="auditContainer"></div>
+        </section>
+
+        <!-- Aba: Backups & Ed25519 -->
+        <section id="tab-system" class="hidden">
+          <div class="panel-grid">
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <h3>Chave Pública Ed25519</h3>
+                  <p class="panel-desc">Usada pelos clientes (ID Pulse) para validar assinaturas de licença offline e anti-fraude.</p>
+                </div>
+                <button type="button" class="btn btn-sm btn-primary" id="btnCopyPub">Copiar Chave</button>
+              </div>
+              <textarea id="pubKeyText" rows="5" readonly class="code-block"></textarea>
+
+              <div class="section-label" style="margin-top:1.15rem;">
+                <span>Snippet de Configuração (.env)</span>
+                <button type="button" class="btn btn-sm" id="btnCopyEnv">Copiar snippet</button>
+              </div>
+              <textarea id="envSnippet" rows="3" readonly class="code-block"></textarea>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <div>
+                  <h3>Backups de <span class="mono">licenses.db</span></h3>
+                  <p class="panel-desc">Backup automático diário com retenção de 14 dias (mínimo de 5 cópias preservadas).</p>
+                </div>
+                <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm btn-primary" id="btnRunBackup">Gerar backup agora</button>
+                  <button type="button" class="btn btn-sm" id="btnDownloadDb">Baixar .db</button>
+                </div>
+              </div>
+              <div id="backupsList" class="backup-list"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Modal Criar / Editar -->
+  <div id="editOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <form id="editForm" class="modal">
+      <div class="modal-head">
+        <div>
+          <h3 id="modalTitle">Nova Licença</h3>
+          <p id="modalSub">Configure identificação, validade, limites e módulos liberados</p>
+        </div>
+        <button type="button" class="btn btn-icon btn-ghost" data-close="editOverlay" aria-label="Fechar modal">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <input type="hidden" id="fId" />
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="fClient">Nome do Cliente *</label>
+            <input id="fClient" required placeholder="Ex: Condomínio / Empresa X" />
+          </div>
+          <div class="field">
+            <label for="fProduct">Produto</label>
+            <input id="fProduct" value="idpulse" placeholder="idpulse" />
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="fContact">Contato (WhatsApp / E-mail)</label>
+            <input id="fContact" placeholder="(15) 99999-0000" />
+          </div>
+          <div class="field">
+            <label for="fStatus">Status da Licença</label>
+            <select id="fStatus">
+              <option value="active">Ativa (liberada)</option>
+              <option value="warning">Aviso (faixa amarela no topo)</option>
+              <option value="disabled">Desativada (bloqueada)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="fExpires">Validade (vazio = vitalícia)</label>
+            <input id="fExpires" type="date" />
+            <div class="exp-row">
+              <button type="button" class="btn btn-sm" data-exp-days="30">+30d</button>
+              <button type="button" class="btn btn-sm" data-exp-days="90">+90d</button>
+              <button type="button" class="btn btn-sm" data-exp-days="365">+1 ano</button>
+              <button type="button" class="btn btn-sm" data-exp-days="0">Vitalícia</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="fLocked">Travar a 1 computador (Machine ID)</label>
+            <select id="fLocked">
+              <option value="true">Sim (1 PC por chave)</option>
+              <option value="false">Não (uso livre)</option>
+            </select>
+            <div class="field-hint">Vincula automaticamente na primeira ativação.</div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="fMsg">Mensagem exibida em Aviso ou Bloqueio</label>
+          <input id="fMsg" placeholder="Ex: Mensalidade em aberto — fale no WhatsApp (15) 99999-0000" />
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label for="fMaxCondos">Máximo de Condomínios (0 = ilimitado)</label>
+            <input id="fMaxCondos" type="number" min="0" value="0" />
+          </div>
+          <div class="field">
+            <label for="fMaxUsers">Máximo de Funcionários (0 = ilimitado)</label>
+            <input id="fMaxUsers" type="number" min="0" value="0" />
+          </div>
+        </div>
+
+        <div class="section-label">
+          <span>Privilégios &amp; Módulos Liberados</span>
+          <div class="preset-row">
             <button type="button" class="btn btn-sm" data-preset="basic">Plano Básico</button>
             <button type="button" class="btn btn-sm" data-preset="pro">Plano Pro</button>
             <button type="button" class="btn btn-sm" data-preset="full">Completo</button>
           </div>
         </div>
-        <div id="fFeatures" class="check-grid"></div>
+
+        <div id="fFeatures"></div>
+
+        <div class="field" style="margin-bottom:0;">
+          <label for="fNotes">Observações internas (visível apenas neste painel)</label>
+          <textarea id="fNotes" rows="2" placeholder="Anotações de contrato, cobrança ou suporte..."></textarea>
+        </div>
       </div>
 
-      <div class="field"><label>Observações internas (só você vê)</label><textarea id="fNotes" rows="2"></textarea></div>
-
-      <div style="display:flex; justify-content:flex-end; gap:0.5rem; margin-top:1rem;">
-        <button type="button" class="btn" id="btnCancel">Cancelar</button>
-        <button type="submit" class="btn btn-primary">Salvar Licença</button>
+      <div class="modal-foot">
+        <button type="button" class="btn" data-close="editOverlay">Cancelar</button>
+        <button type="submit" class="btn btn-primary" id="btnSaveLicense">Salvar Licença</button>
       </div>
     </form>
   </div>
 
-  <!-- Modal Chave Pública -->
-  <div id="pubOverlay" class="overlay">
-    <div class="modal" style="max-width:540px;">
-      <h2>Chave Pública Ed25519</h2>
-      <p style="font-size:0.8rem; color:var(--muted); margin-top:0;">
-        O ID Pulse baixa esta chave automaticamente na primeira ativação, ou você pode fixá-la na variável <code>LICENSE_PUBLIC_KEY</code>.
-      </p>
-      <textarea id="pubKeyText" rows="5" readonly class="mono" style="font-size:0.75rem;"></textarea>
-      <div style="display:flex; justify-content:flex-end; gap:0.5rem; margin-top:0.85rem;">
-        <button type="button" class="btn" id="btnCopyPub">Copiar Chave</button>
-        <button type="button" class="btn btn-primary" id="btnClosePub">Fechar</button>
+  <!-- Modal Confirmação Customizado -->
+  <div id="confirmOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <h3 id="confirmTitle">Confirmar ação</h3>
+        <button type="button" class="btn btn-icon btn-ghost" data-close="confirmOverlay" aria-label="Fechar">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="confirmText" style="margin:0; font-size:0.86rem; color:var(--text-dim);"></p>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" id="btnConfirmCancel">Cancelar</button>
+        <button type="button" class="btn btn-err" id="btnConfirmOk">Confirmar</button>
       </div>
     </div>
   </div>
 
-  <div id="toast" class="toast"></div>
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
 
-  <script>
-    const FEATURE_LABELS = {
-      sip_calls: "Atendimentos (Picos) & SIP",
-      voip_center: "Central VoIP (Softphone Multi-Conta)",
-      rtsp_popup: "Vídeo RTSP, Pop-up & Porta",
-      digifort: "Digifort (CFTV / DVRs)",
-      partner_reports: "Relatório Parceiros & Final",
-      telegram: "Bot Telegram & PDFs Diários",
-      tv_mode: "Modo TV / Videowall",
-      agents: "Mesas / Agentes (TIP 125i)",
-      handover: "Passagem de Plantão",
-      branding: "Marca Própria (Logo/PDF)",
-    };
-
-    const PRESETS = {
-      basic: { sip_calls: false, voip_center: false, rtsp_popup: false, digifort: false, partner_reports: false, telegram: true, tv_mode: true, agents: false, handover: false, branding: false },
-      pro: { sip_calls: true, voip_center: false, rtsp_popup: true, digifort: false, partner_reports: true, telegram: true, tv_mode: true, agents: true, handover: true, branding: true },
-      full: { sip_calls: true, voip_center: true, rtsp_popup: true, digifort: true, partner_reports: true, telegram: true, tv_mode: true, agents: true, handover: true, branding: true },
-    };
-
-    let token = localStorage.getItem("lic_admin_token") || "";
-    let licenses = [];
-    let pubKeyPem = "";
-
-    function toast(msg) {
-      const el = document.getElementById("toast");
-      el.textContent = msg;
-      el.classList.add("show");
-      setTimeout(() => el.classList.remove("show"), 2600);
-    }
-
-    async function api(url, opts = {}) {
-      const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
-      if (token) headers.Authorization = `Bearer ${token}`;
-      const res = await fetch(url, { ...opts, headers });
-      const data = await res.json().catch(() => ({}));
-      if (res.status === 401) {
-        token = "";
-        localStorage.removeItem("lic_admin_token");
-        showLogin();
-        throw new Error("Sessão expirada");
-      }
-      if (!res.ok) throw new Error(data.error || `Erro HTTP ${res.status}`);
-      return data;
-    }
-
-    function showLogin() {
-      document.getElementById("loginView").style.display = "flex";
-      document.getElementById("appView").style.display = "none";
-    }
-
-    function showApp() {
-      document.getElementById("loginView").style.display = "none";
-      document.getElementById("appView").style.display = "block";
-      loadAll();
-    }
-
-    async function loadAll() {
-      try {
-        const [meta, list] = await Promise.all([
-          api("/api/admin/meta"),
-          api("/api/admin/licenses"),
-        ]);
-        pubKeyPem = meta.publicKey || "";
-        licenses = list.licenses || [];
-        render();
-      } catch (err) {
-        toast(err.message);
-      }
-    }
-
-    function fmtDate(iso) {
-      if (!iso) return "--";
-      const d = new Date(iso);
-      return Number.isNaN(d.getTime()) ? iso : d.toLocaleString("pt-BR");
-    }
-
-    function render() {
-      const q = document.getElementById("qSearch").value.trim().toLowerCase();
-      const st = document.getElementById("qStatus").value;
-
-      const active = licenses.filter((l) => l.status === "active").length;
-      const warn = licenses.filter((l) => l.status === "warning").length;
-      const off = licenses.filter((l) => l.status === "disabled").length;
-      const recent = licenses.filter((l) => l.lastSeenAt && Date.now() - new Date(l.lastSeenAt).getTime() < 86400000).length;
-
-      document.getElementById("kpis").innerHTML = `
-        <div class="kpi"><div class="lbl">Total Clientes</div><div class="val">${licenses.length}</div></div>
-        <div class="kpi"><div class="lbl">Ativas</div><div class="val" style="color:var(--ok)">${active}</div></div>
-        <div class="kpi"><div class="lbl">Em Aviso</div><div class="val" style="color:var(--warn)">${warn}</div></div>
-        <div class="kpi"><div class="lbl">Desativadas</div><div class="val" style="color:var(--err)">${off}</div></div>
-        <div class="kpi"><div class="lbl">Online (24h)</div><div class="val" style="color:#60a5fa">${recent}</div></div>
-      `;
-
-      const filtered = licenses.filter((l) => {
-        if (st && l.status !== st) return false;
-        if (q) {
-          const hay = `${l.clientName} ${l.licenseKey} ${l.contact} ${l.product} ${l.lastHostname}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
-
-      const listEl = document.getElementById("list");
-      if (filtered.length === 0) {
-        listEl.innerHTML = `<div class="lic-card" style="text-align:center; color:var(--muted);">Nenhuma licença encontrada. Clique em <strong>+ Novo Cliente / Licença</strong> para começar.</div>`;
-        return;
-      }
-
-      listEl.innerHTML = filtered.map((l) => {
-        const bCls = l.status === "active" ? "b-active" : l.status === "warning" ? "b-warning" : "b-disabled";
-        const stLbl = l.status === "active" ? "Ativa" : l.status === "warning" ? "Aviso" : "Desativada";
-        const feats = Object.entries(FEATURE_LABELS).map(([k, lbl]) =>
-          `<span class="feat-pill ${l.features?.[k] ? "" : "off"}">${lbl}</span>`
-        ).join("");
-        const limCondos = l.limits?.maxCondos ? `${l.limits.maxCondos} cond.` : "Cond. ilimitados";
-        const limUsers = l.limits?.maxUsers ? `${l.limits.maxUsers} func.` : "Func. ilimitados";
-
-        return `
-          <div class="lic-card">
-            <div class="lic-head">
-              <div>
-                <div class="lic-title">
-                  <strong>${l.clientName}</strong>
-                  <span class="badge ${bCls}">${stLbl}</span>
-                  <span class="badge b-prod">${l.product}</span>
-                </div>
-                <div class="meta-row" style="margin-top:0.35rem;">
-                  <span>Contato: ${l.contact || "--"}</span>
-                  <span>Limites: ${limCondos} • ${limUsers}</span>
-                  ${l.expiresAt ? `<span>Vence: ${l.expiresAt.split("-").reverse().join("/")}</span>` : ""}
-                </div>
-              </div>
-              <div style="display:flex; align-items:center; gap:0.4rem;">
-                <span class="key-box mono">${l.licenseKey}</span>
-                <button class="btn btn-sm" onclick="copyKey('${l.licenseKey}')">Copiar</button>
-              </div>
-            </div>
-
-            ${l.message ? `<div style="font-size:0.8rem; color:#fbbf24;">Mensagem: ${l.message}</div>` : ""}
-
-            <div class="feat-list">${feats}</div>
-
-            <div class="meta-row">
-              <span>Último acesso: ${fmtDate(l.lastSeenAt)}</span>
-              <span>PC: ${l.lastHostname || "--"} ${l.lastVersion ? `(v${l.lastVersion})` : ""}</span>
-              <span>Trava PC: ${l.machineId ? `Vinculado (${l.machineId.slice(0, 10)}...)` : "Aguardando 1ª ativação"}</span>
-            </div>
-
-            <div class="actions">
-              ${l.status !== "active" ? `<button class="btn btn-sm btn-ok" onclick="quickStatus(${l.id}, 'active')">Ativar</button>` : ""}
-              ${l.status !== "warning" ? `<button class="btn btn-sm btn-warn" onclick="quickStatus(${l.id}, 'warning')">Aviso</button>` : ""}
-              ${l.status !== "disabled" ? `<button class="btn btn-sm btn-err" onclick="quickStatus(${l.id}, 'disabled')">Desativar</button>` : ""}
-              <button class="btn btn-sm" onclick="openEdit(${l.id})">Editar Privilégios</button>
-              ${l.machineId ? `<button class="btn btn-sm" onclick="resetMachine(${l.id})">Liberar Troca de PC</button>` : ""}
-              <button class="btn btn-sm btn-err" onclick="delLicense(${l.id}, '${l.clientName.replace(/'/g, "")}')">Excluir</button>
-            </div>
-          </div>
-        `;
-      }).join("");
-    }
-
-    function renderFeatureChecks(features) {
-      document.getElementById("fFeatures").innerHTML = Object.entries(FEATURE_LABELS).map(([k, lbl]) => `
-        <label class="check-item">
-          <input type="checkbox" data-feat="${k}" ${features[k] ? "checked" : ""} />
-          <span>${lbl}</span>
-        </label>
-      `).join("");
-    }
-
-    window.copyKey = (key) => {
-      navigator.clipboard?.writeText(key).then(() => toast(`Chave ${key} copiada!`));
-    };
-
-    window.quickStatus = async (id, status) => {
-      try {
-        await api(`/api/admin/licenses/${id}`, { method: "PUT", body: JSON.stringify({ status }) });
-        toast(`Status atualizado para ${status.toUpperCase()}!`);
-        loadAll();
-      } catch (err) { toast(err.message); }
-    };
-
-    window.resetMachine = async (id) => {
-      if (!confirm("Liberar esta licença para ser ativada em outro computador?")) return;
-      try {
-        await api(`/api/admin/licenses/${id}/reset-machine`, { method: "POST" });
-        toast("Trava de computador liberada!");
-        loadAll();
-      } catch (err) { toast(err.message); }
-    };
-
-    window.delLicense = async (id, name) => {
-      if (!confirm(`Excluir definitivamente a licença de "${name}"?`)) return;
-      try {
-        await api(`/api/admin/licenses/${id}`, { method: "DELETE" });
-        toast("Licença removida.");
-        loadAll();
-      } catch (err) { toast(err.message); }
-    };
-
-    window.openEdit = (id) => {
-      const lic = id ? licenses.find((x) => x.id === id) : null;
-      document.getElementById("modalTitle").textContent = lic ? `Editar: ${lic.clientName}` : "Nova Licença / Cliente";
-      document.getElementById("fId").value = lic ? lic.id : "";
-      document.getElementById("fClient").value = lic ? lic.clientName : "";
-      document.getElementById("fProduct").value = lic ? lic.product : "idpulse";
-      document.getElementById("fContact").value = lic ? lic.contact : "";
-      document.getElementById("fStatus").value = lic ? lic.status : "active";
-      document.getElementById("fExpires").value = lic ? lic.expiresAt : "";
-      document.getElementById("fLocked").value = lic ? String(lic.machineLocked) : "true";
-      document.getElementById("fMsg").value = lic ? lic.message : "";
-      document.getElementById("fMaxCondos").value = lic ? (lic.limits?.maxCondos || 0) : 0;
-      document.getElementById("fMaxUsers").value = lic ? (lic.limits?.maxUsers || 0) : 0;
-      document.getElementById("fNotes").value = lic ? lic.notes : "";
-      renderFeatureChecks(lic ? lic.features : PRESETS.full);
-      document.getElementById("editOverlay").classList.add("show");
-    };
-
-    document.querySelectorAll("[data-preset]").forEach((btn) => {
-      btn.addEventListener("click", () => renderFeatureChecks(PRESETS[btn.dataset.preset]));
-    });
-
-    document.getElementById("btnNew").addEventListener("click", () => openEdit(null));
-    document.getElementById("btnCancel").addEventListener("click", () => document.getElementById("editOverlay").classList.remove("show"));
-    document.getElementById("btnRefresh").addEventListener("click", loadAll);
-    document.getElementById("qSearch").addEventListener("input", render);
-    document.getElementById("qStatus").addEventListener("change", render);
-
-    document.getElementById("btnPubKey").addEventListener("click", () => {
-      document.getElementById("pubKeyText").value = pubKeyPem;
-      document.getElementById("pubOverlay").classList.add("show");
-    });
-    document.getElementById("btnClosePub").addEventListener("click", () => document.getElementById("pubOverlay").classList.remove("show"));
-    document.getElementById("btnCopyPub").addEventListener("click", () => {
-      navigator.clipboard?.writeText(pubKeyPem).then(() => toast("Chave pública copiada!"));
-    });
-
-    document.getElementById("btnLogout").addEventListener("click", () => {
-      token = "";
-      localStorage.removeItem("lic_admin_token");
-      showLogin();
-    });
-
-    document.getElementById("loginForm").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const errEl = document.getElementById("lErr");
-      errEl.style.display = "none";
-      try {
-        const data = await api("/api/admin/login", {
-          method: "POST",
-          body: JSON.stringify({
-            username: document.getElementById("lUser").value,
-            password: document.getElementById("lPass").value,
-          }),
-        });
-        token = data.token;
-        localStorage.setItem("lic_admin_token", token);
-        showApp();
-      } catch (err) {
-        errEl.textContent = err.message;
-        errEl.style.display = "block";
-      }
-    });
-
-    document.getElementById("editForm").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const id = document.getElementById("fId").value;
-      const features = {};
-      document.querySelectorAll("#fFeatures input[data-feat]").forEach((cb) => {
-        features[cb.dataset.feat] = cb.checked;
-      });
-      const body = {
-        clientName: document.getElementById("fClient").value.trim(),
-        product: document.getElementById("fProduct").value.trim() || "idpulse",
-        contact: document.getElementById("fContact").value.trim(),
-        status: document.getElementById("fStatus").value,
-        expiresAt: document.getElementById("fExpires").value,
-        machineLocked: document.getElementById("fLocked").value === "true",
-        message: document.getElementById("fMsg").value.trim(),
-        limits: {
-          maxCondos: Number(document.getElementById("fMaxCondos").value) || 0,
-          maxUsers: Number(document.getElementById("fMaxUsers").value) || 0,
-        },
-        features,
-        notes: document.getElementById("fNotes").value.trim(),
-      };
-      try {
-        if (id) {
-          await api(`/api/admin/licenses/${id}`, { method: "PUT", body: JSON.stringify(body) });
-          toast("Licença atualizada!");
-        } else {
-          const res = await api("/api/admin/licenses", { method: "POST", body: JSON.stringify(body) });
-          toast(`Licença criada: ${res.license.licenseKey}`);
-        }
-        document.getElementById("editOverlay").classList.remove("show");
-        loadAll();
-      } catch (err) {
-        toast(err.message);
-      }
-    });
-
-    if (token) showApp();
-    else showLogin();
-  </script>
+  <script src="./app.js" defer></script>
 </body>
 </html>
