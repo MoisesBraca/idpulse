@@ -2,6 +2,8 @@ import axios from 'axios';
 
 const api = axios.create({
   baseURL: '/api',
+  // Evita spinners presos se o servidor não responder (relatórios PDF podem levar alguns segundos)
+  timeout: 60000,
 });
 
 export function setAuthToken(token) {

@@ -214,7 +214,7 @@ async function runMonitoringWorker(db) {
 
       const nowMs = Date.now();
       const cfg = await getTelegramConfig(db);
-      if (hasFeature("telegram") && cfg.enabled && cfg.botToken && cfg.chatIds.length > 0) {
+      if (hasFeature("telegram") && cfg.enabled && cfg.notifyMassOutage && cfg.botToken && cfg.chatIds.length > 0) {
         if ((offlineVpnsCount >= 3 || offlineNetCondos.size >= 4) && nowMs - lastMassBaseAlertAt >= MASS_OUTAGE_COOLDOWN_MS) {
           lastMassBaseAlertAt = nowMs;
           const msg = [

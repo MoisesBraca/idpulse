@@ -405,6 +405,7 @@ async function initDatabase() {
     await db.query("CREATE INDEX IF NOT EXISTS idx_devices_condo_id ON devices(condo_id)");
     await db.query("CREATE INDEX IF NOT EXISTS idx_calls_started_at ON calls(started_at DESC)");
     await db.query("CREATE INDEX IF NOT EXISTS idx_audit_created_at ON audit_logs(created_at DESC)");
+  await db.query("CREATE INDEX IF NOT EXISTS idx_voip_logs_ended_at ON voip_call_logs(ended_at DESC)");
   } catch (idxErr) {
     console.error("Falha ao criar índices:", idxErr.message);
   }

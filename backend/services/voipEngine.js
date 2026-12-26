@@ -403,6 +403,8 @@ class VoipEngine extends EventEmitter {
     this.aiGreetingPcm = null;
     this.aiLoopCache = new Map();
     this.aiHeldTodayCount = 0;
+    this.aiHeldDay = new Date().toDateString();
+    this._accountNotifiedOffline = new Map();
   }
 
   async init(db) {
@@ -416,6 +418,15 @@ class VoipEngine extends EventEmitter {
 
   invalidateDeviceCache() {
     this.deviceLookupCache = { ts: 0, list: [] };
+  }
+
+  /** Zera o contador "retidas pela IA hoje" na virada do dia */
+  _rolloverAiCounter() {
+    const today = new Date().toDateString();
+    if (this.aiHeldDay !== today) {
+      this.aiHeldDay = today;
+      this.aiHeldTodayCount = 0;
+    }
   }
 
   async _upsertSetting(key, value) {
@@ -900,6 +911,9 @@ class VoipEngine extends EventEmitter {
       }
       try { rt.socket.close(); } catch { /* ignora */ }
     }
+    if (!silentUnregister) {
+      this._accountNotifiedOffline.delete(accountId);
+    }
     if (rt.tcpSocket) {
       if (!silentUnregister && !rt.tcpSocket.destroyed) {
         try { this._sendRegister(rt, 0); } catch { /* ignora */ }
@@ -919,6 +933,33 @@ class VoipEngine extends EventEmitter {
       await this._stopAccount(id);
     }
     this._emitState();
+  }
+
+  _notifyAccountTransition(rt, online, reason = "") {
+    if (!this.db || !rt?.cfg || !isLicenseActive() || !hasFeature("telegram")) return;
+    const accId = rt.cfg.id;
+    const wasOffline = this._accountNotifiedOffline.has(accId);
+    if (!online) {
+      if (wasOffline) return;
+      this._accountNotifiedOffline.set(accId, Date.now());
+    } else {
+      if (!wasOffline) return;
+    }
+    const downSince = this._accountNotifiedOffline.get(accId);
+    const durationSeconds = online && downSince ? Math.max(1, Math.round((Date.now() - downSince) / 1000)) : 0;
+    if (online) this._accountNotifiedOffline.delete(accId);
+    try {
+      const { notifyVoipAccountTelegram } = require("./telegram");
+      notifyVoipAccountTelegram(this.db, {
+        label: rt.cfg.label,
+        username: rt.cfg.username,
+        server: rt.cfg.server,
+        transport: rt.cfg.transport,
+        online,
+        reason,
+        durationSeconds,
+      }).catch(() => {});
+    } catch { /* ignora */ }
   }
 
   _advIp(rt) {
@@ -1009,6 +1050,7 @@ class VoipEngine extends EventEmitter {
         if (rt.missedRegCount >= 3) {
           rt.regState = "error";
           rt.lastError = "Sem resposta do servidor — reconectando...";
+          this._notifyAccountTransition(rt, false, rt.lastError);
           this._emitState();
           this._scheduleRecovery(rt, "register_timeout");
         } else {
@@ -1110,9 +1152,11 @@ class VoipEngine extends EventEmitter {
         rt.regState = "registered";
         rt.lastError = "";
         rt.registeredAt = new Date().toISOString();
+        this._notifyAccountTransition(rt, true);
       } else if (msg.statusCode >= 400) {
         rt.regState = "error";
         rt.lastError = `SIP ${msg.statusCode} ${msg.reason}`;
+        this._notifyAccountTransition(rt, false, rt.lastError);
       }
       this._emitState();
       return;
@@ -1442,6 +1486,7 @@ class VoipEngine extends EventEmitter {
     call.handledByAi = true;
     call.aiStartMs = Date.now();
     call.aiPhase = "speaking";
+    this._rolloverAiCounter();
     this.aiHeldTodayCount += 1;
 
     // Pacer RTP 20ms independente do headset do operador
@@ -2021,6 +2066,21 @@ class VoipEngine extends EventEmitter {
       }
     }
 
+    if (finalStatus === "missed" && call.direction === "inbound" && this.db && isLicenseActive() && hasFeature("telegram")) {
+      try {
+        const { notifyVoipMissedTelegram } = require("./telegram");
+        notifyVoipMissedTelegram(this.db, {
+          condoName: call.condoName,
+          deviceName: call.deviceName,
+          callerId: call.callerId,
+          accountLabel: call.accountLabel,
+          waitSeconds: waitSec,
+          viaAi,
+          note,
+        }).catch(() => {});
+      } catch { /* ignora */ }
+    }
+
     this._emitState();
   }
 
@@ -2034,6 +2094,7 @@ class VoipEngine extends EventEmitter {
   }
 
   getSnapshot() {
+    this._rolloverAiCounter();
     const accounts = Array.from(this.accounts.values()).map((rt) => ({
       id: rt.cfg.id,
       label: rt.cfg.label,

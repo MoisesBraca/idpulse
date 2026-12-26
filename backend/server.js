@@ -39,7 +39,7 @@ const { closeVoipSocket } = require("./services/monitor");
 const { runMonitoringWorker, getGlobalVoipStatus } = require("./workers/monitorWorker");
 const { runCallWorker, getActiveCallDeviceIds, flushActiveCalls } = require("./workers/callWorker");
 const { startTelegramBot, stopTelegramBot } = require("./workers/telegramBot");
-const { checkDailyTelegramBackup, checkWeeklyPdfReport, checkDailyStatusPdfReport, checkDailyDigifortPdfReport } = require("./services/telegram");
+const { checkDailyTelegramBackup, checkWeeklyPdfReport, checkDailyStatusPdfReport, checkDailyDigifortPdfReport, checkDailyVoipPdfReport } = require("./services/telegram");
 const { getAppSettings } = require("./services/appSettings");
 const { runLogPruning } = require("./workers/logPruner");
 const { migrateSecrets } = require("./services/secrets");
@@ -325,6 +325,9 @@ async function startServer(customPort) {
     checkDailyStatusPdfReport(db).catch(() => {});
     if (hasFeature("digifort")) {
       checkDailyDigifortPdfReport(db).catch(() => {});
+    }
+    if (hasFeature("voip_center")) {
+      checkDailyVoipPdfReport(db).catch(() => {});
     }
   };
   runScheduledTelegramJobs();

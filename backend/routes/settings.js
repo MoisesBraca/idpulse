@@ -5,12 +5,14 @@ const initDatabase = require("../init-db");
 const { authRequired } = require("../middleware/auth");
 const {
   getTelegramConfig,
+  toPublicTelegramConfig,
   upsertSetting,
   parseChatIds,
   sendTelegramRaw,
   sendDatabaseBackupToTelegram,
   sendExecutivePdfToTelegram,
   sendStatusReportPdfToTelegram,
+  sendVoipReportPdfToTelegram,
 } = require("../services/telegram");
 const { getAppSettings, saveAppSettings } = require("../services/appSettings");
 const { checkGlobalVoipServer } = require("../workers/monitorWorker");
@@ -31,20 +33,7 @@ router.get("/general", authRequired("admin"), async (_req, res) => {
     const tg = await getTelegramConfig(db);
     res.json({
       general,
-      telegram: {
-        enabled: tg.enabled,
-        hasToken: Boolean(tg.botToken),
-        chatId: tg.chatId,
-        vpnOnly: tg.vpnOnly,
-        dailyBackup: tg.dailyBackup,
-        lastBackupDate: tg.lastBackupDate,
-        weeklyPdf: tg.weeklyPdf,
-        lastWeeklyPdfDate: tg.lastWeeklyPdfDate,
-        dailyStatusPdf: tg.dailyStatusPdf,
-        dailyStatusTime: tg.dailyStatusTime,
-        lastDailyStatusDate: tg.lastDailyStatusDate,
-        isSqlite: db.driver === "sqlite",
-      },
+      telegram: toPublicTelegramConfig(tg, db.driver === "sqlite"),
     });
   } catch (err) {
     console.error(err);
@@ -79,15 +68,7 @@ router.post("/voip/check", authRequired("viewer"), async (_req, res) => {
 router.get("/telegram", authRequired("admin"), async (_req, res) => {
   try {
     const cfg = await getTelegramConfig(db);
-    res.json({
-      enabled: cfg.enabled,
-      hasToken: Boolean(cfg.botToken),
-      chatId: cfg.chatId,
-      vpnOnly: cfg.vpnOnly,
-      dailyBackup: cfg.dailyBackup,
-      lastBackupDate: cfg.lastBackupDate,
-      isSqlite: db.driver === "sqlite",
-    });
+    res.json(toPublicTelegramConfig(cfg, db.driver === "sqlite"));
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Erro ao carregar configurações do Telegram" });
@@ -95,16 +76,28 @@ router.get("/telegram", authRequired("admin"), async (_req, res) => {
 });
 
 router.put("/telegram", authRequired("admin"), featureRequired("telegram"), async (req, res) => {
+  const timeRegex = /^([01]\d|2[0-3]):([0-5]\d)$/;
   const enabled = Boolean(req.body.enabled);
   const botToken = typeof req.body.botToken === "string" ? req.body.botToken.trim() : "";
   const chatId = typeof req.body.chatId === "string" ? req.body.chatId.trim() : "";
-  const vpnOnly = req.body.vpnOnly !== false;
+  // Categorias globais (mantém compatibilidade com o antigo vpnOnly)
+  const notifyInfra = req.body.notifyInfra !== false;
+  const notifyDevices = req.body.notifyDevices !== undefined
+    ? Boolean(req.body.notifyDevices)
+    : req.body.vpnOnly === false;
+  const notifyFlapping = req.body.notifyFlapping !== false;
+  const notifyMassOutage = req.body.notifyMassOutage !== false;
+  const notifyVoipAccounts = req.body.notifyVoipAccounts !== false;
+  const notifyVoipMissed = Boolean(req.body.notifyVoipMissed);
   // Backup do banco é opt-in: só envia se o admin marcar explicitamente.
   const dailyBackup = req.body.dailyBackup === true;
   const weeklyPdf = req.body.weeklyPdf !== false;
   const dailyStatusPdf = Boolean(req.body.dailyStatusPdf);
   const rawTime = typeof req.body.dailyStatusTime === "string" ? req.body.dailyStatusTime.trim() : "07:30";
-  const dailyStatusTime = /^([01]\d|2[0-3]):([0-5]\d)$/.test(rawTime) ? rawTime : "07:30";
+  const dailyStatusTime = timeRegex.test(rawTime) ? rawTime : "07:30";
+  const dailyVoipPdf = Boolean(req.body.dailyVoipPdf);
+  const rawVoipTime = typeof req.body.dailyVoipTime === "string" ? req.body.dailyVoipTime.trim() : "08:00";
+  const dailyVoipTime = timeRegex.test(rawVoipTime) ? rawVoipTime : "08:00";
 
   try {
     await upsertSetting(db, "telegram_enabled", enabled ? "true" : "false");
@@ -112,30 +105,25 @@ router.put("/telegram", authRequired("admin"), featureRequired("telegram"), asyn
       await upsertSetting(db, "telegram_bot_token", encryptSecret(botToken));
     }
     await upsertSetting(db, "telegram_chat_id", chatId);
-    await upsertSetting(db, "telegram_vpn_only", vpnOnly ? "true" : "false");
+    await upsertSetting(db, "telegram_notify_infra", notifyInfra ? "true" : "false");
+    await upsertSetting(db, "telegram_notify_devices", notifyDevices ? "true" : "false");
+    await upsertSetting(db, "telegram_notify_flapping", notifyFlapping ? "true" : "false");
+    await upsertSetting(db, "telegram_notify_mass_outage", notifyMassOutage ? "true" : "false");
+    await upsertSetting(db, "telegram_notify_voip_accounts", notifyVoipAccounts ? "true" : "false");
+    await upsertSetting(db, "telegram_notify_voip_missed", notifyVoipMissed ? "true" : "false");
+    await upsertSetting(db, "telegram_vpn_only", notifyDevices ? "false" : "true");
     await upsertSetting(db, "telegram_daily_backup", dailyBackup ? "true" : "false");
     await upsertSetting(db, "telegram_weekly_pdf", weeklyPdf ? "true" : "false");
     await upsertSetting(db, "telegram_daily_status_pdf", dailyStatusPdf ? "true" : "false");
     await upsertSetting(db, "telegram_daily_status_time", dailyStatusTime);
+    await upsertSetting(db, "telegram_daily_voip_pdf", dailyVoipPdf ? "true" : "false");
+    await upsertSetting(db, "telegram_daily_voip_time", dailyVoipTime);
 
     const updated = await getTelegramConfig(db);
     await logAudit(req, "ALTERAR_TELEGRAM", "Telegram & Backup", `Ativo: ${updated.enabled ? "Sim" : "Não"}`);
     res.json({
       success: true,
-      config: {
-        enabled: updated.enabled,
-        hasToken: Boolean(updated.botToken),
-        chatId: updated.chatId,
-        vpnOnly: updated.vpnOnly,
-        dailyBackup: updated.dailyBackup,
-        lastBackupDate: updated.lastBackupDate,
-        weeklyPdf: updated.weeklyPdf,
-        lastWeeklyPdfDate: updated.lastWeeklyPdfDate,
-        dailyStatusPdf: updated.dailyStatusPdf,
-        dailyStatusTime: updated.dailyStatusTime,
-        lastDailyStatusDate: updated.lastDailyStatusDate,
-        isSqlite: db.driver === "sqlite",
-      },
+      config: toPublicTelegramConfig(updated, db.driver === "sqlite"),
     });
   } catch (err) {
     console.error(err);
@@ -146,6 +134,7 @@ router.put("/telegram", authRequired("admin"), featureRequired("telegram"), asyn
 router.post("/telegram/test", authRequired("admin"), featureRequired("telegram"), async (req, res) => {
   try {
     const saved = await getTelegramConfig(db);
+    const appCfg = await getAppSettings(db).catch(() => ({ companyName: "ID Pulse" }));
     const botToken = (typeof req.body.botToken === "string" && req.body.botToken.trim()) || saved.botToken;
     const rawChat = (typeof req.body.chatId === "string" && req.body.chatId.trim()) || saved.chatId;
     const chatIds = parseChatIds(rawChat);
@@ -158,7 +147,7 @@ router.post("/telegram/test", authRequired("admin"), featureRequired("telegram")
       await sendTelegramRaw(
         botToken,
         cid,
-        `✅ <b>ID Pulse (Grupo FOX Protege) — Teste OK!</b>\nAlertas e comandos (/status, /offline, /vpns, /picos, /backup) prontos para uso.\n🕒 ${new Date().toLocaleString("pt-BR")}`
+        `✅ <b>${appCfg.companyName || "ID Pulse"} — Teste OK!</b>\nAlertas e comandos (/status, /offline, /vpns, /voip, /equipamentos, /final, /backup) prontos para uso.\n🕒 ${new Date().toLocaleString("pt-BR")}`
       );
     }
     res.json({ success: true });
@@ -189,6 +178,16 @@ router.post("/telegram/pdf-now", authRequired("admin"), featureRequired("telegra
 router.post("/telegram/status-pdf-now", authRequired("admin"), featureRequired("telegram"), async (_req, res) => {
   try {
     const info = await sendStatusReportPdfToTelegram(db);
+    res.json({ success: true, ...info });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post("/telegram/voip-pdf-now", authRequired("admin"), featureRequired("telegram"), async (req, res) => {
+  try {
+    const days = Math.min(90, Math.max(1, Number(req.body?.days) || 1));
+    const info = await sendVoipReportPdfToTelegram(db, days);
     res.json({ success: true, ...info });
   } catch (err) {
     res.status(400).json({ error: err.message });

@@ -7,6 +7,10 @@ const { decryptSecret, encryptBuffer } = require("./secrets");
 let weeklyPdfRunning = false;
 let dailyStatusPdfRunning = false;
 let dailyDigifortPdfRunning = false;
+let dailyVoipPdfRunning = false;
+
+const VOIP_MISSED_COOLDOWN_MS = 2 * 60 * 1000;
+const voipMissedLastAt = new Map();
 
 function formatDuration(seconds) {
   if (!seconds || seconds < 1) return "";
@@ -33,7 +37,10 @@ async function getTelegramConfig(db) {
          'telegram_enabled', 'telegram_bot_token', 'telegram_chat_id',
          'telegram_vpn_only', 'telegram_daily_backup', 'telegram_last_backup_date',
          'telegram_weekly_pdf', 'telegram_last_weekly_pdf_date',
-         'telegram_daily_status_pdf', 'telegram_daily_status_time', 'telegram_last_daily_status_date'
+         'telegram_daily_status_pdf', 'telegram_daily_status_time', 'telegram_last_daily_status_date',
+         'telegram_notify_infra', 'telegram_notify_devices', 'telegram_notify_flapping', 'telegram_notify_mass_outage',
+         'telegram_notify_voip_accounts', 'telegram_notify_voip_missed',
+         'telegram_daily_voip_pdf', 'telegram_daily_voip_time', 'telegram_last_daily_voip_date'
        )`
     );
     const map = {};
@@ -41,12 +48,24 @@ async function getTelegramConfig(db) {
       map[row.key] = row.value;
     }
     const chatId = map.telegram_chat_id || "";
+    // Compatibilidade: instalações antigas só tinham "apenas VPN" (telegram_vpn_only).
+    const legacyVpnOnly = map.telegram_vpn_only !== "false";
+    const notifyDevices = map.telegram_notify_devices !== undefined
+      ? map.telegram_notify_devices === "true"
+      : !legacyVpnOnly;
     return {
       enabled: map.telegram_enabled === "true",
       botToken: decryptSecret(map.telegram_bot_token || ""),
       chatId,
       chatIds: parseChatIds(chatId),
-      vpnOnly: map.telegram_vpn_only !== "false",
+      // Alertas por categoria (substitui o antigo "apenas VPN")
+      notifyInfra: map.telegram_notify_infra !== "false",
+      notifyDevices,
+      notifyFlapping: map.telegram_notify_flapping !== "false",
+      notifyMassOutage: map.telegram_notify_mass_outage !== "false",
+      notifyVoipAccounts: map.telegram_notify_voip_accounts !== "false",
+      notifyVoipMissed: map.telegram_notify_voip_missed === "true",
+      vpnOnly: !notifyDevices,
       // Backup do banco é opt-in (contém dados sensíveis mesmo criptografado).
       dailyBackup: map.telegram_daily_backup === "true",
       lastBackupDate: map.telegram_last_backup_date || "",
@@ -55,6 +74,9 @@ async function getTelegramConfig(db) {
       dailyStatusPdf: map.telegram_daily_status_pdf === "true",
       dailyStatusTime: map.telegram_daily_status_time || "07:30",
       lastDailyStatusDate: map.telegram_last_daily_status_date || "",
+      dailyVoipPdf: map.telegram_daily_voip_pdf === "true",
+      dailyVoipTime: map.telegram_daily_voip_time || "08:00",
+      lastDailyVoipDate: map.telegram_last_daily_voip_date || "",
     };
   } catch {
     return {
@@ -62,6 +84,12 @@ async function getTelegramConfig(db) {
       botToken: "",
       chatId: "",
       chatIds: [],
+      notifyInfra: true,
+      notifyDevices: false,
+      notifyFlapping: true,
+      notifyMassOutage: true,
+      notifyVoipAccounts: true,
+      notifyVoipMissed: false,
       vpnOnly: true,
       dailyBackup: false,
       lastBackupDate: "",
@@ -70,8 +98,38 @@ async function getTelegramConfig(db) {
       dailyStatusPdf: false,
       dailyStatusTime: "07:30",
       lastDailyStatusDate: "",
+      dailyVoipPdf: false,
+      dailyVoipTime: "08:00",
+      lastDailyVoipDate: "",
     };
   }
+}
+
+/** Versão segura (sem token) da configuração, usada pelas rotas de Configurações */
+function toPublicTelegramConfig(cfg, isSqlite = false) {
+  return {
+    enabled: cfg.enabled,
+    hasToken: Boolean(cfg.botToken),
+    chatId: cfg.chatId,
+    notifyInfra: cfg.notifyInfra,
+    notifyDevices: cfg.notifyDevices,
+    notifyFlapping: cfg.notifyFlapping,
+    notifyMassOutage: cfg.notifyMassOutage,
+    notifyVoipAccounts: cfg.notifyVoipAccounts,
+    notifyVoipMissed: cfg.notifyVoipMissed,
+    vpnOnly: cfg.vpnOnly,
+    dailyBackup: cfg.dailyBackup,
+    lastBackupDate: cfg.lastBackupDate,
+    weeklyPdf: cfg.weeklyPdf,
+    lastWeeklyPdfDate: cfg.lastWeeklyPdfDate,
+    dailyStatusPdf: cfg.dailyStatusPdf,
+    dailyStatusTime: cfg.dailyStatusTime,
+    lastDailyStatusDate: cfg.lastDailyStatusDate,
+    dailyVoipPdf: cfg.dailyVoipPdf,
+    dailyVoipTime: cfg.dailyVoipTime,
+    lastDailyVoipDate: cfg.lastDailyVoipDate,
+    isSqlite,
+  };
 }
 
 async function upsertSetting(db, key, value) {
@@ -188,7 +246,9 @@ function escapeHtml(str) {
 async function notifyTelegramEvent(db, ev, extra = {}) {
   const cfg = await getTelegramConfig(db);
   if (!cfg.enabled || !cfg.botToken || cfg.chatIds.length === 0) return;
-  if (cfg.vpnOnly && ev.event_type !== "VPN" && ev.event_type !== "VOIP") return;
+  const isInfra = ev.event_type === "VPN" || ev.event_type === "VOIP";
+  if (isInfra && !cfg.notifyInfra) return;
+  if (!isInfra && !cfg.notifyDevices) return;
 
   const isRecovery = ev.status === "ONLINE" || ev.status === "SIP OK" || ev.status === "VPN OK" || ev.status === "VOIP OK";
   const emoji = (ev.event_type === "VPN" || ev.event_type === "VOIP")
@@ -228,7 +288,7 @@ async function notifyTelegramEvent(db, ev, extra = {}) {
 
 async function notifyFlappingTelegram(db, ev, dropCount) {
   const cfg = await getTelegramConfig(db);
-  if (!cfg.enabled || !cfg.botToken || cfg.chatIds.length === 0) return;
+  if (!cfg.enabled || !cfg.notifyFlapping || !cfg.botToken || cfg.chatIds.length === 0) return;
 
   const message = [
     `⚡ <b>INSTABILIDADE CRÔNICA DETECTADA</b>`,
@@ -683,8 +743,144 @@ async function checkDailyDigifortPdfReport(db) {
   }
 }
 
+async function notifyVoipAccountTelegram(db, { label, username, server, transport, online, reason = "", durationSeconds = 0 }) {
+  const cfg = await getTelegramConfig(db);
+  if (!cfg.enabled || !cfg.notifyVoipAccounts || !cfg.botToken || cfg.chatIds.length === 0) return;
+
+  const lines = online
+    ? [
+        `✅ <b>CONTA SIP ONLINE — Central VoIP</b>`,
+        `🎧 <b>Posto:</b> ${escapeHtml(label || username)} (<code>${escapeHtml(username)}</code>)`,
+        `🌐 <b>Servidor:</b> <code>${escapeHtml(server || "")}</code> (${escapeHtml(transport || "UDP")})`,
+        durationSeconds > 0 ? `⏱️ <b>Tempo offline:</b> ${formatDuration(durationSeconds)}` : null,
+        `🕒 ${new Date().toLocaleString("pt-BR")}`,
+      ]
+    : [
+        `🚨 <b>CONTA SIP OFFLINE — Central VoIP</b>`,
+        `🎧 <b>Posto:</b> ${escapeHtml(label || username)} (<code>${escapeHtml(username)}</code>)`,
+        `🌐 <b>Servidor:</b> <code>${escapeHtml(server || "")}</code> (${escapeHtml(transport || "UDP")})`,
+        reason ? `ℹ️ <b>Motivo:</b> ${escapeHtml(reason)}` : null,
+        `🕒 ${new Date().toLocaleString("pt-BR")}`,
+      ];
+
+  const message = lines.filter(Boolean).join("\n");
+  for (const cid of cfg.chatIds) {
+    try {
+      await sendTelegramRaw(cfg.botToken, cid, message);
+    } catch (err) {
+      console.warn(`[Telegram] Falha ao enviar alerta SIP ${username} para ${cid}:`, err.message);
+    }
+  }
+}
+
+async function notifyVoipMissedTelegram(db, { condoName, deviceName, callerId, accountLabel, waitSeconds = 0, viaAi = false, note = "" }) {
+  const cfg = await getTelegramConfig(db);
+  if (!cfg.enabled || !cfg.notifyVoipMissed || !cfg.botToken || cfg.chatIds.length === 0) return;
+
+  const key = String(callerId || condoName || "unknown").toLowerCase();
+  const now = Date.now();
+  const lastAt = voipMissedLastAt.get(key) || 0;
+  if (now - lastAt < VOIP_MISSED_COOLDOWN_MS) return;
+  voipMissedLastAt.set(key, now);
+
+  const lines = [
+    `📵 <b>CHAMADA PERDIDA — Central VoIP</b>`,
+    `🏢 <b>Local:</b> ${escapeHtml(condoName || "Desconhecido")}`,
+    `📍 <b>Origem:</b> ${escapeHtml(deviceName || "Interfone")} (<code>${escapeHtml(callerId || "-")}</code>)`,
+    accountLabel ? `🎧 <b>Conta:</b> ${escapeHtml(accountLabel)}` : null,
+    `⏱️ <b>Espera:</b> ${Math.max(0, Number(waitSeconds) || 0)}s${viaAi ? " • 🤖 Passou pela IA" : ""}`,
+    note ? `ℹ️ ${escapeHtml(note)}` : null,
+    `🕒 ${new Date().toLocaleString("pt-BR")}`,
+  ];
+
+  const message = lines.filter(Boolean).join("\n");
+  for (const cid of cfg.chatIds) {
+    try {
+      await sendTelegramRaw(cfg.botToken, cid, message);
+    } catch (err) {
+      console.warn(`[Telegram] Falha ao enviar alerta de chamada perdida para ${cid}:`, err.message);
+    }
+  }
+}
+
+async function sendVoipReportPdfToTelegram(db, days = 1, targetChatId = null) {
+  const { generateVoipReportPdf } = require("./pdfReport");
+  const { getAppSettings } = require("./appSettings");
+
+  const cfg = await getTelegramConfig(db);
+  if (!cfg.botToken) throw new Error("Bot Token do Telegram não configurado.");
+  const destinations = targetChatId ? [String(targetChatId)] : cfg.chatIds;
+  if (destinations.length === 0) throw new Error("Chat ID do Telegram não configurado.");
+
+  const safeDays = Math.min(90, Math.max(1, Number(days) || 1));
+  const since = new Date(Date.now() - safeDays * 86400 * 1000);
+  const res = await db.query(
+    "SELECT * FROM voip_call_logs WHERE ended_at >= $1 ORDER BY ended_at DESC LIMIT 500",
+    [since]
+  );
+  const logs = res.rows || [];
+  const appCfg = await getAppSettings(db);
+  const periodLabel = safeDays === 1 ? "Últimas 24h" : `Últimos ${safeDays} dias`;
+
+  const pdfBuf = await generateVoipReportPdf({
+    logs,
+    periodLabel,
+    scopeLabel: "Todos os condomínios",
+    companyName: appCfg.companyName,
+    customLogoBase64: appCfg.companyLogoBase64 || "",
+  });
+
+  const answered = logs.filter((l) => l.status === "answered" || l.status === "transferred");
+  const missed = logs.length - answered.length;
+  const viaAi = logs.filter((l) => Boolean(l.via_ai)).length;
+  const slaOk = answered.filter((l) => Number(l.wait_seconds) <= 15).length;
+  const slaPct = answered.length ? Math.round((slaOk / answered.length) * 100) : 100;
+
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const filename = `relatorio_voip_${safeDays}d_${dateTag}.pdf`;
+  const caption = [
+    `🎧 <b>Relatório da Central VoIP (${periodLabel})</b>`,
+    `📊 Total: ${logs.length} • ✅ Atendidas: ${answered.length} • 📵 Perdidas: ${missed}`,
+    `⏱️ SLA ≤ 15s: ${slaPct}% • 🤖 Retidas pela IA: ${viaAi}`,
+  ].join("\n");
+
+  for (const cid of destinations) {
+    await sendTelegramDocument(cfg.botToken, cid, pdfBuf, filename, caption);
+  }
+  return { filename, totalCalls: logs.length, answered: answered.length, missed, slaPct, viaAi };
+}
+
+async function checkDailyVoipPdfReport(db) {
+  try {
+    const cfg = await getTelegramConfig(db);
+    if (!cfg.enabled || !cfg.dailyVoipPdf || !cfg.botToken || cfg.chatIds.length === 0) return;
+
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    if (cfg.lastDailyVoipDate === today) return;
+
+    const m = String(cfg.dailyVoipTime || "08:00").match(/^(\d{1,2}):(\d{2})$/);
+    const targetMin = m ? Number(m[1]) * 60 + Number(m[2]) : 8 * 60;
+    const nowMin = now.getHours() * 60 + now.getMinutes();
+    if (nowMin < targetMin) return;
+    if (dailyVoipPdfRunning) return;
+
+    dailyVoipPdfRunning = true;
+    try {
+      await sendVoipReportPdfToTelegram(db, 1);
+      await upsertSetting(db, "telegram_last_daily_voip_date", today);
+      console.log(`✅ [PDF Diário VoIP] Relatório enviado (${today} ${cfg.dailyVoipTime}).`);
+    } finally {
+      dailyVoipPdfRunning = false;
+    }
+  } catch (err) {
+    console.warn("[PDF Diário VoIP] Aviso:", err.message);
+  }
+}
+
 module.exports = {
   getTelegramConfig,
+  toPublicTelegramConfig,
   upsertSetting,
   parseChatIds,
   sendTelegramRaw,
@@ -698,8 +894,12 @@ module.exports = {
   sendDigifortPdfToTelegram,
   sendUnifiedFinalPdfToTelegram,
   checkDailyDigifortPdfReport,
+  sendVoipReportPdfToTelegram,
+  checkDailyVoipPdfReport,
   notifyTelegramEvent,
   notifyFlappingTelegram,
+  notifyVoipAccountTelegram,
+  notifyVoipMissedTelegram,
   formatDuration,
   escapeHtml,
 };

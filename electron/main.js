@@ -46,6 +46,26 @@ if (!gotLock) {
   app.quit();
 }
 
+// Monitoramento 24/7: erros inesperados são registrados em arquivo e o app continua rodando
+// (sem abrir o diálogo "A JavaScript error occurred in the main process").
+function logFatal(kind, err) {
+  try {
+    const dir = app.getPath("userData");
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "idpulse-errors.log");
+    try {
+      if (fs.existsSync(file) && fs.statSync(file).size > 2 * 1024 * 1024) {
+        fs.renameSync(file, `${file}.old`);
+      }
+    } catch { /* ignora rotação */ }
+    const detail = err && err.stack ? err.stack : String(err);
+    fs.appendFileSync(file, `[${new Date().toISOString()}] ${kind}: ${detail}\n`);
+  } catch { /* nunca deixa o handler falhar */ }
+  console.error(`[${kind}]`, err);
+}
+process.on("uncaughtException", (err) => logFatal("uncaughtException", err));
+process.on("unhandledRejection", (reason) => logFatal("unhandledRejection", reason));
+
 function getAppConfig() {
   const userDataDir = app.getPath("userData");
   fs.mkdirSync(userDataDir, { recursive: true });

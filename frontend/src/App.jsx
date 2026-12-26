@@ -31,6 +31,7 @@ import PartnerReportModal from './components/PartnerReportModal';
 import ShiftHandoverModal from './components/ShiftHandoverModal';
 import LicenseGate from './components/LicenseGate';
 import VoipCenter from './components/VoipCenter';
+import ErrorBoundary from './components/ErrorBoundary';
 import VoipIncomingPopup from './components/VoipIncomingPopup';
 import { CondoModal, DeviceModal, SipDiagModal } from './components/Modals';
 
@@ -539,12 +540,14 @@ export default function App() {
     }
     return (
       <div className="voip-standalone-root">
-        <VoipCenter
-          {...voipAudio}
-          role={user.role}
-          addToast={addToast}
-          token={token}
-        />
+        <ErrorBoundary label="a Central VoIP">
+          <VoipCenter
+            {...voipAudio}
+            role={user.role}
+            addToast={addToast}
+            token={token}
+          />
+        </ErrorBoundary>
         <VoipIncomingPopup
           voipState={voipAudio.voipState}
           setVoipState={voipAudio.setVoipState}
@@ -980,12 +983,14 @@ export default function App() {
         <div key={`${viewMode}-${activeCondoId || 'all'}`} className="grid-container motion-stage-in">
           {viewMode === 'voip' && canUseVoip && hasFeat('voip_center') ? (
             <div style={{ gridColumn: '1 / -1' }}>
-              <VoipCenter
-                {...voipAudio}
-                role={user.role}
-                addToast={addToast}
-                token={token}
-              />
+              <ErrorBoundary label="a Central VoIP">
+                <VoipCenter
+                  {...voipAudio}
+                  role={user.role}
+                  addToast={addToast}
+                  token={token}
+                />
+              </ErrorBoundary>
             </div>
           ) : viewMode === 'users' ? (
             <div style={{ gridColumn: '1 / -1' }}><UserManager /></div>

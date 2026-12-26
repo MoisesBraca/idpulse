@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Settings, Send, Database, Download, Upload, Sliders, Image, X, FileText, Radio, RefreshCw, Camera, KeyRound } from 'lucide-react';
+import { Settings, Send, Database, Download, Upload, Sliders, Image, X, FileText, Radio, RefreshCw, Camera, KeyRound, Bell, Headphones } from 'lucide-react';
 import api from '../api/client';
 
 export default function SettingsModal({ onClose, onSaved, updateState, license, onLicenseUpdated }) {
@@ -52,16 +52,25 @@ export default function SettingsModal({ onClose, onSaved, updateState, license, 
   const [botToken, setBotToken] = useState('');
   const [hasToken, setHasToken] = useState(false);
   const [chatId, setChatId] = useState('');
-  const [vpnOnly, setVpnOnly] = useState(true);
+  const [notifyInfra, setNotifyInfra] = useState(true);
+  const [notifyDevices, setNotifyDevices] = useState(false);
+  const [notifyFlapping, setNotifyFlapping] = useState(true);
+  const [notifyMassOutage, setNotifyMassOutage] = useState(true);
+  const [notifyVoipAccounts, setNotifyVoipAccounts] = useState(true);
+  const [notifyVoipMissed, setNotifyVoipMissed] = useState(false);
   const [dailyBackup, setDailyBackup] = useState(false);
   const [weeklyPdf, setWeeklyPdf] = useState(true);
   const [dailyStatusPdf, setDailyStatusPdf] = useState(false);
   const [dailyStatusTime, setDailyStatusTime] = useState('07:30');
   const [lastDailyStatusDate, setLastDailyStatusDate] = useState('');
+  const [dailyVoipPdf, setDailyVoipPdf] = useState(false);
+  const [dailyVoipTime, setDailyVoipTime] = useState('08:00');
+  const [lastDailyVoipDate, setLastDailyVoipDate] = useState('');
   const [isSqlite, setIsSqlite] = useState(false);
   const [lastBackupDate, setLastBackupDate] = useState('');
   const [sendingPdf, setSendingPdf] = useState(false);
   const [sendingStatusPdf, setSendingStatusPdf] = useState(false);
+  const [sendingVoipPdf, setSendingVoipPdf] = useState(false);
 
   // Licença
   const [licInfo, setLicInfo] = useState(license || null);
@@ -119,12 +128,20 @@ export default function SettingsModal({ onClose, onSaved, updateState, license, 
         setEnabled(Boolean(t.enabled));
         setHasToken(Boolean(t.hasToken));
         setChatId(t.chatId || '');
-        setVpnOnly(t.vpnOnly !== false);
+        setNotifyInfra(t.notifyInfra !== false);
+        setNotifyDevices(t.notifyDevices !== undefined ? Boolean(t.notifyDevices) : t.vpnOnly === false);
+        setNotifyFlapping(t.notifyFlapping !== false);
+        setNotifyMassOutage(t.notifyMassOutage !== false);
+        setNotifyVoipAccounts(t.notifyVoipAccounts !== false);
+        setNotifyVoipMissed(Boolean(t.notifyVoipMissed));
         setDailyBackup(t.dailyBackup === true);
         setWeeklyPdf(t.weeklyPdf !== false);
         setDailyStatusPdf(Boolean(t.dailyStatusPdf));
         setDailyStatusTime(t.dailyStatusTime || '07:30');
         setLastDailyStatusDate(t.lastDailyStatusDate || '');
+        setDailyVoipPdf(Boolean(t.dailyVoipPdf));
+        setDailyVoipTime(t.dailyVoipTime || '08:00');
+        setLastDailyVoipDate(t.lastDailyVoipDate || '');
         setIsSqlite(Boolean(t.isSqlite));
         setLastBackupDate(t.lastBackupDate || '');
       })
@@ -161,11 +178,18 @@ export default function SettingsModal({ onClose, onSaved, updateState, license, 
           enabled,
           botToken: botToken.trim() || undefined,
           chatId: chatId.trim(),
-          vpnOnly,
+          notifyInfra,
+          notifyDevices,
+          notifyFlapping,
+          notifyMassOutage,
+          notifyVoipAccounts,
+          notifyVoipMissed,
           dailyBackup,
           weeklyPdf,
           dailyStatusPdf,
           dailyStatusTime,
+          dailyVoipPdf,
+          dailyVoipTime,
         });
         setHasToken(Boolean(tgRes.data?.config?.hasToken));
         setBotToken('');
@@ -298,6 +322,42 @@ export default function SettingsModal({ onClose, onSaved, updateState, license, 
       setFeedback({ type: 'error', text: err.response?.data?.error || 'Falha ao enviar PDF de equipamentos.' });
     } finally {
       setSendingStatusPdf(false);
+    }
+  };
+
+  const handleSendVoipPdfNow = async () => {
+    setSendingVoipPdf(true);
+    setFeedback(null);
+    try {
+      const { data } = await api.post('/settings/telegram/voip-pdf-now', { days: 1 });
+      setFeedback({
+        type: 'ok',
+        text: `PDF da Central VoIP enviado no Telegram (${data.totalCalls || 0} cham. • SLA ${data.slaPct ?? 100}%)!`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.response?.data?.error || 'Falha ao enviar PDF da Central VoIP.' });
+    } finally {
+      setSendingVoipPdf(false);
+    }
+  };
+
+  const handleSendFinalUnifiedNow = async () => {
+    setSendingDigifortPdf(true);
+    setFeedback(null);
+    try {
+      const { data } = await api.post('/digifort/telegram-now', {
+        unified: true,
+        partners: digifortDailyPartners,
+      });
+      const s = data?.summary || {};
+      setFeedback({
+        type: 'ok',
+        text: `Relatório Final Unificado enviado no Telegram (${s.condosCount || 0} condomínios • ${s.camerasOk || 0}/${s.camerasTotal || 0} câm OK)!`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.response?.data?.error || 'Falha ao enviar Relatório Final.' });
+    } finally {
+      setSendingDigifortPdf(false);
     }
   };
 
@@ -690,114 +750,195 @@ export default function SettingsModal({ onClose, onSaved, updateState, license, 
             )}
 
             {tab === 'telegram' && (
-              <>
-                <div className="form-group sip-toggle-container">
-                  <label className="custom-toggle">
-                    <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-                    <span className="toggle-slider"></span>
-                    <span className={`toggle-label ${enabled ? 'active' : ''}`}>
-                      Ativar bot do Telegram (alertas + comandos no celular)
-                    </span>
-                  </label>
-                </div>
-
-                <div className="form-group">
-                  <label>Bot Token {hasToken ? '(já salvo — vazio mantém o atual)' : '(obtido no @BotFather)'}</label>
-                  <input
-                    type="password"
-                    placeholder={hasToken ? '••••••••••••••••••••' : 'Ex: 123456789:ABCdef...'}
-                    value={botToken}
-                    onChange={(e) => setBotToken(e.target.value)}
-                  />
-                </div>
-
-                <div className="form-group">
-                  <label>Chat ID (aceita vários separados por vírgula: privado ou grupo)</label>
-                  <input
-                    type="text"
-                    placeholder="Ex: 1410885524, -1001234567890"
-                    value={chatId}
-                    onChange={(e) => setChatId(e.target.value)}
-                  />
-                </div>
-
-                <div className="form-group sip-toggle-container">
-                  <label className="custom-toggle">
-                    <input type="checkbox" checked={vpnOnly} onChange={(e) => setVpnOnly(e.target.checked)} />
-                    <span className="toggle-slider"></span>
-                    <span className={`toggle-label ${vpnOnly ? 'active' : ''}`}>
-                      Enviar alertas automáticos apenas de VPN
-                    </span>
-                  </label>
-                </div>
-
-                <div className="form-group sip-toggle-container">
-                  <label className="custom-toggle">
-                    <input type="checkbox" checked={weeklyPdf} onChange={(e) => setWeeklyPdf(e.target.checked)} />
-                    <span className="toggle-slider"></span>
-                    <span className={`toggle-label ${weeklyPdf ? 'active' : ''}`}>
-                      Enviar Relatório PDF Executivo semanal no Telegram (segundas às 08h)
-                    </span>
-                  </label>
-                </div>
-
-                <div className="form-group sip-toggle-container">
-                  <label className="custom-toggle">
-                    <input type="checkbox" checked={dailyStatusPdf} onChange={(e) => setDailyStatusPdf(e.target.checked)} />
-                    <span className="toggle-slider"></span>
-                    <span className={`toggle-label ${dailyStatusPdf ? 'active' : ''}`}>
-                      Enviar Relatório Diário de Equipamentos (teste ao vivo de NVRs/Faciais/VPNs)
-                    </span>
-                  </label>
-                  {dailyStatusPdf && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginTop: '0.45rem' }}>
-                      <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>Horário diário:</span>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                {/* 1. Conexão do Bot */}
+                <div className="form-section" style={{ margin: 0 }}>
+                  <div className="form-section-title">
+                    <Send size={13} /> 1. Conexão do Bot
+                  </div>
+                  <div className="form-group sip-toggle-container" style={{ marginBottom: '0.65rem' }}>
+                    <label className="custom-toggle">
+                      <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+                      <span className="toggle-slider"></span>
+                      <span className={`toggle-label ${enabled ? 'active' : ''}`}>
+                        Ativar bot do Telegram (alertas automáticos + comandos no celular)
+                      </span>
+                    </label>
+                  </div>
+                  <div className="form-grid-2">
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label>Bot Token {hasToken ? '(salvo — vazio mantém)' : '(@BotFather)'}</label>
                       <input
-                        type="time"
-                        value={dailyStatusTime}
-                        onChange={(e) => setDailyStatusTime(e.target.value)}
-                        style={{ width: '125px', padding: '0.35rem 0.5rem' }}
+                        type="password"
+                        placeholder={hasToken ? '••••••••••••••••••••' : 'Ex: 123456789:ABCdef...'}
+                        value={botToken}
+                        onChange={(e) => setBotToken(e.target.value)}
                       />
-                      {lastDailyStatusDate && (
-                        <span style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>
-                          Último envio: {lastDailyStatusDate}
+                    </div>
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label>Chat IDs (vírgula p/ vários)</label>
+                      <input
+                        type="text"
+                        placeholder="Ex: 1410885524, -1001234567890"
+                        value={chatId}
+                        onChange={(e) => setChatId(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. Alertas Automáticos (Global) */}
+                <div className="form-section" style={{ margin: 0 }}>
+                  <div className="form-section-title">
+                    <Bell size={13} /> 2. Alertas Automáticos (Global)
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                    <label className="custom-toggle">
+                      <input type="checkbox" checked={notifyInfra} onChange={(e) => setNotifyInfra(e.target.checked)} />
+                      <span className="toggle-slider"></span>
+                      <span className={`toggle-label ${notifyInfra ? 'active' : ''}`}>
+                        Infraestrutura crítica — VPNs e Servidor VoIP/PABX em nuvem
+                      </span>
+                    </label>
+                    <label className="custom-toggle">
+                      <input type="checkbox" checked={notifyDevices} onChange={(e) => setNotifyDevices(e.target.checked)} />
+                      <span className="toggle-slider"></span>
+                      <span className={`toggle-label ${notifyDevices ? 'active' : ''}`}>
+                        Equipamentos — Faciais, controladoras, NVRs e ramais SIP
+                      </span>
+                    </label>
+                    <label className="custom-toggle">
+                      <input type="checkbox" checked={notifyFlapping} onChange={(e) => setNotifyFlapping(e.target.checked)} />
+                      <span className="toggle-slider"></span>
+                      <span className={`toggle-label ${notifyFlapping ? 'active' : ''}`}>
+                        Instabilidade crônica (múltiplas quedas em 2h)
+                      </span>
+                    </label>
+                    <label className="custom-toggle">
+                      <input type="checkbox" checked={notifyMassOutage} onChange={(e) => setNotifyMassOutage(e.target.checked)} />
+                      <span className="toggle-slider"></span>
+                      <span className={`toggle-label ${notifyMassOutage ? 'active' : ''}`}>
+                        Queda geral de rede da base ou queda geral de VoIP
+                      </span>
+                    </label>
+                    {hasFeat('voip_center') && (
+                      <>
+                        <label className="custom-toggle">
+                          <input type="checkbox" checked={notifyVoipAccounts} onChange={(e) => setNotifyVoipAccounts(e.target.checked)} />
+                          <span className="toggle-slider"></span>
+                          <span className={`toggle-label ${notifyVoipAccounts ? 'active' : ''}`}>
+                            Central VoIP — Contas SIP offline / restabelecidas
+                          </span>
+                        </label>
+                        <label className="custom-toggle">
+                          <input type="checkbox" checked={notifyVoipMissed} onChange={(e) => setNotifyVoipMissed(e.target.checked)} />
+                          <span className="toggle-slider"></span>
+                          <span className={`toggle-label ${notifyVoipMissed ? 'active' : ''}`}>
+                            Central VoIP — Chamadas perdidas (com anti-spam de 2 min)
+                          </span>
+                        </label>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* 3. Relatórios Agendados & Envios Manuais */}
+                <div className="form-section" style={{ margin: 0 }}>
+                  <div className="form-section-title">
+                    <FileText size={13} /> 3. Relatórios Agendados &amp; Envios Manuais
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+                    <div>
+                      <label className="custom-toggle">
+                        <input type="checkbox" checked={dailyStatusPdf} onChange={(e) => setDailyStatusPdf(e.target.checked)} />
+                        <span className="toggle-slider"></span>
+                        <span className={`toggle-label ${dailyStatusPdf ? 'active' : ''}`}>
+                          PDF Diário de Equipamentos (teste ao vivo de VPNs, NVRs e faciais)
+                        </span>
+                      </label>
+                      {dailyStatusPdf && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', marginTop: '0.35rem' }}>
+                          <span style={{ fontSize: '0.76rem', color: 'var(--muted)' }}>Horário:</span>
+                          <input type="time" value={dailyStatusTime} onChange={(e) => setDailyStatusTime(e.target.value)} style={{ width: '120px', padding: '0.3rem 0.5rem' }} />
+                          {lastDailyStatusDate && <span style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>Último: {lastDailyStatusDate}</span>}
+                        </div>
+                      )}
+                    </div>
+
+                    {hasFeat('voip_center') && (
+                      <div>
+                        <label className="custom-toggle">
+                          <input type="checkbox" checked={dailyVoipPdf} onChange={(e) => setDailyVoipPdf(e.target.checked)} />
+                          <span className="toggle-slider"></span>
+                          <span className={`toggle-label ${dailyVoipPdf ? 'active' : ''}`}>
+                            PDF Diário da Central VoIP (SLA, IA, tabulações e perdidas)
+                          </span>
+                        </label>
+                        {dailyVoipPdf && (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', marginTop: '0.35rem' }}>
+                            <span style={{ fontSize: '0.76rem', color: 'var(--muted)' }}>Horário:</span>
+                            <input type="time" value={dailyVoipTime} onChange={(e) => setDailyVoipTime(e.target.value)} style={{ width: '120px', padding: '0.3rem 0.5rem' }} />
+                            {lastDailyVoipDate && <span style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>Último: {lastDailyVoipDate}</span>}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <label className="custom-toggle">
+                      <input type="checkbox" checked={weeklyPdf} onChange={(e) => setWeeklyPdf(e.target.checked)} />
+                      <span className="toggle-slider"></span>
+                      <span className={`toggle-label ${weeklyPdf ? 'active' : ''}`}>
+                        PDF Executivo Semanal de Picos (segundas às 08h)
+                      </span>
+                    </label>
+
+                    <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', paddingTop: '0.35rem', borderTop: '1px solid rgba(148,163,184,0.12)' }}>
+                      <button type="button" className="secondary-btn" onClick={handleSendStatusPdfNow} disabled={sendingStatusPdf}>
+                        <FileText size={13} /> {sendingStatusPdf ? 'Testando e enviando...' : 'Enviar Equipamentos'}
+                      </button>
+                      {hasFeat('voip_center') && (
+                        <button type="button" className="secondary-btn" onClick={handleSendVoipPdfNow} disabled={sendingVoipPdf}>
+                          <Headphones size={13} /> {sendingVoipPdf ? 'Enviando...' : 'Enviar PDF VoIP'}
+                        </button>
+                      )}
+                      <button type="button" className="secondary-btn" onClick={handleSendWeeklyPdfNow} disabled={sendingPdf}>
+                        <FileText size={13} /> {sendingPdf ? 'Enviando...' : 'Enviar Picos 7d'}
+                      </button>
+                      {hasFeat('digifort') && (
+                        <button type="button" className="secondary-btn" onClick={handleSendFinalUnifiedNow} disabled={sendingDigifortPdf}>
+                          <Camera size={13} /> {sendingDigifortPdf ? 'Gerando...' : 'Enviar Relatório Final'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 4. Backup do Banco de Dados */}
+                {isSqlite && (
+                  <div className="form-section" style={{ margin: 0 }}>
+                    <div className="form-section-title">
+                      <Database size={13} /> 4. Backup do Banco de Dados (SQLite)
+                    </div>
+                    <div className="form-group sip-toggle-container" style={{ marginBottom: '0.6rem' }}>
+                      <label className="custom-toggle">
+                        <input type="checkbox" checked={dailyBackup} onChange={(e) => setDailyBackup(e.target.checked)} />
+                        <span className="toggle-slider"></span>
+                        <span className={`toggle-label ${dailyBackup ? 'active' : ''}`}>
+                          Backup diário criptografado (.db.enc) no Telegram automaticamente
+                        </span>
+                      </label>
+                      {lastBackupDate && (
+                        <span style={{ fontSize: '0.72rem', color: 'var(--muted)', marginTop: '0.2rem' }}>
+                          Último backup enviado em: {lastBackupDate}
                         </span>
                       )}
                     </div>
-                  )}
-                </div>
-
-                {isSqlite && (
-                  <div className="form-group sip-toggle-container">
-                    <label className="custom-toggle">
-                      <input type="checkbox" checked={dailyBackup} onChange={(e) => setDailyBackup(e.target.checked)} />
-                      <span className="toggle-slider"></span>
-                      <span className={`toggle-label ${dailyBackup ? 'active' : ''}`}>
-                        Enviar backup diário criptografado do banco (.db.enc) no Telegram automaticamente
-                      </span>
-                    </label>
-                    {lastBackupDate && (
-                      <span style={{ fontSize: '0.72rem', color: 'var(--muted)', marginTop: '0.2rem' }}>
-                        Último backup diário enviado em: {lastBackupDate}
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {isSqlite && (
-                  <>
-                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.25rem' }}>
-                      <button type="button" className="secondary-btn" onClick={handleSendWeeklyPdfNow} disabled={sendingPdf}>
-                        <FileText size={14} /> {sendingPdf ? 'Enviando PDF...' : 'Enviar PDF 7d no Telegram'}
-                      </button>
-                      <button type="button" className="secondary-btn" onClick={handleSendStatusPdfNow} disabled={sendingStatusPdf}>
-                        <FileText size={14} /> {sendingStatusPdf ? 'Testando e enviando...' : 'Enviar PDF Equipamentos Agora'}
-                      </button>
+                    <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
                       <button type="button" className="secondary-btn" onClick={handleBackupTelegram} disabled={backingUp}>
-                        <Database size={14} /> {backingUp ? 'Enviando...' : 'Backup no Telegram'}
+                        <Database size={13} /> {backingUp ? 'Enviando...' : 'Backup no Telegram'}
                       </button>
                       <button type="button" className="secondary-btn" onClick={handleDownloadBackup}>
-                        <Download size={14} /> Baixar Backup (.db)
+                        <Download size={13} /> Baixar Backup (.db)
                       </button>
                       <button
                         type="button"
@@ -805,7 +946,7 @@ export default function SettingsModal({ onClose, onSaved, updateState, license, 
                         onClick={() => restoreInputRef.current?.click()}
                         disabled={restoring}
                       >
-                        <Upload size={14} /> {restoring ? 'Restaurando...' : 'Restaurar Backup (.db/.enc)'}
+                        <Upload size={13} /> {restoring ? 'Restaurando...' : 'Restaurar (.db/.enc)'}
                       </button>
                       <input
                         ref={restoreInputRef}
@@ -815,12 +956,18 @@ export default function SettingsModal({ onClose, onSaved, updateState, license, 
                         onChange={handleRestoreFile}
                       />
                     </div>
-                    <p style={{ fontSize: '0.75rem', color: 'var(--muted)', marginTop: '0.5rem' }}>
-                      Backups <strong>.db.enc</strong> só podem ser restaurados com a mesma <code>DATA_ENCRYPTION_KEY</code> do servidor que os gerou.
+                    <p style={{ fontSize: '0.73rem', color: 'var(--muted)', marginTop: '0.45rem', marginBottom: 0 }}>
+                      Backups <strong>.db.enc</strong> só podem ser restaurados com a mesma <code>DATA_ENCRYPTION_KEY</code> deste servidor.
                     </p>
-                  </>
+                  </div>
                 )}
-              </>
+
+                <p style={{ fontSize: '0.73rem', color: 'var(--muted)', margin: 0, lineHeight: 1.45 }}>
+                  Comandos no celular: <code>/status</code>, <code>/offline</code>, <code>/vpns</code>, <code>/condominios</code>
+                  {hasFeat('voip_center') ? <>, <code>/voip</code>, <code>/voippdf</code></> : null}, <code>/picos</code>, <code>/equipamentos</code>, <code>/pdf</code>
+                  {hasFeat('digifort') ? <>, <code>/cftv</code>, <code>/final</code></> : null}, <code>/backup</code>.
+                </p>
+              </div>
             )}
 
             {tab === 'digifort' && (

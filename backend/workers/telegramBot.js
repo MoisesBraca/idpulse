@@ -4,11 +4,16 @@ const {
   sendTelegramRaw,
   sendDatabaseBackupToTelegram,
   sendExecutivePdfToTelegram,
+  sendStatusReportPdfToTelegram,
   sendDigifortPdfToTelegram,
   sendUnifiedFinalPdfToTelegram,
+  sendVoipReportPdfToTelegram,
   formatDuration,
   escapeHtml,
 } = require("../services/telegram");
+const { getAppSettings } = require("../services/appSettings");
+const { getGlobalVoipStatus } = require("./monitorWorker");
+const { voipEngine } = require("../services/voipEngine");
 const { getActiveCalls } = require("./callWorker");
 const { isLicenseActive, hasFeature } = require("../services/license");
 
@@ -16,18 +21,36 @@ let pollingActive = false;
 let lastUpdateId = 0;
 let pollTimeout = null;
 
-const MENU_KEYBOARD = {
-  reply_markup: {
-    keyboard: [
-      [{ text: "📊 Status" }, { text: "🔴 Offline" }],
-      [{ text: "🛡️ VPNs" }, { text: "🏢 Condomínios" }],
-      [{ text: "📞 Picos Hoje" }, { text: "📄 PDF 7 Dias" }],
-      [{ text: "💾 Backup Agora" }],
-    ],
-    resize_keyboard: true,
-    one_time_keyboard: false,
-  },
-};
+function buildMenuKeyboard() {
+  const voipCenter = hasFeature("voip_center");
+  const digifort = hasFeature("digifort");
+
+  const rows = [
+    [{ text: "📊 Status" }, { text: "🔴 Offline" }],
+    [{ text: "🛡️ VPNs" }, { text: "🏢 Condomínios" }],
+    voipCenter
+      ? [{ text: "🎧 Central VoIP" }, { text: "📞 Picos Hoje" }]
+      : [{ text: "📞 Picos Hoje" }],
+    digifort
+      ? [{ text: "🖥️ Equipamentos PDF" }, { text: "📋 Relatório Final" }]
+      : [{ text: "🖥️ Equipamentos PDF" }],
+  ];
+
+  const row5 = [];
+  if (voipCenter) row5.push({ text: "📄 PDF VoIP" });
+  if (digifort) row5.push({ text: "🎥 CFTV Digifort" });
+  if (row5.length > 0) rows.push(row5);
+
+  rows.push([{ text: "📄 PDF Picos 7d" }, { text: "💾 Backup Agora" }]);
+
+  return {
+    reply_markup: {
+      keyboard: rows,
+      resize_keyboard: true,
+      one_time_keyboard: false,
+    },
+  };
+}
 
 function normalizeCmd(text) {
   return String(text || "")
@@ -42,6 +65,7 @@ function normalizeCmd(text) {
 async function buildStatusMessage(db) {
   const condosRes = await db.query("SELECT id, name FROM condos");
   const devRes = await db.query("SELECT id, type, status, sip_enabled, sip_registered FROM devices");
+  const appCfg = await getAppSettings(db).catch(() => ({ companyName: "ID Pulse" }));
   const devices = devRes.rows;
 
   const total = devices.length;
@@ -52,21 +76,97 @@ async function buildStatusMessage(db) {
   const sipDevs = devices.filter((d) => d.sip_enabled);
   const sipOk = sipDevs.filter((d) => d.sip_registered === true).length;
   const activeCalls = getActiveCalls();
+  const gVoip = getGlobalVoipStatus();
 
   const lines = [
-    `📊 <b>Resumo Geral — ID Pulse (FOX Protege)</b>`,
+    `📊 <b>Resumo Geral — ${escapeHtml(appCfg.companyName || "ID Pulse")}</b>`,
     ``,
     `🏢 <b>Condomínios:</b> ${condosRes.rows.length}`,
     `🖥️ <b>Dispositivos:</b> ${total} (✅ ${online} online | 🔴 ${offline} offline)`,
     `🛡️ <b>VPNs:</b> ${vpnsOnline}/${vpns.length} online`,
-    `📞 <b>SIP:</b> ${sipOk}/${sipDevs.length} registrados`,
-    `🔊 <b>Em chamada agora:</b> ${activeCalls.length}`,
+    `📞 <b>SIP Faciais:</b> ${sipOk}/${sipDevs.length} registrados`,
   ];
+
+  if (gVoip?.enabled) {
+    lines.push(
+      `🌐 <b>Servidor VoIP (Nuvem):</b> ${gVoip.status === "online" ? `✅ Online (${gVoip.latency != null ? `${gVoip.latency}ms` : "OK"})` : "🚨 OFFLINE"}`
+    );
+  }
+
+  if (hasFeature("voip_center")) {
+    const snap = voipEngine.getSnapshot();
+    const accs = snap.accounts || [];
+    const accOn = accs.filter((a) => a.regState === "registered").length;
+    const ringing = (snap.calls || []).filter((c) => c.state === "ringing").length;
+    const aiHeld = (snap.calls || []).filter((c) => c.state === "ai_held").length;
+    const active = snap.activeCallId ? 1 : 0;
+    lines.push(
+      `🎧 <b>Central VoIP:</b> ${accOn}/${accs.length} contas online • IA: ${snap.aiConfig?.enabled ? "ON" : "OFF"}`,
+      `   ↳ Ativas: ${active} • 🤖 IA espera: ${aiHeld} • Tocando: ${ringing}`
+    );
+  }
+
+  lines.push(`🔊 <b>Faciais em chamada agora:</b> ${activeCalls.length}`);
 
   if (activeCalls.length > 0) {
     const names = activeCalls.map((c) => `${escapeHtml(c.condoName)} (${c.elapsedSeconds}s)`).join(", ");
     lines.push(`   ↳ ${names}`);
   }
+
+  lines.push(``, `🕒 ${new Date().toLocaleString("pt-BR")}`);
+  return lines.join("\n");
+}
+
+async function buildVoipMessage(db) {
+  const snap = voipEngine.getSnapshot();
+  const accs = snap.accounts || [];
+  const calls = snap.calls || [];
+  const ringing = calls.filter((c) => c.state === "ringing").length;
+  const aiHeld = calls.filter((c) => c.state === "ai_held").length;
+  const held = calls.filter((c) => c.state === "held").length;
+  const active = snap.activeCallId ? 1 : 0;
+
+  const lines = [
+    `🎧 <b>Central de Atendimento VoIP</b>`,
+    ``,
+    `🤖 <b>IA Pré-Atendimento:</b> ${snap.aiConfig?.enabled ? `✅ ON (${escapeHtml(snap.aiConfig.mode)}, ${snap.aiConfig.delaySec}s)` : "⏸ OFF"}`,
+    `⚡ <b>Auto-Atender:</b> ${snap.autoAnswer ? "ON" : "OFF"}`,
+    `📞 <b>Agora:</b> ${active} ativa • ${aiHeld} em espera IA • ${ringing} tocando • ${held} hold`,
+    ``,
+    `<b>Contas SIP (${accs.length}):</b>`,
+  ];
+
+  if (accs.length === 0) {
+    lines.push(`• Nenhuma conta cadastrada.`);
+  } else {
+    for (const a of accs) {
+      const ok = a.regState === "registered";
+      lines.push(
+        `${ok ? "✅" : "🚨"} <b>${escapeHtml(a.label)}</b> (<code>${escapeHtml(a.username)}</code>) — ${ok ? "ONLINE" : "OFFLINE"}`
+      );
+    }
+  }
+
+  try {
+    const startOfDay = new Date();
+    startOfDay.setHours(0, 0, 0, 0);
+    const res = await db.query(
+      "SELECT status, wait_seconds, via_ai FROM voip_call_logs WHERE ended_at >= $1",
+      [startOfDay]
+    );
+    const logs = res.rows || [];
+    const answered = logs.filter((l) => l.status === "answered" || l.status === "transferred");
+    const missed = logs.length - answered.length;
+    const viaAi = logs.filter((l) => Boolean(l.via_ai)).length;
+    const slaOk = answered.filter((l) => Number(l.wait_seconds) <= 15).length;
+    const slaPct = answered.length ? Math.round((slaOk / answered.length) * 100) : 100;
+
+    lines.push(
+      ``,
+      `📊 <b>Hoje na Central:</b> ${logs.length} cham. • ✅ ${answered.length} atend. • 📵 ${missed} perd.`,
+      `⏱️ <b>SLA ≤ 15s:</b> ${slaPct}% • 🤖 <b>Via IA:</b> ${viaAi}`
+    );
+  } catch { /* ignora se tabela ainda vazia */ }
 
   lines.push(``, `🕒 ${new Date().toLocaleString("pt-BR")}`);
   return lines.join("\n");
@@ -196,20 +296,72 @@ async function handleIncomingMessage(db, botToken, chatId, text) {
   let reply = null;
 
   if (cmd === "/start" || cmd === "/ajuda" || cmd === "ajuda" || cmd === "oi" || cmd === "ola" || cmd === "menu") {
-    reply = [
-      `👋 <b>Assistente ID Pulse — Grupo FOX Protege</b>`,
+    const appCfg = await getAppSettings(db).catch(() => ({ companyName: "ID Pulse" }));
+    const lines = [
+      `👋 <b>Assistente ${escapeHtml(appCfg.companyName || "ID Pulse")}</b>`,
       ``,
       `Use os botões abaixo ou digite um comando:`,
-      `• /status — resumo completo da central`,
-      `• /offline — listar apenas VPNs/faciais/SIP fora`,
+      `• /status — resumo geral (acesso, VPN, VoIP e Central)`,
+      `• /offline — listar VPNs, faciais e SIP fora`,
       `• /vpns — status e ping de todas as VPNs`,
       `• /condominios — resumo por condomínio`,
+    ];
+    if (hasFeature("voip_center")) {
+      lines.push(
+        `• /voip — contas SIP, IA e métricas ao vivo da Central`,
+        `• /voippdf — relatório PDF da Central VoIP (24h)`
+      );
+    }
+    lines.push(
       `• /picos — ligações e horário de pico de hoje`,
-      `• /pdf — receber o relatório PDF executivo (7 dias)`,
-      `• /cftv — receber o relatório PDF de DVRs e câmeras (Digifort)`,
-      `• /final — receber o relatório final unificado (Acesso + CFTV por parceiro)`,
-      `• /backup — enviar cópia do banco SQLite agora`,
-    ].join("\n");
+      `• /equipamentos — PDF ao vivo de equipamentos`,
+      `• /pdf — PDF executivo de picos (7 dias)`
+    );
+    if (hasFeature("digifort")) {
+      lines.push(
+        `• /cftv — PDF de DVRs e câmeras (Digifort)`,
+        `• /final — PDF final unificado (Acesso + CFTV)`
+      );
+    }
+    lines.push(`• /backup — enviar cópia criptografada do banco`);
+    reply = lines.join("\n");
+  } else if (cmd === "/voippdf" || cmd.includes("pdf voip")) {
+    try {
+      await sendVoipReportPdfToTelegram(db, 1, chatId);
+      return;
+    } catch (err) {
+      reply = `⚠️ Não foi possível gerar/enviar o PDF VoIP: ${escapeHtml(err.message)}`;
+    }
+  } else if (cmd === "/voip" || cmd.includes("central voip")) {
+    reply = await buildVoipMessage(db);
+  } else if (cmd === "/equipamentos" || cmd.includes("equipamentos")) {
+    try {
+      await sendStatusReportPdfToTelegram(db, chatId);
+      return;
+    } catch (err) {
+      reply = `⚠️ Não foi possível gerar/enviar o PDF de equipamentos: ${escapeHtml(err.message)}`;
+    }
+  } else if (cmd === "/final" || cmd.includes("relatorio final")) {
+    try {
+      await sendUnifiedFinalPdfToTelegram(db, chatId);
+      return;
+    } catch (err) {
+      reply = `⚠️ Não foi possível gerar/enviar o Relatório Final: ${escapeHtml(err.message)}`;
+    }
+  } else if (cmd === "/cftv" || cmd === "/cameras" || cmd.includes("cftv") || cmd.includes("digifort")) {
+    try {
+      await sendDigifortPdfToTelegram(db, chatId);
+      return;
+    } catch (err) {
+      reply = `⚠️ Não foi possível gerar/enviar o PDF de CFTV: ${escapeHtml(err.message)}`;
+    }
+  } else if (cmd === "/pdf" || cmd.includes("pdf")) {
+    try {
+      await sendExecutivePdfToTelegram(db, 7, chatId);
+      return;
+    } catch (err) {
+      reply = `⚠️ Não foi possível gerar/enviar o PDF: ${escapeHtml(err.message)}`;
+    }
   } else if (cmd === "/status" || cmd.includes("status")) {
     reply = await buildStatusMessage(db);
   } else if (cmd === "/offline" || cmd.includes("offline")) {
@@ -220,27 +372,6 @@ async function handleIncomingMessage(db, botToken, chatId, text) {
     reply = await buildCondosMessage(db);
   } else if (cmd === "/picos" || cmd.includes("pico") || cmd.includes("atendimento")) {
     reply = await buildPeaksMessage(db);
-  } else if (cmd === "/pdf" || cmd.includes("pdf")) {
-    try {
-      await sendExecutivePdfToTelegram(db, 7, chatId);
-      return;
-    } catch (err) {
-      reply = `⚠️ Não foi possível gerar/enviar o PDF: ${escapeHtml(err.message)}`;
-    }
-  } else if (cmd === "/cftv" || cmd === "/cameras" || cmd.includes("cftv") || cmd.includes("digifort")) {
-    try {
-      await sendDigifortPdfToTelegram(db, chatId);
-      return;
-    } catch (err) {
-      reply = `⚠️ Não foi possível gerar/enviar o PDF de CFTV: ${escapeHtml(err.message)}`;
-    }
-  } else if (cmd === "/final" || cmd.includes("relatorio final")) {
-    try {
-      await sendUnifiedFinalPdfToTelegram(db, chatId);
-      return;
-    } catch (err) {
-      reply = `⚠️ Não foi possível gerar/enviar o Relatório Final: ${escapeHtml(err.message)}`;
-    }
   } else if (cmd === "/backup" || cmd.includes("backup")) {
     try {
       await sendDatabaseBackupToTelegram(db, chatId);
@@ -251,7 +382,7 @@ async function handleIncomingMessage(db, botToken, chatId, text) {
   }
 
   if (reply) {
-    await sendTelegramRaw(botToken, chatId, reply, MENU_KEYBOARD);
+    await sendTelegramRaw(botToken, chatId, reply, buildMenuKeyboard());
   }
 }
 
@@ -320,4 +451,4 @@ function stopTelegramBot() {
   }
 }
 
-module.exports = { startTelegramBot, stopTelegramBot, buildStatusMessage };
+module.exports = { startTelegramBot, stopTelegramBot, buildStatusMessage, buildVoipMessage, buildMenuKeyboard };
