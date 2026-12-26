@@ -19,6 +19,8 @@ const { checkGlobalVoipServer } = require("../workers/monitorWorker");
 const { logAudit } = require("../services/audit");
 const { encryptSecret, decryptBuffer, migrateSecrets } = require("../services/secrets");
 const { featureRequired } = require("../services/license");
+const { safeErrorMessage } = require("../services/security");
+const { listLocalBackups, runLocalBackup } = require("../services/localBackup");
 
 const router = express.Router();
 
@@ -51,8 +53,11 @@ router.put("/general", express.json({ limit: "3mb" }), authRequired("admin"), as
     await logAudit(req, "ALTERAR_CONFIGURACOES", "Monitoramento / Marca", `Polling ${saved.pollingIntervalSec}s • Ligações ${saved.callPollingSec}s`);
     res.json({ success: true, general: saved });
   } catch (err) {
+    if (err.statusCode === 400) {
+      return res.status(400).json({ error: err.message });
+    }
     console.error(err);
-    res.status(500).json({ error: "Erro ao salvar configurações gerais" });
+    res.status(500).json({ error: safeErrorMessage(err, "Erro ao salvar configurações gerais") });
   }
 });
 
@@ -61,7 +66,8 @@ router.post("/voip/check", authRequired("viewer"), async (_req, res) => {
     const voipStatus = await checkGlobalVoipServer(db, { manual: true });
     res.json({ success: true, voipStatus });
   } catch (err) {
-    res.status(500).json({ error: err.message || "Erro ao testar Servidor VoIP" });
+    console.error("POST /api/settings/voip/check erro:", err.message);
+    res.status(500).json({ error: safeErrorMessage(err, "Erro ao testar Servidor VoIP") });
   }
 });
 
@@ -208,7 +214,8 @@ router.get("/backup-download", authRequired("admin"), async (_req, res) => {
     res.setHeader("Content-Type", "application/octet-stream");
     res.sendFile(db.dbPath);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error("GET /api/settings/backup-download erro:", err.message);
+    res.status(500).json({ error: safeErrorMessage(err, "Erro ao baixar backup") });
   }
 });
 
@@ -265,7 +272,32 @@ router.post("/backup-restore", express.json({ limit: "30mb" }), authRequired("ad
     res.json({ success: true, message: "Backup restaurado com sucesso! Recarregando painel..." });
   } catch (err) {
     console.error("Erro ao restaurar backup:", err);
-    res.status(500).json({ error: `Falha ao restaurar backup: ${err.message}` });
+    res.status(500).json({ error: safeErrorMessage(err, "Falha ao restaurar backup") });
+  }
+});
+
+router.get("/local-backups", authRequired("admin"), (_req, res) => {
+  try {
+    res.json({
+      enabled: process.env.LOCAL_BACKUP_ENABLED !== "false",
+      backups: listLocalBackups(db),
+    });
+  } catch (err) {
+    console.error("GET /api/settings/local-backups erro:", err.message);
+    res.status(500).json({ error: safeErrorMessage(err, "Erro ao listar backups locais") });
+  }
+});
+
+router.post("/local-backups/run", authRequired("admin"), async (req, res) => {
+  try {
+    const result = await runLocalBackup(db, { force: true });
+    if (result.created) {
+      await logAudit(req, "BACKUP_LOCAL_MANUAL", result.filename, `${result.sizeKb} KB • criptografado`);
+    }
+    res.json({ success: Boolean(result.created), ...result });
+  } catch (err) {
+    console.error("POST /api/settings/local-backups/run erro:", err.message);
+    res.status(500).json({ error: safeErrorMessage(err, "Erro ao gerar backup local") });
   }
 });
 

@@ -1,14 +1,22 @@
 const express = require("express");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
+const crypto = require("crypto");
 const db = require("../db");
 const { authRequired } = require("../middleware/auth");
+const {
+  checkAccountLockout,
+  recordLoginFailure,
+  clearLoginFailures,
+  closeUserWebSockets,
+  logSecurityEvent,
+} = require("../services/security");
 
 const router = express.Router();
 
 const DEFAULT_ADMIN_PASSWORD = "admin123";
 const MIN_NEW_PASSWORD_LENGTH = 8;
-const TOKEN_EXPIRES_IN = process.env.JWT_EXPIRES_IN || "7d";
+const TOKEN_EXPIRES_IN = process.env.JWT_EXPIRES_IN || "24h";
 
 function signUserToken(user, tokenVersion) {
   return jwt.sign(
@@ -18,6 +26,7 @@ function signUserToken(user, tokenVersion) {
       name: user.name,
       role: user.role,
       tv: tokenVersion != null ? Number(tokenVersion) : (Number(user.token_version) || 0),
+      jti: crypto.randomUUID(),
     },
     process.env.JWT_SECRET,
     { expiresIn: TOKEN_EXPIRES_IN }
@@ -40,13 +49,44 @@ router.post("/login", async (req, res) => {
     return res.status(400).json({ error: "Usuário e senha são obrigatórios" });
   }
 
+  const cleanUsername = String(username).trim();
+  const lockStatus = checkAccountLockout(cleanUsername);
+  if (lockStatus.locked) {
+    res.setHeader("Retry-After", String(lockStatus.retryAfterSec));
+    return res.status(429).json({
+      error: "Conta temporariamente bloqueada por excesso de tentativas. Aguarde alguns minutos.",
+    });
+  }
+
   try {
     const result = await db.query(
       "SELECT * FROM users WHERE username = $1 AND active = TRUE",
-      [username]
+      [cleanUsername]
     );
 
     if (result.rows.length === 0) {
+      const fail = recordLoginFailure(cleanUsername);
+      if (fail.justLocked) {
+        logSecurityEvent(
+          db,
+          { user: { username: cleanUsername } },
+          "BRUTEFORCE_BLOQUEADO",
+          cleanUsername,
+          `Conta bloqueada após ${fail.count} tentativas falhas (IP: ${req.ip || "desconhecido"})`,
+          { notifyTelegram: true }
+        ).catch(() => {});
+        res.setHeader("Retry-After", String(fail.retryAfterSec));
+        return res.status(429).json({
+          error: "Conta temporariamente bloqueada por excesso de tentativas. Aguarde alguns minutos.",
+        });
+      }
+      logSecurityEvent(
+        db,
+        { user: { username: cleanUsername } },
+        "LOGIN_FALHO",
+        cleanUsername,
+        `Usuário não encontrado ou inativo (IP: ${req.ip || "desconhecido"})`
+      ).catch(() => {});
       return res.status(401).json({ error: "Usuário ou senha incorretos" });
     }
 
@@ -54,8 +94,32 @@ router.post("/login", async (req, res) => {
     const valid = await bcrypt.compare(password, user.password);
 
     if (!valid) {
+      const fail = recordLoginFailure(cleanUsername);
+      if (fail.justLocked) {
+        logSecurityEvent(
+          db,
+          { user: { id: user.id, username: user.username } },
+          "BRUTEFORCE_BLOQUEADO",
+          user.username,
+          `Conta bloqueada após ${fail.count} tentativas falhas (IP: ${req.ip || "desconhecido"})`,
+          { notifyTelegram: true }
+        ).catch(() => {});
+        res.setHeader("Retry-After", String(fail.retryAfterSec));
+        return res.status(429).json({
+          error: "Conta temporariamente bloqueada por excesso de tentativas. Aguarde alguns minutos.",
+        });
+      }
+      logSecurityEvent(
+        db,
+        { user: { id: user.id, username: user.username } },
+        "LOGIN_FALHO",
+        user.username,
+        `Senha incorreta (IP: ${req.ip || "desconhecido"})`
+      ).catch(() => {});
       return res.status(401).json({ error: "Usuário ou senha incorretos" });
     }
+
+    clearLoginFailures(cleanUsername);
 
     // Quem entra com a senha padrão de fábrica é obrigado a trocá-la
     if (password === DEFAULT_ADMIN_PASSWORD && !user.must_change_password) {
@@ -118,6 +182,7 @@ router.post("/me/password", authRequired("viewer", { allowPasswordChange: true }
       "UPDATE users SET password = $1, must_change_password = FALSE, token_version = $2 WHERE id = $3",
       [hash, newVersion, req.user.id]
     );
+    closeUserWebSockets(req.user.id);
 
     // Emite um novo token já com a versão atualizada, para não derrubar a sessão atual.
     const token = signUserToken(req.user, newVersion);
@@ -135,7 +200,7 @@ router.post("/me/password", authRequired("viewer", { allowPasswordChange: true }
 
 /**
  * Logout com invalidação de sessão.
- * Incrementa token_version: todos os tokens emitidos antes deixam de valer.
+ * Incrementa token_version e derruba WebSockets ativos do usuário.
  */
 router.post("/logout", authRequired("viewer", { allowPasswordChange: true }), async (req, res) => {
   try {
@@ -143,6 +208,7 @@ router.post("/logout", authRequired("viewer", { allowPasswordChange: true }), as
       "UPDATE users SET token_version = COALESCE(token_version, 0) + 1 WHERE id = $1",
       [req.user.id]
     );
+    closeUserWebSockets(req.user.id);
     res.json({ success: true });
   } catch (err) {
     console.error("Erro no logout:", err);

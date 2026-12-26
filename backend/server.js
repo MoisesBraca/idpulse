@@ -43,13 +43,14 @@ const { checkDailyTelegramBackup, checkWeeklyPdfReport, checkDailyStatusPdfRepor
 const { getAppSettings } = require("./services/appSettings");
 const { runLogPruning } = require("./workers/logPruner");
 const { migrateSecrets } = require("./services/secrets");
+const { isOriginAllowed } = require("./services/security");
+const { runLocalBackup } = require("./services/localBackup");
 
 const DEVICE_PUBLIC_COLUMNS =
   "id, condo_id, name, type, ip, port, login, sip_enabled, sip_ramal, rtsp_url, rtsp_popup_enabled, suppress_condo_alerts, status, latency, sip_registered, sip_status, offline_since, last_checked, created_at";
 
 function createApp() {
   const app = express();
-  const driver = (process.env.DB_DRIVER || "pg-mem").toLowerCase();
 
   if (!process.env.JWT_SECRET) {
     console.error("JWT_SECRET não definido. Recomendado: " + crypto.randomBytes(32).toString("hex"));
@@ -61,9 +62,33 @@ function createApp() {
     app.set("trust proxy", 1);
   }
 
-  const corsOrigins = process.env.CORS_ORIGIN
-    ? process.env.CORS_ORIGIN.split(",").map((s) => s.trim()).filter(Boolean)
-    : [];
+  // Permissions-Policy, HSTS (quando HTTPS/proxy TLS) e redirecionamento opcional FORCE_HTTPS=true
+  const LOOPBACK_IPS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+  app.use((req, res, next) => {
+    res.setHeader(
+      "Permissions-Policy",
+      "geolocation=(), payment=(), usb=(), camera=(self), microphone=(self)"
+    );
+    const forwardedProto = String(req.headers["x-forwarded-proto"] || "")
+      .split(",")[0]
+      .trim()
+      .toLowerCase();
+    const isHttps = req.secure || forwardedProto === "https";
+    if (isHttps) {
+      res.setHeader("Strict-Transport-Security", "max-age=15552000; includeSubDomains");
+    }
+    if (process.env.FORCE_HTTPS === "true" && !isHttps) {
+      const remoteIp = String(req.socket?.remoteAddress || req.ip || "");
+      if (!LOOPBACK_IPS.has(remoteIp)) {
+        if (req.method === "GET" || req.method === "HEAD") {
+          const host = req.headers.host || "";
+          return res.redirect(301, `https://${host}${req.originalUrl}`);
+        }
+        return res.status(426).json({ error: "HTTPS é obrigatório para esta operação." });
+      }
+    }
+    next();
+  });
 
   app.use(helmet({
     contentSecurityPolicy: {
@@ -87,14 +112,11 @@ function createApp() {
     },
     crossOriginEmbedderPolicy: false,
   }));
-  app.use(cors({
-    origin: corsOrigins.length > 0
-      ? corsOrigins
-      : (driver === "pg-mem" || driver === "sqlite"
-          ? ["http://localhost:5173", "http://localhost:3001", "http://127.0.0.1:3001"]
-          : false),
+  app.use(cors((req, cb) => {
+    const origin = req.headers.origin;
+    cb(null, { origin: isOriginAllowed(origin, req) });
   }));
-  app.use(express.json({ limit: "4mb" }));
+  app.use(express.json({ limit: "512kb" }));
 
   const globalLimiter = rateLimit({
     windowMs: 60 * 1000,
@@ -115,6 +137,16 @@ function createApp() {
   });
   app.use("/api/login", authLimiter);
   app.use("/api/me/password", authLimiter);
+
+  const licenseLimiter = rateLimit({
+    windowMs: 5 * 60 * 1000,
+    max: 10,
+    message: { error: "Muitas requisições de licença. Tente novamente em alguns minutos." },
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+  app.use("/api/license/refresh", licenseLimiter);
+  app.use("/api/license/activate", licenseLimiter);
 
   const frontendDist = process.env.FRONTEND_DIST_PATH || path.join(__dirname, "../frontend/dist");
   app.use(express.static(frontendDist));
@@ -183,7 +215,8 @@ function createApp() {
       await db.query("SELECT 1");
       res.json({ ok: true, driver: db.driver, ts: new Date() });
     } catch (err) {
-      res.status(503).json({ ok: false, error: err.message, ts: new Date() });
+      console.error("[Health] Erro no banco:", err.message);
+      res.status(503).json({ ok: false, error: "Banco de dados indisponível", ts: new Date() });
     }
   });
 
@@ -208,6 +241,7 @@ let monitorTimer = null;
 let callTimer = null;
 let prunerTimer = null;
 let backupTimer = null;
+let localBackupTimer = null;
 let licenseTimer = null;
 let stoppingPromise = null;
 
@@ -317,6 +351,11 @@ async function startServer(customPort) {
   runLogPruning(db).catch((err) => console.error("[Pruner] Erro inicial:", err.message));
   prunerTimer = setInterval(() => runLogPruning(db), 24 * 60 * 60 * 1000);
 
+  runLocalBackup(db).catch((err) => console.warn("[LocalBackup] Aviso inicial:", err.message));
+  localBackupTimer = setInterval(() => {
+    runLocalBackup(db).catch((err) => console.warn("[LocalBackup] Aviso:", err.message));
+  }, 6 * 60 * 60 * 1000);
+
   startTelegramBot(db);
   const runScheduledTelegramJobs = () => {
     if (!isLicenseActive() || !hasFeature("telegram")) return;
@@ -355,6 +394,10 @@ async function stopServer() {
     if (backupTimer) {
       clearInterval(backupTimer);
       backupTimer = null;
+    }
+    if (localBackupTimer) {
+      clearInterval(localBackupTimer);
+      localBackupTimer = null;
     }
     if (licenseTimer) {
       clearInterval(licenseTimer);

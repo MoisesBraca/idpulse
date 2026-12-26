@@ -1,8 +1,7 @@
 const express = require("express");
-const jwt = require("jsonwebtoken");
 const { WebSocketServer } = require("ws");
 const db = require("../db");
-const { authRequired } = require("../middleware/auth");
+const { authRequired, verifyJwtUser } = require("../middleware/auth");
 const { encryptSecret } = require("../services/secrets");
 const { isLicenseActive, hasFeature } = require("../services/license");
 const { voipEngine } = require("../services/voipEngine");
@@ -10,6 +9,12 @@ const { getAppSettings } = require("../services/appSettings");
 const { generateVoipReportPdf } = require("../services/pdfReport");
 const { logAudit } = require("../services/audit");
 const { slugifyFilename } = require("../services/telegram");
+const {
+  isOriginAllowed,
+  safeErrorMessage,
+  registerUserSocket,
+  logSecurityEvent,
+} = require("../services/security");
 
 const router = express.Router();
 
@@ -46,7 +51,8 @@ router.get("/accounts", authRequired("operator"), async (_req, res) => {
     });
     res.json({ accounts });
   } catch (err) {
-    res.status(500).json({ error: err.message || "Erro ao listar contas SIP." });
+    console.error("[VoIP] GET /accounts erro:", err.message);
+    res.status(500).json({ error: safeErrorMessage(err, "Erro ao listar contas SIP.") });
   }
 });
 
@@ -79,7 +85,8 @@ router.post("/accounts", authRequired("admin"), async (req, res) => {
     await voipEngine.reloadAccountsFromDb();
     res.status(201).json({ id: result.rows[0]?.id, state: voipEngine.getSnapshot() });
   } catch (err) {
-    res.status(500).json({ error: err.message || "Erro ao cadastrar conta SIP." });
+    console.error("[VoIP] POST /accounts erro:", err.message);
+    res.status(500).json({ error: safeErrorMessage(err, "Erro ao cadastrar conta SIP.") });
   }
 });
 
@@ -113,7 +120,8 @@ router.put("/accounts/:id", authRequired("admin"), async (req, res) => {
     await voipEngine.reloadAccountsFromDb();
     res.json({ ok: true, state: voipEngine.getSnapshot() });
   } catch (err) {
-    res.status(500).json({ error: err.message || "Erro ao atualizar conta SIP." });
+    console.error("[VoIP] PUT /accounts/:id erro:", err.message);
+    res.status(500).json({ error: safeErrorMessage(err, "Erro ao atualizar conta SIP.") });
   }
 });
 
@@ -125,7 +133,8 @@ router.delete("/accounts/:id", authRequired("admin"), async (req, res) => {
     await voipEngine.reloadAccountsFromDb();
     res.json({ ok: true, state: voipEngine.getSnapshot() });
   } catch (err) {
-    res.status(500).json({ error: err.message || "Erro ao remover conta SIP." });
+    console.error("[VoIP] DELETE /accounts/:id erro:", err.message);
+    res.status(500).json({ error: safeErrorMessage(err, "Erro ao remover conta SIP.") });
   }
 });
 
@@ -258,7 +267,7 @@ router.put("/ai-config", authRequired("operator"), async (req, res) => {
   }
 });
 
-router.post("/ai-config/audio", authRequired("admin"), async (req, res) => {
+router.post("/ai-config/audio", express.json({ limit: "8mb" }), authRequired("admin"), async (req, res) => {
   try {
     const raw = String(req.body?.wavBase64 || "").replace(/^data:audio\/[^;]+;base64,/, "").trim();
     if (!raw) return res.status(400).json({ error: "Envie um arquivo .WAV em base64." });
@@ -277,7 +286,8 @@ router.get("/ai-config/preview", authRequired("operator"), async (_req, res) => 
     res.setHeader("Cache-Control", "no-store");
     res.send(wavBuf);
   } catch (err) {
-    res.status(500).json({ error: err.message || "Erro ao gerar prévia de áudio." });
+    console.error("[VoIP] GET /ai-config/preview erro:", err.message);
+    res.status(500).json({ error: safeErrorMessage(err, "Erro ao gerar prévia de áudio.") });
   }
 });
 
@@ -350,7 +360,8 @@ router.get("/history", authRequired("operator"), async (req, res) => {
       metrics: { total, answered, missed, avgWaitSec, avgDurationSec, slaPct, viaAiCount, dispositions },
     });
   } catch (err) {
-    res.status(500).json({ error: err.message || "Erro ao carregar histórico VoIP." });
+    console.error("[VoIP] GET /history erro:", err.message);
+    res.status(500).json({ error: safeErrorMessage(err, "Erro ao carregar histórico VoIP.") });
   }
 });
 
@@ -363,7 +374,8 @@ router.delete("/history/:id", authRequired("admin"), async (req, res) => {
     await logAudit(req, "EXCLUIR_LOG_VOIP", `Chamada #${id}`, `Removidos: ${r.rowCount || 0}`);
     res.json({ ok: true, deleted: r.rowCount || 0 });
   } catch (err) {
-    res.status(500).json({ error: err.message || "Erro ao excluir registro do histórico." });
+    console.error("[VoIP] DELETE /history/:id erro:", err.message);
+    res.status(500).json({ error: safeErrorMessage(err, "Erro ao excluir registro do histórico.") });
   }
 });
 
@@ -401,7 +413,8 @@ router.delete("/history", authRequired("admin"), async (req, res) => {
     );
     res.json({ ok: true, deleted });
   } catch (err) {
-    res.status(500).json({ error: err.message || "Erro ao limpar histórico VoIP." });
+    console.error("[VoIP] DELETE /history erro:", err.message);
+    res.status(500).json({ error: safeErrorMessage(err, "Erro ao limpar histórico VoIP.") });
   }
 });
 
@@ -432,7 +445,8 @@ router.get("/report/pdf", authRequired("operator"), async (req, res) => {
     res.setHeader("Content-Disposition", `attachment; filename="relatorio-voip${slug}.pdf"`);
     res.send(pdfBuffer);
   } catch (err) {
-    res.status(500).json({ error: err.message || "Erro ao gerar relatório PDF VoIP." });
+    console.error("[VoIP] GET /report/pdf erro:", err.message);
+    res.status(500).json({ error: safeErrorMessage(err, "Erro ao gerar relatório PDF VoIP.") });
   }
 });
 
@@ -454,22 +468,45 @@ function attachVoipWebSocket(httpServer) {
 
   voipEngine.on("state", broadcastState);
 
-  httpServer.on("upgrade", (req, socket, head) => {
+  httpServer.on("upgrade", async (req, socket, head) => {
     if (!req.url || !req.url.startsWith("/ws/voip")) return;
+    let authUser = null;
     try {
+      if (!isOriginAllowed(req.headers.origin, req)) {
+        logSecurityEvent(
+          db,
+          null,
+          "WS_ORIGEM_BLOQUEADA",
+          "/ws/voip",
+          `Origin rejeitada: ${String(req.headers.origin || "").slice(0, 120)}`,
+          { notifyTelegram: true }
+        ).catch(() => {});
+        socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+
       const urlObj = new URL(req.url, "http://127.0.0.1");
-      const token = urlObj.searchParams.get("token") || "";
+      const token = (urlObj.searchParams.get("token") || "").trim();
       if (!token) {
         socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
         socket.destroy();
         return;
       }
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
-      if (decoded?.role === "viewer" || !isLicenseActive() || !hasFeature("voip_center")) {
+
+      const auth = await verifyJwtUser(token, "operator");
+      if (!auth.ok) {
+        const statusLine = auth.status === 403 ? "403 Forbidden" : "401 Unauthorized";
+        socket.write(`HTTP/1.1 ${statusLine}\r\n\r\n`);
+        socket.destroy();
+        return;
+      }
+      if (!isLicenseActive() || !hasFeature("voip_center")) {
         socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
         socket.destroy();
         return;
       }
+      authUser = auth.user;
     } catch {
       socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
       socket.destroy();
@@ -477,6 +514,7 @@ function attachVoipWebSocket(httpServer) {
     }
 
     wss.handleUpgrade(req, socket, head, (ws) => {
+      ws._idpulseUserId = authUser?.id;
       wss.emit("connection", ws, req);
     });
   });
@@ -484,6 +522,14 @@ function attachVoipWebSocket(httpServer) {
   wss.on("connection", (ws) => {
     wsClients.add(ws);
     voipEngine.audioClients.add(ws);
+    const unregister = ws._idpulseUserId != null
+      ? registerUserSocket(ws._idpulseUserId, () => {
+          try {
+            ws.close(4001, "Sessão encerrada");
+          } catch { /* ignora */ }
+        })
+      : () => {};
+
     ws.send(JSON.stringify({ type: "state", data: voipEngine.getSnapshot() }));
 
     ws.on("message", (data, isBinary) => {
@@ -498,6 +544,7 @@ function attachVoipWebSocket(httpServer) {
     });
 
     ws.on("close", () => {
+      unregister();
       wsClients.delete(ws);
       voipEngine.audioClients.delete(ws);
     });

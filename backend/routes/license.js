@@ -7,6 +7,7 @@ const {
   activateLicenseKey,
   syncLicenseWithServer,
 } = require("../services/license");
+const { safeErrorMessage } = require("../services/security");
 
 const router = express.Router();
 
@@ -40,7 +41,7 @@ router.post("/activate", async (req, res, next) => {
     }
     res.json({ success: true, license: state });
   } catch (err) {
-    res.status(400).json({ error: err.message || "Falha ao ativar licença." });
+    res.status(400).json({ error: safeErrorMessage(err, "Falha ao ativar licença.") });
   }
 });
 
@@ -50,7 +51,7 @@ router.post("/refresh", async (_req, res) => {
     const state = await syncLicenseWithServer(db);
     res.json({ success: true, license: state });
   } catch (err) {
-    res.status(400).json({ error: err.message || "Erro ao sincronizar licença." });
+    res.status(400).json({ error: safeErrorMessage(err, "Erro ao sincronizar licença.") });
   }
 });
 

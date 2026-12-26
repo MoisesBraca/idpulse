@@ -1,9 +1,8 @@
 const express = require("express");
 const http = require("http");
 const net = require("net");
-const jwt = require("jsonwebtoken");
 const db = require("../db");
-const { authRequired } = require("../middleware/auth");
+const { authRequired, verifyJwtUser } = require("../middleware/auth");
 const {
   ensureRunning,
   registerStream,
@@ -12,6 +11,12 @@ const {
   getRtspStatus,
 } = require("../services/rtspBridge");
 const { decryptSecret } = require("../services/secrets");
+const {
+  isOriginAllowed,
+  safeErrorMessage,
+  registerUserSocket,
+  logSecurityEvent,
+} = require("../services/security");
 
 const router = express.Router();
 const GO2RTC_PORT = Number(process.env.GO2RTC_PORT) || 1984;
@@ -69,7 +74,7 @@ router.post("/webrtc/:deviceId", authRequired("viewer"), async (req, res) => {
     res.json({ type: "answer", sdp: answerSdp });
   } catch (err) {
     console.error(`[RTSP] Erro WebRTC dispositivo #${deviceId}:`, err.message);
-    res.status(502).json({ error: err.message || "Falha ao conectar ao vídeo RTSP da facial" });
+    res.status(502).json({ error: safeErrorMessage(err, "Falha ao conectar ao vídeo RTSP da facial") });
   }
 });
 
@@ -136,8 +141,9 @@ router.get("/stream/:deviceId", acceptQueryToken, authRequired("viewer"), async 
     );
 
     upstreamReq.on("error", (err) => {
+      console.error(`[RTSP] Erro upstream HTTP dispositivo #${deviceId}:`, err.message);
       if (!res.headersSent) {
-        res.status(502).json({ error: err.message || "Erro ao conectar ao stream local" });
+        res.status(502).json({ error: safeErrorMessage(err, "Erro ao conectar ao stream local") });
       } else {
         res.end();
       }
@@ -153,7 +159,7 @@ router.get("/stream/:deviceId", acceptQueryToken, authRequired("viewer"), async 
   } catch (err) {
     console.error(`[RTSP] Erro proxy HTTP (${format}) dispositivo #${deviceId}:`, err.message);
     if (!res.headersSent) {
-      res.status(502).json({ error: err.message || "Falha ao abrir stream HTTP" });
+      res.status(502).json({ error: safeErrorMessage(err, "Falha ao abrir stream HTTP") });
     }
   }
 });
@@ -174,6 +180,20 @@ function attachRtspWebSocketProxy(httpServer) {
       if (!match) return;
 
       const deviceId = Number(match[1]);
+      if (!isOriginAllowed(req.headers.origin, req)) {
+        logSecurityEvent(
+          db,
+          null,
+          "WS_ORIGEM_BLOQUEADA",
+          urlObj.pathname,
+          `Origin rejeitada: ${String(req.headers.origin || "").slice(0, 120)}`,
+          { notifyTelegram: true }
+        ).catch(() => {});
+        clientSocket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+        clientSocket.destroy();
+        return;
+      }
+
       const token = (urlObj.searchParams.get("token") || "").trim();
       if (!token) {
         clientSocket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
@@ -181,13 +201,10 @@ function attachRtspWebSocketProxy(httpServer) {
         return;
       }
 
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
-      const userRes = await db.query(
-        "SELECT id, active, must_change_password FROM users WHERE id = $1",
-        [decoded.id]
-      );
-      if (userRes.rows.length === 0 || !userRes.rows[0].active || userRes.rows[0].must_change_password) {
-        clientSocket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+      const auth = await verifyJwtUser(token, "viewer");
+      if (!auth.ok) {
+        const statusLine = auth.status === 403 ? "403 Forbidden" : "401 Unauthorized";
+        clientSocket.write(`HTTP/1.1 ${statusLine}\r\n\r\n`);
         clientSocket.destroy();
         return;
       }
@@ -225,10 +242,13 @@ function attachRtspWebSocketProxy(httpServer) {
         clientSocket.pipe(upstream);
       });
 
+      let unregister = () => {};
       const closeBoth = () => {
+        unregister();
         if (!upstream.destroyed) upstream.destroy();
         if (!clientSocket.destroyed) clientSocket.destroy();
       };
+      unregister = registerUserSocket(auth.user.id, closeBoth);
       upstream.on("error", closeBoth);
       clientSocket.on("error", closeBoth);
       upstream.on("close", closeBoth);

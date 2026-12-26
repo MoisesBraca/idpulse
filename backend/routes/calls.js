@@ -1,5 +1,5 @@
 const express = require("express");
-const xlsx = require("xlsx");
+const { buildXlsxBuffer } = require("../services/xlsxWriter");
 const db = require("../db");
 const { authRequired } = require("../middleware/auth");
 const { getActiveCalls, checkDevicesCallStatusNow } = require("../workers/callWorker");
@@ -354,20 +354,13 @@ router.get("/download", authRequired("viewer"), async (req, res) => {
       c.concurrent_peak || 1,
     ]);
 
-    const wsData = [
-      ["ID Pulse — Relatório de Atendimentos (Ligações)"],
-      [],
+    const excelBuffer = buildXlsxBuffer({
+      sheetName: "Atendimentos",
+      title: "ID Pulse — Relatório de Atendimentos (Ligações)",
       headers,
-      ...data,
-    ];
-
-    const ws = xlsx.utils.aoa_to_sheet(wsData);
-    ws["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 5 } }];
-    ws["!cols"] = [{ wch: 20 }, { wch: 24 }, { wch: 24 }, { wch: 12 }, { wch: 14 }, { wch: 12 }];
-
-    const wb = xlsx.utils.book_new();
-    xlsx.utils.book_append_sheet(wb, ws, "Atendimentos");
-    const excelBuffer = xlsx.write(wb, { type: "buffer", bookType: "xlsx" });
+      rows: data,
+      colWidths: [20, 24, 24, 12, 14, 12],
+    });
 
     const filename = `atendimentos_${new Date().toISOString().slice(0, 10)}.xlsx`;
     res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);

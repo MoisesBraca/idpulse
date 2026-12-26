@@ -1,5 +1,5 @@
 const express = require("express");
-const xlsx = require("xlsx");
+const { buildXlsxBuffer } = require("../services/xlsxWriter");
 const db = require("../db");
 const { authRequired } = require("../middleware/auth");
 const { formatDuration } = require("../services/telegram");
@@ -98,24 +98,13 @@ router.get("/download", authRequired("viewer"), async (req, res) => {
       e.details || "",
     ]);
 
-    const wsData = [
-      ["ID Pulse — Relatório de Eventos"],
-      [],
+    const excelBuffer = buildXlsxBuffer({
+      sheetName: "Eventos",
+      title: "ID Pulse — Relatório de Eventos",
       headers,
-      ...data,
-    ];
-
-    const ws = xlsx.utils.aoa_to_sheet(wsData);
-    ws["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 8 } }];
-    ws["!cols"] = [
-      { wch: 20 }, { wch: 22 }, { wch: 22 }, { wch: 18 },
-      { wch: 8 }, { wch: 14 }, { wch: 14 }, { wch: 12 }, { wch: 32 },
-    ];
-    ws["!rows"] = [{ hpt: 24 }, { hpt: 8 }, { hpt: 18 }];
-
-    const wb = xlsx.utils.book_new();
-    xlsx.utils.book_append_sheet(wb, ws, "Eventos");
-    const excelBuffer = xlsx.write(wb, { type: "buffer", bookType: "xlsx" });
+      rows: data,
+      colWidths: [20, 22, 22, 18, 8, 14, 14, 12, 32],
+    });
 
     const filename = `eventos_${new Date().toISOString().slice(0, 10)}.xlsx`;
     res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);

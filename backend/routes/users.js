@@ -4,6 +4,7 @@ const db = require("../db");
 const { authRequired } = require("../middleware/auth");
 const { logAudit } = require("../services/audit");
 const { getLimits } = require("../services/license");
+const { closeUserWebSockets } = require("../services/security");
 
 const router = express.Router();
 const ALLOWED_ROLES = new Set(["admin", "operator", "viewer"]);
@@ -83,6 +84,13 @@ router.put("/:id", authRequired("admin"), async (req, res) => {
   }
 
   try {
+    const prevRes = await db.query("SELECT role, active FROM users WHERE id = $1", [targetId]);
+    if (prevRes.rows.length === 0) {
+      return res.status(404).json({ error: "Usuário não encontrado" });
+    }
+    const prev = prevRes.rows[0];
+    const shouldRevoke = Boolean(password) || !active || role !== prev.role;
+
     if (password) {
       const hash = await bcrypt.hash(password, 10);
       const mustChange = password === DEFAULT_ADMIN_PASSWORD;
@@ -93,11 +101,23 @@ router.put("/:id", authRequired("admin"), async (req, res) => {
          WHERE id=$7`,
         [name.slice(0, 100), username.slice(0, 50), hash, role, active, mustChange, targetId]
       );
+    } else if (shouldRevoke) {
+      await db.query(
+        `UPDATE users
+         SET name=$1, username=$2, role=$3, active=$4,
+             token_version = COALESCE(token_version, 0) + 1
+         WHERE id=$5`,
+        [name.slice(0, 100), username.slice(0, 50), role, active, targetId]
+      );
     } else {
       await db.query(
         "UPDATE users SET name=$1, username=$2, role=$3, active=$4 WHERE id=$5",
         [name.slice(0, 100), username.slice(0, 50), role, active, targetId]
       );
+    }
+
+    if (shouldRevoke) {
+      closeUserWebSockets(targetId);
     }
 
     const result = await db.query(
@@ -126,6 +146,7 @@ router.delete("/:id", authRequired("admin"), async (req, res) => {
   try {
     const existing = await db.query("SELECT username FROM users WHERE id=$1", [id]);
     await db.query("DELETE FROM users WHERE id=$1", [id]);
+    closeUserWebSockets(parseInt(id, 10));
     await logAudit(req, "EXCLUIR_USUARIO", existing.rows[0]?.username || `#${id}`);
     res.json({ success: true });
   } catch (err) {

@@ -11,6 +11,8 @@ let dailyVoipPdfRunning = false;
 
 const VOIP_MISSED_COOLDOWN_MS = 2 * 60 * 1000;
 const voipMissedLastAt = new Map();
+const SECURITY_ALERT_COOLDOWN_MS = 5 * 60 * 1000;
+const securityAlertLastAt = new Map();
 
 function formatDuration(seconds) {
   if (!seconds || seconds < 1) return "";
@@ -929,6 +931,35 @@ async function checkDailyVoipPdfReport(db) {
   }
 }
 
+async function notifySecurityTelegram(db, title, details = "") {
+  try {
+    const key = String(title || "SEGURANCA").trim().toUpperCase();
+    const now = Date.now();
+    const lastAt = securityAlertLastAt.get(key) || 0;
+    if (now - lastAt < SECURITY_ALERT_COOLDOWN_MS) return;
+
+    const cfg = await getTelegramConfig(db);
+    if (!cfg.enabled || !cfg.botToken || cfg.chatIds.length === 0) return;
+
+    securityAlertLastAt.set(key, now);
+    const lines = [
+      `🛡️ <b>Alerta de Segurança — ID Pulse</b>`,
+      `<b>Evento:</b> ${escapeHtml(title)}`,
+    ];
+    if (details) {
+      lines.push(`<b>Detalhes:</b> ${escapeHtml(String(details).slice(0, 350))}`);
+    }
+    lines.push(`🕒 ${new Date().toLocaleString("pt-BR")}`);
+    const message = lines.join("\n");
+
+    for (const cid of cfg.chatIds) {
+      await sendTelegramRaw(cfg.botToken, cid, message).catch(() => {});
+    }
+  } catch (err) {
+    console.warn("[Telegram Segurança] Aviso:", err.message);
+  }
+}
+
 module.exports = {
   getTelegramConfig,
   toPublicTelegramConfig,
@@ -953,6 +984,7 @@ module.exports = {
   notifyFlappingTelegram,
   notifyVoipAccountTelegram,
   notifyVoipMissedTelegram,
+  notifySecurityTelegram,
   formatDuration,
   escapeHtml,
 };

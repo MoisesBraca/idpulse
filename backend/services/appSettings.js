@@ -1,4 +1,5 @@
 const { upsertSetting } = require("./telegram");
+const { validateLogoBase64 } = require("./security");
 
 const DEFAULTS = {
   pollingIntervalSec: 30,
@@ -95,7 +96,8 @@ async function saveAppSettings(db, input) {
     await upsertSetting(db, "app_company_name", input.companyName.trim().slice(0, 120) || DEFAULTS.companyName);
   }
   if (typeof input.companyLogoBase64 === "string") {
-    await upsertSetting(db, "app_company_logo_base64", input.companyLogoBase64);
+    const validatedLogo = validateLogoBase64(input.companyLogoBase64);
+    await upsertSetting(db, "app_company_logo_base64", validatedLogo);
   }
   if (input.voipEnabled != null) {
     await upsertSetting(db, "app_voip_enabled", input.voipEnabled ? "true" : "false");
