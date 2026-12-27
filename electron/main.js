@@ -403,17 +403,19 @@ function createTray(port, userDataDir, initialAllowNetwork) {
 }
 
 if (gotLock) {
-  ipcMain.on("flash-attention", () => {
-    if (mainWindow && !mainWindow.isFocused()) {
-      mainWindow.flashFrame(true);
+  ipcMain.on("flash-attention", (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    if (win && !win.isDestroyed() && !win.isFocused()) {
+      win.flashFrame(true);
     }
   });
 
-  ipcMain.on("focus-window", () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
+  ipcMain.on("focus-window", (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
     }
   });
 

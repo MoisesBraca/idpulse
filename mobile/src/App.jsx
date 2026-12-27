@@ -18,7 +18,7 @@ import {
   setCachedSnapshot,
   normalizeBaseUrl,
   applyPairingFromLocation,
-  isCloudRelayHosted,
+  isCloudRelayDefault,
   isRelayUrl,
 } from "./lib/storage";
 import { apiRequest, setUnauthorizedHandler } from "./lib/api";
@@ -62,8 +62,8 @@ export default function App() {
     online: false,
     relayBlocked: false,
     latencyMs: null,
-    label: isCloudRelayHosted() ? "Relay HTTPS" : "Tailscale",
-    kind: isCloudRelayHosted() ? "relay" : "tailscale",
+    label: isCloudRelayDefault() ? "Relay HTTPS" : "Tailscale",
+    kind: isCloudRelayDefault() ? "relay" : "tailscale",
   });
 
   const [toast, setToast] = useState(null);
@@ -102,7 +102,7 @@ export default function App() {
   const fetchData = useCallback(async () => {
     if (!token || !serverUrl) return;
     setRefreshing(true);
-    const inRelay = isCloudRelayHosted() || isRelayUrl(serverUrl);
+    const inRelay = isCloudRelayDefault() || isRelayUrl(serverUrl);
     const profKind = inRelay ? "relay" : activeProfile?.kind || (serverUrl.includes("100.") ? "tailscale" : "lan");
     const profLabel = inRelay ? "Relay HTTPS" : profKind === "lan" ? "Wi-Fi Local" : profKind === "tunnel" ? "Tunnel" : "Tailscale";
     try {
@@ -240,7 +240,7 @@ export default function App() {
                     ? "Base temporariamente offline — exibindo cache local"
                     : "Sem túnel Tailscale — exibindo cache local"}
               </span>
-              {!isCloudRelayHosted() && (
+              {!isCloudRelayDefault() && (
                 <button type="button" onClick={() => setServerModalOpen(true)}>
                   Configurar
                 </button>

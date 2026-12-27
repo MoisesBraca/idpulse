@@ -2,6 +2,7 @@ const { checkDevice, testDevicePing, testDeviceVoip } = require("../services/mon
 const { getAppSettings } = require("../services/appSettings");
 const { notifyTelegramEvent, formatDuration, getTelegramConfig, sendTelegramRaw } = require("../services/telegram");
 const { isLicenseActive, hasFeature } = require("../services/license");
+const { voipEngine } = require("../services/voipEngine");
 
 let isRunning = false;
 const CONCURRENCY_LIMIT = 10;
@@ -113,6 +114,16 @@ async function checkGlobalVoipServer(db, options = {}) {
         [ev.condo_id, ev.condo_name, ev.device_id, ev.device_name, ev.ip, ev.port, ev.event_type, ev.status, ev.details, ev.sip_ramal, ev.duration_seconds]
       );
       notifyTelegramEvent(db, ev).catch(() => {});
+      if (prevStatus === "offline" && newStatus === "online") {
+        try {
+          const nudged = voipEngine.nudgeOfflineAccounts("global_voip_recovered");
+          if (nudged > 0) {
+            console.log(`[Worker] Servidor VoIP voltou — reconexão imediata acionada em ${nudged} conta(s).`);
+          }
+        } catch {
+          // não bloqueia o worker
+        }
+      }
     }
 
     globalVoipState = {

@@ -157,6 +157,19 @@ test("Cloud Relay E2E: túnel WSS, proxy HTTP, lista pública segura, /api/licen
     const appHtml = await appRes.text();
     assert.match(appHtml, /ID Pulse Mobile/i);
 
+    // 6.1) CORS seguro no Relay para Capacitor (http://localhost) + 404 JSON em rota /api/license desconhecida
+    const preflightRes = await fetch(`${centralUrl}/api/license/relay/bases`, {
+      method: "OPTIONS",
+      headers: { Origin: "http://localhost" },
+    });
+    assert.equal(preflightRes.status, 204);
+    assert.equal(preflightRes.headers.get("access-control-allow-origin"), "http://localhost");
+
+    const unknownRes = await fetch(`${centralUrl}/api/license/rota-inexistente`);
+    assert.equal(unknownRes.status, 404);
+    const unknownJson = await unknownRes.json();
+    assert.match(unknownJson.error, /não encontrada/i);
+
     // 7) Bloquear Relay no Painel Privado derruba WSS na hora e retorna 403 RELAY_DISABLED
     const blockRes = await fetch(`${centralUrl}/api/admin/licenses/${license.id}/relay`, {
       method: "PATCH",

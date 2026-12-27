@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { ChevronRight, LogOut, Shield, Server, ExternalLink, Moon, Sun, Lock } from "lucide-react";
 import { downloadOrSharePdf, pingServer } from "../lib/api";
-import { getAdminPanelUrl, isCloudRelayHosted, setAdminPanelUrl } from "../lib/storage";
+import { getAdminPanelUrl, isCloudRelayDefault, isRelayUrl, setAdminPanelUrl } from "../lib/storage";
 
 export default function MaisTab({
   user,
@@ -20,7 +20,7 @@ export default function MaisTab({
   const [adminUrl, setAdminUrl] = useState(() => getAdminPanelUrl());
   const [editingAdminUrl, setEditingAdminUrl] = useState(false);
   const isAdmin = user?.role === "admin";
-  const relayHosted = isCloudRelayHosted();
+  const relayHosted = isCloudRelayDefault() || isRelayUrl(serverUrl);
 
   async function runReport(key, opts) {
     setBusyReport(key);

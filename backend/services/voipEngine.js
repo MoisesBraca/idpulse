@@ -331,6 +331,13 @@ const STUN_MAGIC_COOKIE = 0x2112a442;
 const STUN_HOST = process.env.VOIP_STUN_HOST || "stun.3cx.com";
 const STUN_PORT = Number(process.env.VOIP_STUN_PORT) || 3478;
 
+const DEFAULT_REGISTER_EXPIRES = 60;
+const DEFAULT_REGISTER_REFRESH_MS = 35 * 1000;
+const NAT_KEEPALIVE_MS = 15 * 1000;
+const REG_WATCHDOG_MS = 4000;
+const REG_WATCHDOG_MAX_MISSES = 2;
+const RECOVERY_BACKOFF_MS = [3000, 5000, 8000, 12000];
+
 function buildStunBindingRequest() {
   const buf = Buffer.alloc(20);
   buf.writeUInt16BE(0x0001, 0); // Binding Request
@@ -688,6 +695,7 @@ class VoipEngine extends EventEmitter {
       regCallId: `${randomHex(8)}@idpulse`,
       regTag: randomHex(6),
       cseq: 1,
+      regExpires: DEFAULT_REGISTER_EXPIRES,
       regTimer: null,
       regWatchdog: null,
       keepaliveTimer: null,
@@ -714,18 +722,10 @@ class VoipEngine extends EventEmitter {
       }
     }
 
-    this._sendRegister(rt);
-    // Renovação segura (a cada 75s com Expires: 120 — igual ao 3CXPhone 2 min)
-    rt.regTimer = setInterval(async () => {
-      if (rt.stopping) return;
-      if (rt.cfg.transport !== "TCP" && rt.resolvedIp !== "127.0.0.1") {
-        await this._queryStun(rt, 1000);
-      }
-      if (!rt.stopping) this._sendRegister(rt);
-    }, 75 * 1000);
-    if (rt.regTimer.unref) rt.regTimer.unref();
+    this._sendRegister(rt, rt.regExpires);
+    this._startRegTimer(rt);
 
-    // Keepalive NAT leve a cada 25s (mantém porta aberta no Mikrotik/CGNAT sem flood)
+    // Keepalive NAT leve a cada 15s (mantém porta aberta no Mikrotik/CGNAT sem flood)
     rt.keepaliveTimer = setInterval(() => {
       if (rt.stopping) return;
       if (rt.cfg.transport === "TCP") {
@@ -735,8 +735,51 @@ class VoipEngine extends EventEmitter {
       } else if (rt.socket && rt.resolvedIp) {
         try { rt.socket.send(Buffer.from("\r\n\r\n"), rt.cfg.port, rt.resolvedIp); } catch { /* ignora */ }
       }
-    }, 25 * 1000);
+    }, NAT_KEEPALIVE_MS);
     if (rt.keepaliveTimer.unref) rt.keepaliveTimer.unref();
+  }
+
+  _startRegTimer(rt) {
+    if (rt.regTimer) clearInterval(rt.regTimer);
+    const expires = Math.max(60, Number(rt.regExpires) || DEFAULT_REGISTER_EXPIRES);
+    const refreshMs = expires === DEFAULT_REGISTER_EXPIRES
+      ? DEFAULT_REGISTER_REFRESH_MS
+      : Math.max(25000, Math.round(expires * 0.6 * 1000));
+    rt.regTimer = setInterval(async () => {
+      if (rt.stopping) return;
+      if (rt.cfg.transport !== "TCP" && rt.resolvedIp !== "127.0.0.1") {
+        await this._queryStun(rt, 1000);
+      }
+      if (!rt.stopping) this._sendRegister(rt, rt.regExpires);
+    }, refreshMs);
+    if (rt.regTimer.unref) rt.regTimer.unref();
+  }
+
+  nudgeOfflineAccounts(reason = "network_recovered") {
+    let nudged = 0;
+    for (const rt of this.accounts.values()) {
+      if (rt.stopping || !rt.cfg.enabled || rt.regState === "registered") continue;
+      if (rt.recoveryTimer) {
+        clearTimeout(rt.recoveryTimer);
+        rt.recoveryTimer = null;
+      }
+      rt.recoveryAttempt = 0;
+      const cfg = { ...rt.cfg, _recoveryAttempt: 0 };
+      nudged++;
+      rt.recoveryTimer = setTimeout(async () => {
+        rt.recoveryTimer = null;
+        if (rt.stopping || !this.accounts.has(cfg.id)) return;
+        console.log(`[VoIP] Recovery imediato conta ${cfg.username} (${reason})...`);
+        await this._stopAccount(cfg.id, true);
+        if (cfg.enabled) {
+          await this._startAccount(cfg).catch((err) => {
+            console.warn(`[VoIP] Falha no recovery imediato ${cfg.username}:`, err.message);
+          });
+        }
+      }, 500);
+      if (rt.recoveryTimer.unref) rt.recoveryTimer.unref();
+    }
+    return nudged;
   }
 
   async _openUdpTransport(rt) {
@@ -883,8 +926,8 @@ class VoipEngine extends EventEmitter {
     if (rt.stopping || rt.recoveryTimer) return;
     if (!rt.cfg.enabled) return;
     const attempt = (rt.recoveryAttempt || 0) + 1;
-    // Backoff exponencial (5s -> 10s -> 20s -> 30s) para nunca disparar anti-flood/Fail2Ban no PxTalk
-    const delayMs = Math.min(30000, 5000 * Math.pow(2, Math.min(attempt - 1, 3)));
+    // Backoff rápido e anti-flood (3s -> 5s -> 8s -> 12s) para voltar logo após quedas rápidas
+    const delayMs = RECOVERY_BACKOFF_MS[Math.min(attempt - 1, RECOVERY_BACKOFF_MS.length - 1)];
     rt.recoveryTimer = setTimeout(async () => {
       rt.recoveryTimer = null;
       if (rt.stopping || !this.accounts.has(rt.cfg.id)) return;
@@ -1016,7 +1059,7 @@ class VoipEngine extends EventEmitter {
     });
   }
 
-  _sendRegister(rt, expires = 120, authHeader = "") {
+  _sendRegister(rt, expires = rt.regExpires || DEFAULT_REGISTER_EXPIRES, authHeader = "") {
     if (!this._hasTransport(rt)) return;
     const cseq = rt.cseq++;
     const branch = `z9hG4bK${randomHex(8)}`;
@@ -1044,13 +1087,13 @@ class VoipEngine extends EventEmitter {
     rt.pendingAuth.set(cseq, { method: "REGISTER", uri, expires, retryCount: authHeader ? 1 : 0 });
     this._sendRaw(rt, lines.join("\r\n"));
 
-    // Watchdog com histerese (8s, 3 tentativas no mesmo socket antes de recriar NAT) — evita falsos offline e anti-flood
+    // Watchdog rápido com histerese (4s, 2 tentativas = 8s antes de recriar socket + STUN)
     if (expires > 0 && !rt.stopping) {
       if (rt.regWatchdog) clearTimeout(rt.regWatchdog);
       rt.regWatchdog = setTimeout(() => {
         if (rt.stopping || !rt.pendingAuth.has(cseq)) return;
         rt.missedRegCount = (rt.missedRegCount || 0) + 1;
-        if (rt.missedRegCount >= 3) {
+        if (rt.missedRegCount >= REG_WATCHDOG_MAX_MISSES) {
           rt.regState = "error";
           rt.lastError = "Sem resposta do servidor — reconectando...";
           this._notifyAccountTransition(rt, false, rt.lastError);
@@ -1059,7 +1102,7 @@ class VoipEngine extends EventEmitter {
         } else {
           this._sendRegister(rt, expires);
         }
-      }, 8000);
+      }, REG_WATCHDOG_MS);
       if (rt.regWatchdog.unref) rt.regWatchdog.unref();
     }
   }
@@ -1156,6 +1199,17 @@ class VoipEngine extends EventEmitter {
         rt.lastError = "";
         rt.registeredAt = new Date().toISOString();
         this._notifyAccountTransition(rt, true);
+      } else if (msg.statusCode === 423) {
+        const minExpRaw = parseInt(msg.headers["min-expires"] || "", 10);
+        const nextExp = Math.min(600, Math.max(60, Number.isFinite(minExpRaw) ? minExpRaw : 120));
+        rt.regExpires = nextExp;
+        this._startRegTimer(rt);
+        this._sendRegister(rt, nextExp);
+      } else if (msg.statusCode === 408 || msg.statusCode >= 500) {
+        rt.regState = "error";
+        rt.lastError = `SIP ${msg.statusCode} ${msg.reason}`;
+        this._notifyAccountTransition(rt, false, rt.lastError);
+        this._scheduleRecovery(rt, `sip_${msg.statusCode}`);
       } else if (msg.statusCode >= 400) {
         rt.regState = "error";
         rt.lastError = `SIP ${msg.statusCode} ${msg.reason}`;

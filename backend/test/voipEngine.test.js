@@ -664,3 +664,107 @@ test("VoipEngine: attendedTransfer envia REFER com Replaces e registra status tr
     pabx.close();
   }
 });
+
+test("VoipEngine trata 423 Min-Expires, 503 recovery e nudgeOfflineAccounts imediato", async () => {
+  const pabx = dgram.createSocket("udp4");
+  const expiresSeen = [];
+  let mode = "too_brief"; // too_brief -> unavailable -> ok
+
+  await new Promise((resolve) => pabx.bind(0, "127.0.0.1", resolve));
+  const pabxPort = pabx.address().port;
+
+  pabx.on("message", (buf, rinfo) => {
+    const raw = buf.toString("utf8");
+    const msg = parseSipMessage(raw);
+    if (!msg || msg.isResponse || msg.method !== "REGISTER") return;
+    expiresSeen.push(parseInt(msg.headers.expires || "0", 10));
+
+    if (mode === "too_brief") {
+      mode = "ok";
+      const resp = [
+        "SIP/2.0 423 Interval Too Brief",
+        `Via: ${msg.headers.via}`,
+        `From: ${msg.headers.from}`,
+        `To: ${msg.headers.to};tag=srv1`,
+        `Call-ID: ${msg.callId}`,
+        `CSeq: ${msg.headers.cseq}`,
+        "Min-Expires: 120",
+        "Content-Length: 0",
+        "",
+        "",
+      ].join("\r\n");
+      pabx.send(Buffer.from(resp), rinfo.port, rinfo.address);
+      return;
+    }
+
+    if (mode === "unavailable") {
+      const resp = [
+        "SIP/2.0 503 Service Unavailable",
+        `Via: ${msg.headers.via}`,
+        `From: ${msg.headers.from}`,
+        `To: ${msg.headers.to};tag=srv2`,
+        `Call-ID: ${msg.callId}`,
+        `CSeq: ${msg.headers.cseq}`,
+        "Content-Length: 0",
+        "",
+        "",
+      ].join("\r\n");
+      pabx.send(Buffer.from(resp), rinfo.port, rinfo.address);
+      return;
+    }
+
+    const ok = [
+      "SIP/2.0 200 OK",
+      `Via: ${msg.headers.via}`,
+      `From: ${msg.headers.from}`,
+      `To: ${msg.headers.to};tag=srv3`,
+      `Call-ID: ${msg.callId}`,
+      `CSeq: ${msg.headers.cseq}`,
+      "Content-Length: 0",
+      "",
+      "",
+    ].join("\r\n");
+    pabx.send(Buffer.from(ok), rinfo.port, rinfo.address);
+  });
+
+  const db = createMockVoipDb([
+    {
+      id: 99,
+      label: "Recuperação Rápida",
+      server: "127.0.0.1",
+      port: pabxPort,
+      transport: "UDP",
+      username: "ramal99",
+      password: "secret",
+      enabled: true,
+    },
+  ]);
+
+  const engine = new VoipEngine();
+  try {
+    await engine.init(db);
+    await new Promise((r) => setTimeout(r, 140));
+    // Primeiro envio usa 60s, recebe 423 Min-Expires: 120 e reenvia com 120s -> 200 OK
+    assert.equal(expiresSeen[0], 60);
+    assert.equal(expiresSeen[1], 120);
+    assert.equal(engine.getSnapshot().accounts[0].regState, "registered");
+
+    // Simula queda 503 e acionamento imediato pelo monitorWorker
+    mode = "unavailable";
+    const rt = engine.accounts.get(99);
+    engine._sendRegister(rt, rt.regExpires);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(engine.getSnapshot().accounts[0].regState, "error");
+    assert.ok(rt.recoveryTimer, "deve agendar auto-recovery em 503");
+
+    // Servidor voltou -> nudgeOfflineAccounts reconecta em ~500ms
+    mode = "ok";
+    const nudged = engine.nudgeOfflineAccounts("global_voip_recovered");
+    assert.equal(nudged, 1);
+    await new Promise((r) => setTimeout(r, 700));
+    assert.equal(engine.getSnapshot().accounts[0].regState, "registered");
+  } finally {
+    await engine.stopAll();
+    pabx.close();
+  }
+});

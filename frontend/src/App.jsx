@@ -228,7 +228,7 @@ export default function App() {
   // Pop-up automático de vídeo RTSP quando uma facial com rtsp_popup_enabled entra em chamada SIP (acumula até 3 lado a lado)
   const rtspAllowed = feat.rtsp_popup !== false;
   useEffect(() => {
-    if (isVoipStandalone || !rtspAllowed) return;
+    if (isVoipStandalone || viewMode === 'voip' || !rtspAllowed) return;
     const currentInCall = new Set(devices.filter(d => d.in_call).map(d => d.id));
 
     // Limpa lista de "fechados manualmente" quando a ligação daquela facial termina
@@ -258,7 +258,7 @@ export default function App() {
     }
 
     prevInCallIdsRef.current = currentInCall;
-  }, [isVoipStandalone, devices, condos, openVideoPopup, rtspAllowed]);
+  }, [isVoipStandalone, viewMode, devices, condos, openVideoPopup, rtspAllowed]);
 
   // Auto-fechamento rápido (~1,5s): enquanto houver pop-up aberto por chamada, consulta apenas os 1-3 aparelhos ativos
   const autoPopupIdsKey = videoPopups
@@ -551,7 +551,8 @@ export default function App() {
         <VoipIncomingPopup
           voipState={voipAudio.voipState}
           setVoipState={voipAudio.setVoipState}
-          onOpenVoip={() => window.focus()}
+          isVoipView={true}
+          onOpenVoip={() => (window.idpulse?.openVoipWindow ? window.idpulse.openVoipWindow() : window.focus())}
           addToast={addToast}
         />
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
@@ -1307,7 +1308,7 @@ export default function App() {
           onRetry={() => handleSipDiag(sipDiagDevice)}
         />
       )}
-      {videoPopups.length > 0 && (
+      {videoPopups.length > 0 && viewMode !== 'voip' && (
         <div className="rtsp-popup-dock">
           {videoPopups.map((vp) => {
             const vDev = devices.find(d => d.id === vp.deviceId);
@@ -1332,6 +1333,7 @@ export default function App() {
         <VoipIncomingPopup
           voipState={voipAudio.voipState}
           setVoipState={voipAudio.setVoipState}
+          isVoipView={viewMode === 'voip'}
           onOpenVoip={openVoipStandaloneWindow}
           addToast={addToast}
         />

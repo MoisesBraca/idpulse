@@ -7,7 +7,7 @@ function fmtSec(sec) {
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
-export default function VoipIncomingPopup({ voipState, setVoipState, onOpenVoip, addToast }) {
+export default function VoipIncomingPopup({ voipState, setVoipState, onOpenVoip, addToast, isVoipView = false }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const notifiedIdsRef = useRef(new Set());
 
@@ -42,7 +42,6 @@ export default function VoipIncomingPopup({ voipState, setVoipState, onOpenVoip,
               silent: false,
             });
             n.onclick = () => {
-              window.idpulse?.focusWindow?.();
               onOpenVoip?.();
             };
           } catch { /* ignora */ }
@@ -59,13 +58,12 @@ export default function VoipIncomingPopup({ voipState, setVoipState, onOpenVoip,
     });
   }, [ringingCalls, onOpenVoip]);
 
-  if (ringingCalls.length === 0) return null;
+  if (isVoipView || ringingCalls.length === 0) return null;
 
   const handleAnswer = async (callId) => {
     try {
       const { data } = await api.post(`/voip/calls/${encodeURIComponent(callId)}/answer`);
       if (data?.accounts) setVoipState(data);
-      window.idpulse?.focusWindow?.();
       onOpenVoip?.();
     } catch (err) {
       addToast?.('error', err.response?.data?.error || 'Erro ao atender chamada.');

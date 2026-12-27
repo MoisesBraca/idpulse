@@ -12,6 +12,7 @@ const KEYS = {
 };
 
 const DEFAULT_ADMIN_PANEL = "http://100.71.40.46:4000";
+export const DEFAULT_CLOUD_RELAY_ORIGIN = "https://painel.taild919a9.ts.net";
 
 function safeReadJson(key, fallback) {
   try {
@@ -44,9 +45,28 @@ export function normalizeBaseUrl(raw) {
   }
 }
 
+export function isNativeApp() {
+  if (typeof window === "undefined") return false;
+  if (window?.Capacitor?.isNativePlatform?.()) return true;
+  if (window.location.protocol === "capacitor:") return true;
+  if (
+    window.location.hostname === "localhost" &&
+    !window.location.pathname.startsWith("/mobile") &&
+    !window.location.pathname.startsWith("/api/license/app") &&
+    window.location.port === ""
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function isCloudRelayHosted() {
   if (typeof window === "undefined") return false;
   return window.location.pathname.startsWith("/api/license/app");
+}
+
+export function isCloudRelayDefault() {
+  return isCloudRelayHosted() || isNativeApp();
 }
 
 export function isRelayUrl(url) {
@@ -57,9 +77,12 @@ export function getRelayOrigin() {
   if (typeof window !== "undefined" && isCloudRelayHosted()) {
     return window.location.origin;
   }
+  if (isNativeApp()) {
+    return DEFAULT_CLOUD_RELAY_ORIGIN;
+  }
   const saved = localStorage.getItem(KEYS.activeUrl) || "";
   const m = saved.match(/^(https?:\/\/[^/]+)/i);
-  return m ? m[1] : "";
+  return m ? m[1] : DEFAULT_CLOUD_RELAY_ORIGIN;
 }
 
 export function getSavedRelaySlug() {
@@ -128,10 +151,13 @@ export function saveProfiles(profiles) {
 }
 
 export function getActiveServerUrl() {
-  if (isCloudRelayHosted()) {
+  if (isCloudRelayDefault()) {
+    const saved = normalizeBaseUrl(localStorage.getItem(KEYS.activeUrl) || "");
+    if (saved && !isRelayUrl(saved) && isNativeApp()) {
+      return saved;
+    }
     const slug = getSavedRelaySlug();
     if (slug) return buildRelayBaseUrl(slug);
-    const saved = normalizeBaseUrl(localStorage.getItem(KEYS.activeUrl) || "");
     if (saved && isRelayUrl(saved)) return saved;
     return "";
   }

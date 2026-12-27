@@ -784,6 +784,38 @@ async function createLicenseServer(options = {}) {
     message: "Muitas tentativas de login. Aguarde 15 minutos.",
   });
 
+  const RELAY_ALLOWED_ORIGINS = new Set([
+    "http://localhost",
+    "https://localhost",
+    "capacitor://localhost",
+    "ionic://localhost",
+    "http://localhost:5174",
+  ]);
+  app.use("/api/license/relay", (req, res, next) => {
+    const origin = String(req.headers.origin || "").trim();
+    if (origin) {
+      let allowed = false;
+      try {
+        const parsed = new URL(origin);
+        const normalized = `${parsed.protocol}//${parsed.host}`.toLowerCase();
+        const reqHost = String(req.headers.host || "").trim().toLowerCase();
+        allowed = (reqHost && parsed.host.toLowerCase() === reqHost) || RELAY_ALLOWED_ORIGINS.has(normalized);
+      } catch {
+        allowed = false;
+      }
+      if (allowed) {
+        res.setHeader("Access-Control-Allow-Origin", origin);
+        res.setHeader("Vary", "Origin");
+        res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+        res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept");
+      }
+    }
+    if (req.method === "OPTIONS") {
+      return res.status(204).end();
+    }
+    next();
+  });
+
   // Rotas do Cloud Relay montadas ANTES do express.json() para preservar corpo bruto/binário
   app.get("/api/license/relay/bases", relayLimiter, (_req, res) => {
     res.json({ bases: relay.listPublicBases() });
@@ -1525,6 +1557,11 @@ async function createLicenseServer(options = {}) {
       console.error("[Backup] Download erro:", err.message);
       res.status(500).json({ error: "Falha ao baixar backup." });
     }
+  });
+
+  // Nenhuma rota /api/license/* desconhecida deve cair no HTML do Painel Admin
+  app.use("/api/license", (_req, res) => {
+    res.status(404).json({ error: "Rota de licença/relay não encontrada." });
   });
 
   // Painel Web Admin estático

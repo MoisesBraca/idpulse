@@ -1,7 +1,15 @@
 import React, { useState, useEffect } from "react";
 import { Activity, Server, ShieldCheck, KeyRound, Eye, EyeOff, RefreshCw } from "lucide-react";
 import { apiRequest, fetchRelayBases, pingServer } from "../lib/api";
-import { buildRelayBaseUrl, isCloudRelayHosted, isRelayUrl, setSavedRelaySlug } from "../lib/storage";
+import {
+  buildRelayBaseUrl,
+  DEFAULT_CLOUD_RELAY_ORIGIN,
+  getRelayOrigin,
+  isCloudRelayDefault,
+  isNativeApp,
+  isRelayUrl,
+  setSavedRelaySlug,
+} from "../lib/storage";
 
 export default function LoginScreen({
   serverUrl,
@@ -11,7 +19,15 @@ export default function LoginScreen({
   onLoginSuccess,
   showToast,
 }) {
-  const relayMode = isCloudRelayHosted() || isRelayUrl(serverUrl);
+  const relayDefault = isCloudRelayDefault();
+  const relayMode = relayDefault || isRelayUrl(serverUrl);
+  const relayHostLabel = (() => {
+    try {
+      return new URL(getRelayOrigin() || DEFAULT_CLOUD_RELAY_ORIGIN).host;
+    } catch {
+      return "painel.taild919a9.ts.net";
+    }
+  })();
   const [relayBases, setRelayBases] = useState([]);
   const [loadingBases, setLoadingBases] = useState(false);
   const [username, setUsername] = useState("");
@@ -42,7 +58,7 @@ export default function LoginScreen({
   }
 
   useEffect(() => {
-    if (!isCloudRelayHosted()) return;
+    if (!relayDefault) return;
     let active = true;
     setLoadingBases(true);
     fetchRelayBases()
@@ -149,13 +165,13 @@ export default function LoginScreen({
         </div>
       </div>
 
-      {isCloudRelayHosted() ? (
+      {relayDefault ? (
         <div className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: 13, fontWeight: 600 }}>Ponte Cloud Relay (HTTPS)</div>
               <div className="mono muted truncate" style={{ fontSize: 12 }}>
-                {window.location.host}/api/license/app
+                {relayHostLabel}
               </div>
             </div>
             <span className={`badge ${badgeClass}`}>
@@ -194,6 +210,24 @@ export default function LoginScreen({
               ))}
             </select>
           </div>
+          {isNativeApp() && (
+            <button
+              type="button"
+              onClick={onOpenServerModal}
+              style={{
+                background: "transparent",
+                border: 0,
+                color: "var(--muted-foreground, var(--text-muted))",
+                fontSize: 12,
+                textDecoration: "underline",
+                padding: 0,
+                cursor: "pointer",
+                alignSelf: "flex-end",
+              }}
+            >
+              Usar servidor local / LAN
+            </button>
+          )}
         </div>
       ) : (
         <button
