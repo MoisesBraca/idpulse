@@ -337,6 +337,26 @@ const NAT_KEEPALIVE_MS = 15 * 1000;
 const REG_WATCHDOG_MS = 4000;
 const REG_WATCHDOG_MAX_MISSES = 2;
 const RECOVERY_BACKOFF_MS = [3000, 5000, 8000, 12000];
+const DEFAULT_RING_TIMEOUT_MS = 50 * 1000;
+const DEFAULT_RTP_INACTIVITY_MS = 35 * 1000;
+
+function normalizeCallerKey(val) {
+  return String(val || "").replace(/[^0-9a-zA-Z]/g, "").toLowerCase();
+}
+
+function isSameCaller(aCaller, bCaller, aDeviceId = null, bDeviceId = null) {
+  if (aDeviceId && bDeviceId && Number(aDeviceId) === Number(bDeviceId)) {
+    return true;
+  }
+  const ka = normalizeCallerKey(aCaller);
+  const kb = normalizeCallerKey(bCaller);
+  if (!ka || !kb) return false;
+  if (ka === kb) return true;
+  if (ka.length >= 4 && kb.length >= 4 && (ka.endsWith(kb) || kb.endsWith(ka))) {
+    return true;
+  }
+  return false;
+}
 
 function buildStunBindingRequest() {
   const buf = Buffer.alloc(20);
@@ -394,6 +414,9 @@ class VoipEngine extends EventEmitter {
     this.audioClients = new Set(); // WebSockets recebendo/enviando áudio PCM16
     this.deviceLookupCache = { ts: 0, list: [] };
     this.pendingInvites = new Set(); // evita duplicação durante lookup assíncrono
+    this.cancelledPendingInvites = new Set(); // CANCEL que chegou durante lookup assíncrono
+    this.ringTimeoutMs = DEFAULT_RING_TIMEOUT_MS;
+    this.rtpInactivityMs = DEFAULT_RTP_INACTIVITY_MS;
 
     // Automação: Pré-atendimento IA, Auto-Atender & Diretório Rápido
     this.aiConfig = {
@@ -546,7 +569,88 @@ class VoipEngine extends EventEmitter {
       clearInterval(call.aiPacerTimer);
       call.aiPacerTimer = null;
     }
+    if (call.ringTimeoutTimer) {
+      clearTimeout(call.ringTimeoutTimer);
+      call.ringTimeoutTimer = null;
+    }
+    if (call.rtpWatchdogTimer) {
+      clearInterval(call.rtpWatchdogTimer);
+      call.rtpWatchdogTimer = null;
+    }
     call.aiScheduledAtMs = null;
+  }
+
+  _dismissCallSilently(call, { sendStatusCode = 0, sendReason = "" } = {}) {
+    if (!call || !this.calls.has(call.callId)) return;
+    this._clearCallTimers(call);
+    if (sendStatusCode && call.inviteMsg) {
+      const rt = this.accounts.get(call.accountId);
+      if (this._hasTransport(rt)) {
+        this._sendSimpleResponse(rt, call.inviteMsg, sendStatusCode, sendReason, "", call.localTag);
+      }
+    }
+    this.calls.delete(call.callId);
+    if (this.activeCallId === call.callId) {
+      this.activeCallId = null;
+    }
+    if (call.rtpSocket) {
+      try {
+        call.rtpSocket.close();
+      } catch { /* ignora */ }
+      call.rtpSocket = null;
+    }
+    this._emitState();
+  }
+
+  _hasActiveSiblingCall(accountId, callerId, deviceId = null) {
+    const nowCheck = Date.now();
+    return Array.from(this.calls.values()).some(
+      (c) =>
+        c.direction === "inbound" &&
+        (c.state === "active" || c.state === "ai_held") &&
+        c.accountId !== accountId &&
+        isSameCaller(c.callerId, callerId, c.deviceId, deviceId) &&
+        nowCheck - (c.waitStartMs || 0) <= 30000
+    );
+  }
+
+  _dismissSiblingRingingCalls(answeredCall) {
+    for (const other of Array.from(this.calls.values())) {
+      if (
+        other.callId !== answeredCall.callId &&
+        other.state === "ringing" &&
+        other.accountId !== answeredCall.accountId &&
+        isSameCaller(other.callerId, answeredCall.callerId, other.deviceId, answeredCall.deviceId) &&
+        Math.abs((other.waitStartMs || 0) - (answeredCall.waitStartMs || 0)) <= 60000
+      ) {
+        this._dismissCallSilently(other, { sendStatusCode: 486, sendReason: "Busy Here" });
+      }
+    }
+  }
+
+  _startRtpWatchdog(call) {
+    if (!call) return;
+    if (call.rtpWatchdogTimer) {
+      clearInterval(call.rtpWatchdogTimer);
+      call.rtpWatchdogTimer = null;
+    }
+    call.rtpWatchdogTimer = setInterval(() => {
+      if (!this.calls.has(call.callId) || call.state !== "active") return;
+      if (
+        (call.rtpRxPackets || 0) >= 25 &&
+        (call.rtpLastArrivalMs || 0) > 0 &&
+        Date.now() - call.rtpLastArrivalMs >= this.rtpInactivityMs
+      ) {
+        clearInterval(call.rtpWatchdogTimer);
+        call.rtpWatchdogTimer = null;
+        const rt = this.accounts.get(call.accountId);
+        if (this._hasTransport(rt)) {
+          this._sendInDialogRequest(rt, call, "BYE");
+        }
+        this._finalizeCall(call, "answered", "Encerrada automaticamente (sem áudio RTP)").catch(() => {});
+      }
+    }, 5000);
+    if (call.rtpWatchdogTimer.unref) call.rtpWatchdogTimer.unref();
   }
 
   _scheduleInboundAutomation(call) {
@@ -972,6 +1076,7 @@ class VoipEngine extends EventEmitter {
   }
 
   async stopAll() {
+    this.cancelledPendingInvites.clear();
     for (const callId of Array.from(this.calls.keys())) {
       await this.hangupCall(callId).catch(() => {});
     }
@@ -1249,6 +1354,7 @@ class VoipEngine extends EventEmitter {
           call.state = "active";
           call.answerStartMs = Date.now();
           this.activeCallId = call.callId;
+          this._startRtpWatchdog(call);
           this._emitState();
         }
       } else if (msg.statusCode >= 400) {
@@ -1301,6 +1407,13 @@ class VoipEngine extends EventEmitter {
         return;
       }
 
+      const fromParsedTmp = parseNameAddr(msg.headers.from);
+      const incomingCallerKey = normalizeCallerKey(fromParsedTmp.user);
+      if (this._hasActiveSiblingCall(rt.cfg.id, fromParsedTmp.user)) {
+        this._sendSimpleResponse(rt, msg, 486, "Busy Here");
+        return;
+      }
+
       // Evita race condition se chegar retransmissão de INVITE durante o lookup do banco
       if (this.pendingInvites.has(msg.callId)) {
         this._sendSimpleResponse(rt, msg, 100, "Trying");
@@ -1312,10 +1425,32 @@ class VoipEngine extends EventEmitter {
 
       let matched = null;
       try {
-        const fromParsedTmp = parseNameAddr(msg.headers.from);
         matched = await this._matchDeviceByCaller(fromParsedTmp.user);
       } finally {
         this.pendingInvites.delete(msg.callId);
+      }
+
+      if (this.cancelledPendingInvites.delete(msg.callId)) {
+        this._sendSimpleResponse(rt, msg, 487, "Request Terminated");
+        return;
+      }
+
+      if (this._hasActiveSiblingCall(rt.cfg.id, fromParsedTmp.user, matched?.id || null)) {
+        this._sendSimpleResponse(rt, msg, 486, "Busy Here");
+        return;
+      }
+
+      if (incomingCallerKey) {
+        for (const stale of Array.from(this.calls.values())) {
+          if (
+            stale.callId !== msg.callId &&
+            stale.state === "ringing" &&
+            stale.accountId === rt.cfg.id &&
+            normalizeCallerKey(stale.callerId) === incomingCallerKey
+          ) {
+            this._dismissCallSilently(stale);
+          }
+        }
       }
 
       const fromParsed = parseNameAddr(msg.headers.from);
@@ -1370,11 +1505,24 @@ class VoipEngine extends EventEmitter {
         aiTriggerTimer: null,
         autoAnswerTimer: null,
         aiPacerTimer: null,
+        ringTimeoutTimer: null,
+        rtpWatchdogTimer: null,
         waitStartMs: Date.now(),
         answerStartMs: null,
       };
 
       this.calls.set(call.callId, call);
+      call.ringTimeoutTimer = setTimeout(() => {
+        call.ringTimeoutTimer = null;
+        const cur = this.calls.get(call.callId);
+        if (!cur || cur.state !== "ringing") return;
+        const curRt = this.accounts.get(cur.accountId);
+        if (this._hasTransport(curRt) && cur.inviteMsg) {
+          this._sendSimpleResponse(curRt, cur.inviteMsg, 480, "Temporarily Unavailable", "", cur.localTag);
+        }
+        this._finalizeCall(cur, "missed", "Tempo de toque esgotado").catch(() => {});
+      }, this.ringTimeoutMs);
+      if (call.ringTimeoutTimer.unref) call.ringTimeoutTimer.unref();
       this._sendSimpleResponse(rt, msg, 180, "Ringing", "", call.localTag);
       this._scheduleInboundAutomation(call);
       this._emitState();
@@ -1386,11 +1534,23 @@ class VoipEngine extends EventEmitter {
     }
 
     if (msg.method === "CANCEL") {
+      if (this.pendingInvites.has(msg.callId)) {
+        this.cancelledPendingInvites.add(msg.callId);
+        this._sendSimpleResponse(rt, msg, 200, "OK");
+        return;
+      }
       const call = this.calls.get(msg.callId);
-      this._sendSimpleResponse(rt, msg, 200, "OK");
-      if (call && call.state === "ringing") {
-        this._sendSimpleResponse(rt, call.inviteMsg, 487, "Request Terminated", "", call.localTag);
-        this._finalizeCall(call, "missed", "Desligada antes de atender");
+      this._sendSimpleResponse(rt, msg, 200, "OK", "", call?.localTag || "");
+      if (call && (call.state === "ringing" || call.state === "dialing")) {
+        if (call.state === "ringing" && call.inviteMsg) {
+          this._sendSimpleResponse(rt, call.inviteMsg, 487, "Request Terminated", "", call.localTag);
+        }
+        const reasonHdr = String(msg.headers.reason || "");
+        if (/completed\s+elsewhere|cause=200/i.test(reasonHdr)) {
+          this._dismissCallSilently(call);
+        } else {
+          this._finalizeCall(call, "missed", "Desligada antes de atender");
+        }
       }
       return;
     }
@@ -1545,6 +1705,7 @@ class VoipEngine extends EventEmitter {
     call.aiPhase = "speaking";
     this._rolloverAiCounter();
     this.aiHeldTodayCount += 1;
+    this._dismissSiblingRingingCalls(call);
 
     // Pacer RTP 20ms independente do headset do operador
     let frameIdx = 0;
@@ -1627,6 +1788,8 @@ class VoipEngine extends EventEmitter {
     call.aiPhase = null;
     call.answerStartMs = Date.now();
     this.activeCallId = call.callId;
+    this._dismissSiblingRingingCalls(call);
+    this._startRtpWatchdog(call);
     this._emitState();
     return this.getSnapshot();
   }
@@ -1667,6 +1830,7 @@ class VoipEngine extends EventEmitter {
     if (this._hasTransport(rt)) {
       this._sendReInvite(rt, call, "sendrecv");
     }
+    this._startRtpWatchdog(call);
     this._emitState();
     return this.getSnapshot();
   }
@@ -1952,6 +2116,8 @@ class VoipEngine extends EventEmitter {
       aiTriggerTimer: null,
       autoAnswerTimer: null,
       aiPacerTimer: null,
+      ringTimeoutTimer: null,
+      rtpWatchdogTimer: null,
       operatorName: operatorName || this.operatorName,
       waitStartMs: Date.now(),
       answerStartMs: null,
@@ -2118,6 +2284,9 @@ class VoipEngine extends EventEmitter {
       call.rtpSocket = null;
     }
 
+    // Notifica frontend imediatamente para cortar toque e fechar pop-up com latência zero
+    this._emitState();
+
     const nowMs = Date.now();
     const waitSec = call.answerStartMs
       ? Math.max(0, Math.round((call.answerStartMs - call.waitStartMs) / 1000))
@@ -2178,8 +2347,6 @@ class VoipEngine extends EventEmitter {
         }).catch(() => {});
       } catch { /* ignora */ }
     }
-
-    this._emitState();
   }
 
   setOperatorStatus(status, operatorName) {

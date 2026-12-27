@@ -761,9 +761,12 @@ export default function VoipCenter({
   const totalAnsweredBi = Math.max(1, Number(metrics.answered) || 0);
 
   if (compactMode) {
+    const primaryRingId = !activeCall && ringingCalls.length > 0 ? ringingCalls[0].callId : null;
     const otherQueue = [
       ...aiHeldCalls.map((c) => ({ ...c, _qType: 'ai' })),
-      ...ringingCalls.filter((c) => c.callId !== activeCall?.callId).map((c) => ({ ...c, _qType: 'ringing' })),
+      ...ringingCalls
+        .filter((c) => c.callId !== activeCall?.callId && c.callId !== primaryRingId)
+        .map((c) => ({ ...c, _qType: 'ringing' })),
       ...heldCalls.filter((c) => c.callId !== activeCall?.callId).map((c) => ({ ...c, _qType: 'held' })),
     ];
     const opStatus = voipState?.operatorStatus || 'available';
@@ -1207,17 +1210,31 @@ export default function VoipCenter({
                       {q.deviceName || `R.${q.callerId}`} • {fmtDuration((nowMs - (q.waitStartMs || nowMs)) / 1000)}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    className="voip-compact-btn-pri"
-                    onClick={() => {
-                      if (q._qType === 'ai') handleAssumeAi(q.callId);
-                      else if (q._qType === 'ringing') handleAnswer(q.callId);
-                      else handleResume(q.callId);
-                    }}
-                  >
-                    {q._qType === 'ai' ? 'Assumir' : q._qType === 'ringing' ? 'Atender' : 'Retomar'}
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                    {q._qType === 'ringing' && (
+                      <button
+                        type="button"
+                        className="voip-compact-btn-sec"
+                        style={{ padding: '0.32rem 0.45rem', color: '#f87171', borderColor: 'rgba(239,68,68,0.35)' }}
+                        title="Desviar / Interromper toque"
+                        aria-label="Desviar / Interromper toque"
+                        onClick={() => handleReject(q.callId)}
+                      >
+                        <PhoneOff size={12} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="voip-compact-btn-pri"
+                      onClick={() => {
+                        if (q._qType === 'ai') handleAssumeAi(q.callId);
+                        else if (q._qType === 'ringing') handleAnswer(q.callId);
+                        else handleResume(q.callId);
+                      }}
+                    >
+                      {q._qType === 'ai' ? 'Assumir' : q._qType === 'ringing' ? 'Atender' : 'Retomar'}
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>

@@ -768,3 +768,150 @@ test("VoipEngine trata 423 Min-Expires, 503 recovery e nudgeOfflineAccounts imed
     pabx.close();
   }
 });
+
+test("VoipEngine: fecha irmã em grupo de toque ao atender, trata CANCEL em corrida, Reason completed elsewhere e ring timeout", async () => {
+  const pabx = dgram.createSocket("udp4");
+  await new Promise((resolve) => pabx.bind(0, "127.0.0.1", resolve));
+  const pabxPort = pabx.address().port;
+  const sentToPabx = [];
+
+  pabx.on("message", (buf, rinfo) => {
+    const raw = buf.toString("utf8");
+    const msg = parseSipMessage(raw);
+    if (!msg) return;
+    sentToPabx.push(msg);
+    if (!msg.isResponse && msg.method === "REGISTER") {
+      const ok = [
+        "SIP/2.0 200 OK",
+        `Via: ${msg.headers.via}`,
+        `From: ${msg.headers.from}`,
+        `To: ${msg.headers.to};tag=srv-sib`,
+        `Call-ID: ${msg.callId}`,
+        `CSeq: ${msg.headers.cseq}`,
+        "Content-Length: 0",
+        "",
+        "",
+      ].join("\r\n");
+      pabx.send(Buffer.from(ok), rinfo.port, rinfo.address);
+    }
+  });
+
+  const db = createMockVoipDb([
+    { id: 101, label: "Conta A", server: "127.0.0.1", port: pabxPort, transport: "UDP", username: "a101", password: "secret", enabled: true },
+    { id: 102, label: "Conta B", server: "127.0.0.1", port: pabxPort, transport: "UDP", username: "b102", password: "secret", enabled: true },
+  ]);
+
+  const sendSip = (port, lines) =>
+    new Promise((resolve, reject) =>
+      pabx.send(Buffer.from(lines.join("\r\n")), port, "127.0.0.1", (err) => (err ? reject(err) : resolve()))
+    );
+
+  const makeInvite = (callId, user, targetPort, fromTag = "t1") => [
+    `INVITE sip:op@127.0.0.1:${targetPort} SIP/2.0`,
+    `Via: SIP/2.0/UDP 127.0.0.1:${pabxPort};branch=z9hG4bK-${callId}`,
+    "Max-Forwards: 70",
+    `From: "Facial" <sip:${user}@127.0.0.1>;tag=${fromTag}`,
+    `To: <sip:op@127.0.0.1:${targetPort}>`,
+    `Call-ID: ${callId}`,
+    "CSeq: 1 INVITE",
+    "Content-Type: application/sdp",
+    "Content-Length: 0",
+    "",
+    "",
+  ];
+
+  const engine = new VoipEngine();
+  try {
+    await engine.init(db);
+    await new Promise((r) => setTimeout(r, 120));
+
+    const rtA = engine.accounts.get(101);
+    const rtB = engine.accounts.get(102);
+    assert.ok(rtA.localPort && rtB.localPort);
+
+    // 1. Mesmo callerId toca nas duas contas -> atender em A dispensa B imediatamente (486, sem log missed)
+    await sendSip(rtA.localPort, makeInvite("sib-call-a", "1810", rtA.localPort, "ta"));
+    await sendSip(rtB.localPort, makeInvite("sib-call-b", "1810", rtB.localPort, "tb"));
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(engine.getSnapshot().calls.filter((c) => c.state === "ringing").length, 2);
+
+    await engine.answerCall("sib-call-a");
+    await new Promise((r) => setTimeout(r, 60));
+    const snapAfterAnswer = engine.getSnapshot();
+    assert.equal(snapAfterAnswer.calls.length, 1);
+    assert.equal(snapAfterAnswer.calls[0].callId, "sib-call-a");
+    assert.equal(snapAfterAnswer.calls[0].state, "active");
+    assert.ok(
+      sentToPabx.some((m) => m.isResponse && m.callId === "sib-call-b" && m.statusCode === 486),
+      "deve enviar 486 Busy Here para chamada irmã dispensada"
+    );
+    assert.equal(db.logs.filter((l) => l.status === "missed").length, 0);
+
+    await engine.hangupCall("sib-call-a");
+    await new Promise((r) => setTimeout(r, 40));
+
+    // 2. CANCEL com Reason completed elsewhere remove imediatamente sem log missed
+    await sendSip(rtA.localPort, makeInvite("elsewhere-1", "1811", rtA.localPort, "te"));
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(engine.getSnapshot().calls.length, 1);
+    await sendSip(rtA.localPort, [
+      `CANCEL sip:op@127.0.0.1:${rtA.localPort} SIP/2.0`,
+      `Via: SIP/2.0/UDP 127.0.0.1:${pabxPort};branch=z9hG4bK-elsewhere-1`,
+      "Max-Forwards: 70",
+      'From: "Facial" <sip:1811@127.0.0.1>;tag=te',
+      `To: <sip:op@127.0.0.1:${rtA.localPort}>`,
+      "Call-ID: elsewhere-1",
+      "CSeq: 1 CANCEL",
+      'Reason: SIP;cause=200;text="Call completed elsewhere"',
+      "Content-Length: 0",
+      "",
+      "",
+    ]);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(engine.getSnapshot().calls.length, 0);
+    assert.equal(db.logs.filter((l) => l.callerId === "1811").length, 0);
+
+    // 3. Corrida de CANCEL enquanto pendingInvites ainda aguarda lookup no banco
+    const origMatch = engine._matchDeviceByCaller.bind(engine);
+    engine._matchDeviceByCaller = async (caller) => {
+      await new Promise((r) => setTimeout(r, 90));
+      return origMatch(caller);
+    };
+    await sendSip(rtA.localPort, makeInvite("race-cancel-1", "1812", rtA.localPort, "tr"));
+    await new Promise((r) => setTimeout(r, 20));
+    await sendSip(rtA.localPort, [
+      `CANCEL sip:op@127.0.0.1:${rtA.localPort} SIP/2.0`,
+      `Via: SIP/2.0/UDP 127.0.0.1:${pabxPort};branch=z9hG4bK-race-cancel-1`,
+      "Max-Forwards: 70",
+      'From: "Facial" <sip:1812@127.0.0.1>;tag=tr',
+      `To: <sip:op@127.0.0.1:${rtA.localPort}>`,
+      "Call-ID: race-cancel-1",
+      "CSeq: 1 CANCEL",
+      "Content-Length: 0",
+      "",
+      "",
+    ]);
+    await new Promise((r) => setTimeout(r, 150));
+    engine._matchDeviceByCaller = origMatch;
+    assert.equal(engine.getSnapshot().calls.length, 0);
+    assert.ok(
+      sentToPabx.some((m) => m.isResponse && m.callId === "race-cancel-1" && m.statusCode === 487),
+      "deve responder 487 para INVITE cancelado durante lookup"
+    );
+
+    // 4. Ring timeout watchdog limpa chamada fantasma sem CANCEL
+    engine.ringTimeoutMs = 120;
+    await sendSip(rtA.localPort, makeInvite("timeout-1", "1813", rtA.localPort, "tt"));
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(engine.getSnapshot().calls.length, 1);
+    await new Promise((r) => setTimeout(r, 160));
+    assert.equal(engine.getSnapshot().calls.length, 0);
+    assert.ok(
+      sentToPabx.some((m) => m.isResponse && m.callId === "timeout-1" && m.statusCode === 480),
+      "deve enviar 480 Temporarily Unavailable ao expirar toque"
+    );
+  } finally {
+    await engine.stopAll();
+    pabx.close();
+  }
+});

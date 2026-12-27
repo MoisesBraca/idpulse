@@ -52,6 +52,8 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
   const micStreamRef = useRef(null);
   const pcmQueueRef = useRef([]);
   const activeCallRef = useRef(null);
+  const ringCtxsRef = useRef(new Set());
+  const ringTimeoutsRef = useRef(new Set());
 
   const activeCall = voipState.calls.find((c) => c.callId === voipState.activeCallId) || null;
   const ringingCalls = voipState.calls.filter((c) => c.state === 'ringing');
@@ -341,13 +343,32 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
   const isRinging = enabled && audioOwnedHere && ringingCalls.length > 0;
   const inActiveCall = Boolean(activeCall);
 
+  const stopAllRingAudio = useCallback(() => {
+    for (const timerId of ringTimeoutsRef.current) {
+      clearTimeout(timerId);
+    }
+    ringTimeoutsRef.current.clear();
+    for (const ctx of ringCtxsRef.current) {
+      try {
+        ctx.close();
+      } catch { /* ignora */ }
+    }
+    ringCtxsRef.current.clear();
+  }, []);
+
   const playToneBurst = useCallback(async (freq1, freq2, durSec, vol, sinkId) => {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
+    let ctx = null;
     try {
-      const ctx = new AudioCtx();
+      ctx = new AudioCtx();
+      ringCtxsRef.current.add(ctx);
       if (sinkId && typeof ctx.setSinkId === 'function') {
         await ctx.setSinkId(sinkId).catch(() => {});
+      }
+      if (!ringCtxsRef.current.has(ctx)) {
+        try { ctx.close(); } catch { /* ignora */ }
+        return;
       }
       const gain = ctx.createGain();
       gain.gain.value = vol;
@@ -362,18 +383,29 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
 
       o1.start();
       o2.start();
-      setTimeout(() => {
+      const stopTimer = setTimeout(() => {
+        ringTimeoutsRef.current.delete(stopTimer);
+        ringCtxsRef.current.delete(ctx);
         try {
           o1.stop();
           o2.stop();
           ctx.close();
         } catch { /* ignora */ }
       }, durSec * 1000);
-    } catch { /* ignora */ }
+      ringTimeoutsRef.current.add(stopTimer);
+    } catch {
+      if (ctx) {
+        ringCtxsRef.current.delete(ctx);
+        try { ctx.close(); } catch { /* ignora */ }
+      }
+    }
   }, []);
 
   useEffect(() => {
-    if (!isRinging) return undefined;
+    if (!isRinging) {
+      stopAllRingAudio();
+      return undefined;
+    }
     const triggerRing = () => {
       if (inActiveCall) {
         // Beep discreto de chamada em espera (não atrapalha a conversa!)
@@ -381,13 +413,20 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
       } else {
         // Campainha clássica de telefone (toque duplo)
         playToneBurst(440, 480, 0.35, 0.12, ringerId || speakerId);
-        setTimeout(() => playToneBurst(440, 480, 0.35, 0.12, ringerId || speakerId), 480);
+        const secondBurst = setTimeout(() => {
+          ringTimeoutsRef.current.delete(secondBurst);
+          playToneBurst(440, 480, 0.35, 0.12, ringerId || speakerId);
+        }, 480);
+        ringTimeoutsRef.current.add(secondBurst);
       }
     };
     triggerRing();
     const id = setInterval(triggerRing, 3200);
-    return () => clearInterval(id);
-  }, [isRinging, inActiveCall, ringerId, speakerId, playToneBurst]);
+    return () => {
+      clearInterval(id);
+      stopAllRingAudio();
+    };
+  }, [isRinging, inActiveCall, ringerId, speakerId, playToneBurst, stopAllRingAudio]);
 
   const testRinger = useCallback(() => {
     playToneBurst(440, 480, 0.35, 0.14, ringerId || speakerId);

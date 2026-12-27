@@ -10,6 +10,7 @@ function fmtSec(sec) {
 export default function VoipIncomingPopup({ voipState, setVoipState, onOpenVoip, addToast, isVoipView = false }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const notifiedIdsRef = useRef(new Set());
+  const activeNotifsRef = useRef(new Map());
 
   const calls = voipState?.calls || [];
   const ringingCalls = calls.filter((c) => c.state === 'ringing');
@@ -25,7 +26,14 @@ export default function VoipIncomingPopup({ voipState, setVoipState, onOpenVoip,
   useEffect(() => {
     const currentIds = new Set(ringingCalls.map((c) => c.callId));
     for (const id of Array.from(notifiedIdsRef.current)) {
-      if (!currentIds.has(id)) notifiedIdsRef.current.delete(id);
+      if (!currentIds.has(id)) {
+        notifiedIdsRef.current.delete(id);
+        const notif = activeNotifsRef.current.get(id);
+        if (notif) {
+          try { notif.close(); } catch { /* ignora */ }
+          activeNotifsRef.current.delete(id);
+        }
+      }
     }
 
     ringingCalls.forEach((call) => {
@@ -41,6 +49,10 @@ export default function VoipIncomingPopup({ voipState, setVoipState, onOpenVoip,
               body: `${call.deviceName} (Ramal ${call.callerId}) • ${call.accountLabel}`,
               silent: false,
             });
+            activeNotifsRef.current.set(call.callId, n);
+            n.onclose = () => {
+              activeNotifsRef.current.delete(call.callId);
+            };
             n.onclick = () => {
               onOpenVoip?.();
             };
@@ -57,6 +69,16 @@ export default function VoipIncomingPopup({ voipState, setVoipState, onOpenVoip,
       }
     });
   }, [ringingCalls, onOpenVoip]);
+
+  useEffect(() => {
+    const activeNotifs = activeNotifsRef.current;
+    return () => {
+      for (const notif of activeNotifs.values()) {
+        try { notif.close(); } catch { /* ignora */ }
+      }
+      activeNotifs.clear();
+    };
+  }, []);
 
   if (isVoipView || ringingCalls.length === 0) return null;
 
