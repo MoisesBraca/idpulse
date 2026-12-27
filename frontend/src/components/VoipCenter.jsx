@@ -126,6 +126,7 @@ export default function VoipCenter({
 
   const videoRef = useRef(null);
   const pcRef = useRef(null);
+  const dialInputRef = useRef(null);
   const [rtspConnected, setRtspConnected] = useState(false);
   const [rtspMode, setRtspMode] = useState('webrtc'); // webrtc | mjpeg
   const [videoOrientation, setVideoOrientation] = useState('portrait');
@@ -171,6 +172,7 @@ export default function VoipCenter({
   useEffect(() => {
     try { localStorage.setItem('idpulse_voip_compact', compactMode ? 'true' : 'false'); } catch { /* ignora */ }
     if (isStandaloneVoipWin) {
+      document.title = compactMode ? 'ID Pulse — Central VoIP (Compacto)' : 'ID Pulse — Central VoIP';
       window.idpulse?.setVoipCompact?.(compactMode);
     }
   }, [compactMode, isStandaloneVoipWin]);
@@ -457,11 +459,17 @@ export default function VoipCenter({
 
   const handleQuickDirClick = useCallback((item) => {
     if (activeCall && (activeCall.state === 'active' || activeCall.state === 'held')) {
-      handleTransfer(item.ext);
+      setTransferInput(item.ext);
+      if (compactMode) {
+        setCompactSubPanel('transfer');
+      } else {
+        setShowTransferBox(true);
+      }
     } else {
-      handleDialOut(item.ext);
+      setDialInput(item.ext);
+      requestAnimationFrame(() => dialInputRef.current?.focus());
     }
-  }, [activeCall, handleTransfer, handleDialOut]);
+  }, [activeCall, compactMode]);
 
   const handleSaveNote = useCallback((val) => {
     setNoteText(val);
@@ -476,6 +484,7 @@ export default function VoipCenter({
       const tag = (e.target?.tagName || '').toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
       if (e.ctrlKey || e.altKey || e.metaKey) return;
+      const isLiveView = compactMode || subTab === 'live';
 
       if (e.key === 'F2') {
         if (aiHeldCalls.length > 0) {
@@ -494,23 +503,23 @@ export default function VoipCenter({
       } else if (e.key.toLowerCase() === 'e' && activeCall && activeCall.state === 'active') {
         e.preventDefault();
         handleHold(activeCall.callId);
-      } else if (subTab === 'live' && /^[0-9*#]$/.test(e.key)) {
+      } else if (isLiveView && /^[0-9*#]$/.test(e.key)) {
         e.preventDefault();
         handleKeypadPress(e.key);
-      } else if (subTab === 'live' && !activeCall && e.key === 'Backspace') {
+      } else if (isLiveView && !activeCall && e.key === 'Backspace') {
         e.preventDefault();
         setDialInput((prev) => prev.slice(0, -1));
-      } else if (subTab === 'live' && !activeCall && e.key === 'Escape') {
+      } else if (isLiveView && !activeCall && e.key === 'Escape') {
         e.preventDefault();
         setDialInput('');
-      } else if (subTab === 'live' && !activeCall && e.key === 'Enter' && dialInput.trim()) {
+      } else if (isLiveView && !activeCall && e.key === 'Enter' && tag !== 'button' && tag !== 'a' && dialInput.trim()) {
         e.preventDefault();
         handleDialOut();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [subTab, aiHeldCalls, ringingCalls, activeCall, dialInput, handleAnswer, handleAssumeAi, handleHangup, handleToggleMute, handleHold, handleKeypadPress, handleDialOut]);
+  }, [compactMode, subTab, aiHeldCalls, ringingCalls, activeCall, dialInput, handleAnswer, handleAssumeAi, handleHangup, handleToggleMute, handleHold, handleKeypadPress, handleDialOut]);
 
   const handleSaveAiConfig = async (e) => {
     e.preventDefault();
@@ -759,7 +768,8 @@ export default function VoipCenter({
     ];
     const opStatus = voipState?.operatorStatus || 'available';
     const isDnd = opStatus === 'dnd';
-    const dtmfKeys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'];
+    const flatKeypad = keypadRows.flat();
+    const recentLogs = (historyData.logs || []).slice(0, 3);
     const canCompleteAttended = activeCall && activeCall.state === 'active' && heldCalls.length > 0;
 
     return (
@@ -781,6 +791,14 @@ export default function VoipCenter({
               title="Pré-atendimento IA"
             >
               IA
+            </button>
+            <button
+              type="button"
+              className={`voip-compact-hbtn ${autoAnswer ? 'is-ok' : ''}`}
+              onClick={handleToggleAutoAnswer}
+              title="Auto-Atender quando livre"
+            >
+              Auto
             </button>
             <button
               type="button"
@@ -812,6 +830,22 @@ export default function VoipCenter({
             </button>
           </div>
         </div>
+
+        {/* Faixa compacta de contas SIP */}
+        {accounts.length > 0 && (
+          <div className="voip-compact-accounts">
+            {accounts.map((a) => (
+              <span
+                key={a.id}
+                className={`voip-compact-accpill ${a.regState === 'registered' ? 'is-ok' : a.regState === 'registering' ? 'is-warn' : 'is-err'}`}
+                title={`${a.username} • ${a.server}:${a.port} (${a.transport})`}
+              >
+                <span className="voip-compact-accdot" />
+                <span className="truncate">{a.label || a.username}</span>
+              </span>
+            ))}
+          </div>
+        )}
 
         {/* Corpo Compacto */}
         <div className="voip-compact-body">
@@ -942,14 +976,15 @@ export default function VoipCenter({
                     <span className="mono" style={{ color: 'var(--primary)' }}>{dtmfLog || '—'}</span>
                   </div>
                   <div className="voip-compact-keypad">
-                    {dtmfKeys.map((k) => (
+                    {flatKeypad.map(([k, sub]) => (
                       <button
                         key={k}
                         type="button"
                         className={`voip-compact-key ${pressedKey === k ? 'is-pressed' : ''}`}
                         onClick={() => handleKeypadPress(k)}
                       >
-                        {k}
+                        <span>{k}</span>
+                        {sub ? <span className="voip-compact-key-sub">{sub}</span> : <span className="voip-compact-key-sub">&nbsp;</span>}
                       </button>
                     ))}
                   </div>
@@ -981,7 +1016,8 @@ export default function VoipCenter({
                           key={`${item.ext}-${idx}`}
                           type="button"
                           className="voip-compact-dirbtn"
-                          onClick={() => { handleTransfer(item.ext); setCompactSubPanel(''); }}
+                          onClick={() => setTransferInput(item.ext)}
+                          title={`Preencher ${item.name} (${item.ext})`}
                         >
                           <span className="truncate">{item.name}</span>
                           <span className="mono muted">{item.ext}</span>
@@ -1034,72 +1070,125 @@ export default function VoipCenter({
               );
             })()
           ) : (
-            <div className="voip-compact-card" style={{ gap: '0.6rem' }}>
-              <select
-                className="voip-select"
-                style={{ padding: '0.42rem 0.6rem', fontSize: '0.76rem' }}
-                value={effectiveAccId}
-                onChange={(e) => setSelectedAccId(e.target.value)}
-              >
-                {enabledAccounts.length === 0 && <option value="">Sem conta SIP ativa</option>}
-                {enabledAccounts.map((a) => (
-                  <option key={a.id} value={a.id}>{a.label} • {a.username}</option>
-                ))}
-              </select>
+            <>
+              <div className={`voip-compact-ready ${isDnd ? 'is-dnd' : ''}`}>
+                <span className="voip-compact-ready-dot" />
+                <span>{isDnd ? 'Não Perturbe ativo — chamadas desviadas' : 'Aguardando chamadas • F2 atende'}</span>
+              </div>
 
-              <div style={{ display: 'flex', gap: 6 }}>
-                <input
-                  className="voip-input mono"
-                  style={{ padding: '0.5rem 0.65rem', fontSize: '0.9rem' }}
-                  placeholder="Ramal ou número..."
-                  value={dialInput}
-                  onChange={(e) => setDialInput(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && dialInput.trim()) handleDialOut(); }}
-                />
-                <button
-                  type="button"
-                  className="voip-compact-hbtn"
-                  style={{ padding: '0 0.6rem' }}
-                  onClick={() => setDialInput((v) => v.slice(0, -1))}
-                  aria-label="Apagar"
+              <div className="voip-compact-card" style={{ gap: '0.55rem' }}>
+                <select
+                  className="voip-select"
+                  style={{ padding: '0.45rem 0.65rem', fontSize: '0.76rem' }}
+                  value={effectiveAccId}
+                  onChange={(e) => setSelectedAccId(e.target.value)}
                 >
-                  <Delete size={14} />
-                </button>
-              </div>
+                  {enabledAccounts.length === 0 && <option value="">Sem conta SIP ativa</option>}
+                  {enabledAccounts.map((a) => (
+                    <option key={a.id} value={a.id}>{a.label} • {a.username}</option>
+                  ))}
+                </select>
 
-              <div className="voip-compact-keypad">
-                {dtmfKeys.map((k) => (
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    ref={dialInputRef}
+                    className="voip-input mono"
+                    style={{ padding: '0.48rem 0.65rem', fontSize: '0.92rem' }}
+                    placeholder="Ramal ou número..."
+                    value={dialInput}
+                    onChange={(e) => setDialInput(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && dialInput.trim()) handleDialOut(); }}
+                  />
                   <button
-                    key={k}
                     type="button"
-                    className={`voip-compact-key ${pressedKey === k ? 'is-pressed' : ''}`}
-                    onClick={() => handleKeypadPress(k)}
+                    className="voip-compact-hbtn"
+                    style={{ padding: '0 0.62rem', height: 'auto' }}
+                    onClick={() => setDialInput((v) => v.slice(0, -1))}
+                    aria-label="Apagar"
                   >
-                    {k}
+                    <Delete size={14} />
                   </button>
-                ))}
-              </div>
+                </div>
 
-              <button type="button" className="voip-compact-answer" onClick={() => handleDialOut()}>
-                <Phone size={15} /> Ligar
-              </button>
-
-              {quickDirectory.length > 0 && (
-                <div className="voip-compact-dirgrid">
-                  {quickDirectory.slice(0, 6).map((item, idx) => (
+                <div className="voip-compact-keypad">
+                  {flatKeypad.map(([k, sub]) => (
                     <button
-                      key={`${item.ext}-${idx}`}
+                      key={k}
                       type="button"
-                      className="voip-compact-dirbtn"
-                      onClick={() => handleQuickDirClick(item)}
+                      className={`voip-compact-key ${pressedKey === k ? 'is-pressed' : ''}`}
+                      onClick={() => handleKeypadPress(k)}
                     >
-                      <span className="truncate">{item.name}</span>
-                      <span className="mono muted">{item.ext}</span>
+                      <span>{k}</span>
+                      {sub ? <span className="voip-compact-key-sub">{sub}</span> : <span className="voip-compact-key-sub">&nbsp;</span>}
                     </button>
                   ))}
                 </div>
+
+                <button type="button" className="voip-compact-answer" onClick={() => handleDialOut()}>
+                  <Phone size={15} /> Ligar
+                </button>
+              </div>
+
+              {quickDirectory.length > 0 && (
+                <div className="voip-compact-section">
+                  <div className="voip-compact-section-title">Atalhos rápidos</div>
+                  <div className="voip-compact-dirgrid">
+                    {quickDirectory.slice(0, 4).map((item, idx) => (
+                      <button
+                        key={`${item.ext}-${idx}`}
+                        type="button"
+                        className="voip-compact-dirbtn"
+                        onClick={() => handleQuickDirClick(item)}
+                        title={`Preencher ${item.name} (${item.ext}) no discador`}
+                      >
+                        <span className="truncate">{item.name}</span>
+                        <span className="mono muted">{item.ext}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
               )}
-            </div>
+
+              <div className="voip-compact-recent">
+                <div className="voip-compact-section-title" style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span>Últimas ligações</span>
+                  <button
+                    type="button"
+                    className="voip-compact-link"
+                    onClick={() => { setCompactMode(false); setSubTab('history'); loadHistory(); }}
+                  >
+                    Ver tudo
+                  </button>
+                </div>
+                {recentLogs.length === 0 ? (
+                  <div className="voip-compact-sub" style={{ padding: '0.2rem 0' }}>Nenhuma ligação registrada hoje.</div>
+                ) : (
+                  recentLogs.map((l) => {
+                    const isMissed = l.status !== 'answered' && l.status !== 'transferred';
+                    return (
+                      <div key={l.id} className="voip-compact-recent-row">
+                        <div style={{ minWidth: 0 }}>
+                          <div className="voip-compact-qname truncate">{l.condo_name || l.caller_id || 'Chamada'}</div>
+                          <div className="voip-compact-sub">
+                            R.{l.caller_id || '—'} • {l.via_ai ? 'IA • ' : ''}{isMissed ? 'Perdida' : fmtDuration(l.duration_seconds || 0)}
+                          </div>
+                        </div>
+                        {l.caller_id && (
+                          <button
+                            type="button"
+                            className="voip-compact-btn-sec"
+                            title="Retornar ligação"
+                            onClick={() => handleDialOut(l.caller_id)}
+                          >
+                            <Phone size={12} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </>
           )}
 
           {/* Fila Compacta (IA / Tocando / Espera) */}
@@ -1139,7 +1228,7 @@ export default function VoipCenter({
         <div className="voip-compact-mixer">
           <label className="voip-compact-slider">
             <div>
-              <span>Fone</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Volume2 size={12} /> Fone</span>
               <span className="mono">{Math.round((speakerVolume ?? 1) * 100)}%</span>
             </div>
             <input
@@ -1152,7 +1241,7 @@ export default function VoipCenter({
           </label>
           <label className="voip-compact-slider">
             <div>
-              <span>Mic</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Mic size={12} /> Mic</span>
               <span className="mono">{Math.round((micGain ?? 1) * 100)}%</span>
             </div>
             <input
@@ -1511,12 +1600,12 @@ export default function VoipCenter({
               </div>
             )}
 
-            {/* Diretório Rápido 1-Clique */}
+            {/* Diretório Rápido */}
             <div className="voip-panel">
               <div className="voip-panel-head">
                 <span className="voip-panel-title"><Phone size={13} /> Diretório Rápido</span>
                 <span style={{ fontSize: '0.69rem', color: 'var(--muted)' }}>
-                  {activeCall ? '1 clique: transfere' : '1 clique: disca'}
+                  {activeCall ? 'clique: preenche transf.' : 'clique: preenche discador'}
                 </span>
               </div>
               {quickDirectory.length === 0 ? (
@@ -1529,7 +1618,7 @@ export default function VoipCenter({
                       type="button"
                       className="voip-dir-btn"
                       onClick={() => handleQuickDirClick(item)}
-                      title={activeCall ? `Transferir para ${item.name} (${item.ext})` : `Discar para ${item.name} (${item.ext})`}
+                      title={activeCall ? `Preencher transferência para ${item.name} (${item.ext})` : `Preencher ${item.name} (${item.ext}) no discador`}
                     >
                       <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', width: '100%' }}>
                         {item.name}
@@ -1763,8 +1852,12 @@ export default function VoipCenter({
                                 key={idx}
                                 type="button"
                                 className="voip-contact-chip"
-                                onClick={() => ct.ext && handleDialOut(ct.ext)}
-                                title={`Discar para ${ct.role} ${ct.name} (${ct.ext})`}
+                                onClick={() => {
+                                  if (!ct.ext) return;
+                                  setTransferInput(ct.ext);
+                                  setShowTransferBox(true);
+                                }}
+                                title={`Preencher ${ct.role ? `${ct.role} ` : ''}${ct.name} (${ct.ext}) para consultar ou transferir`}
                               >
                                 <Phone size={11} />
                                 {ct.role ? `${ct.role}: ` : ''}{ct.name || ct.ext}{ct.ext ? ` (${ct.ext})` : ''}
@@ -1871,6 +1964,7 @@ export default function VoipCenter({
 
             <div className="voip-dial-display">
               <input
+                ref={dialInputRef}
                 type="text"
                 className="voip-input voip-dial-input"
                 placeholder="Ramal / nº..."
@@ -2034,7 +2128,7 @@ export default function VoipCenter({
           {/* Editor de Diretório Rápido */}
           <div className="voip-panel">
             <div className="voip-panel-head">
-              <span className="voip-panel-title"><Phone size={15} /> Diretório Rápido (1-Clique)</span>
+              <span className="voip-panel-title"><Phone size={15} /> Diretório Rápido</span>
               {role === 'admin' && (
                 <button
                   type="button"
@@ -2048,7 +2142,7 @@ export default function VoipCenter({
               )}
             </div>
             <div style={{ fontSize: '0.74rem', color: 'var(--muted)' }}>
-              Aparece fixo no Console: se o posto estiver livre, disca; se estiver em atendimento, transfere em 1 clique.
+              Aparece fixo no Console e no Modo Compacto: clique para preencher o ramal no discador (ou na transferência) e confirme em Ligar / Transferir.
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>

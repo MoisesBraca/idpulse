@@ -989,7 +989,8 @@
 .voip-compact-shell {
   width: 100%;
   max-width: 460px;
-  min-height: calc(100vh - 1.3rem);
+  height: calc(100vh - 1rem);
+  min-height: 540px;
   margin: 0 auto;
   background: linear-gradient(180deg, rgba(17, 22, 32, 0.98), rgba(11, 15, 23, 0.98));
   border: 1px solid rgba(148, 163, 184, 0.16);
@@ -998,6 +999,130 @@
   flex-direction: column;
   overflow: hidden;
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
+}
+
+.voip-compact-shell .voip-select:focus,
+.voip-compact-shell .voip-input:focus {
+  border-color: rgba(59, 130, 246, 0.6);
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.18);
+  outline: none;
+}
+
+.voip-compact-accounts {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 0.35rem;
+  overflow-x: auto;
+  padding: 0.42rem 0.7rem;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  background: rgba(15, 20, 30, 0.65);
+  scrollbar-width: none;
+}
+
+.voip-compact-accounts::-webkit-scrollbar {
+  display: none;
+}
+
+.voip-compact-accpill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  padding: 0.18rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  white-space: nowrap;
+  max-width: 170px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(24, 30, 42, 0.85);
+  color: var(--text);
+}
+
+.voip-compact-accdot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: #64748b;
+}
+
+.voip-compact-accpill.is-ok .voip-compact-accdot { background: #10b981; }
+.voip-compact-accpill.is-warn .voip-compact-accdot { background: #f59e0b; }
+.voip-compact-accpill.is-err .voip-compact-accdot { background: #ef4444; }
+
+.voip-compact-ready {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.45rem 0.68rem;
+  border-radius: 10px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  color: #6ee7b7;
+}
+
+.voip-compact-ready.is-dnd {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+}
+
+.voip-compact-ready-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.voip-compact-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.voip-compact-section-title {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.voip-compact-recent {
+  background: rgba(24, 30, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 12px;
+  padding: 0.55rem 0.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.voip-compact-recent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-top: 0.35rem;
+  border-top: 1px solid rgba(148, 163, 184, 0.08);
+}
+
+.voip-compact-recent-row:first-of-type {
+  border-top: none;
+  padding-top: 0;
+}
+
+.voip-compact-link {
+  background: transparent;
+  border: none;
+  color: #60a5fa;
+  font-size: 0.68rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
 }
 
 .voip-compact-header {
@@ -1260,15 +1385,28 @@
 }
 
 .voip-compact-key {
-  padding: 0.48rem 0;
-  border-radius: 8px;
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  background: rgba(24, 30, 42, 0.9);
+  padding: 0.36rem 0;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(24, 30, 42, 0.92);
   color: var(--text);
   font-family: monospace;
-  font-size: 0.92rem;
+  font-size: 0.94rem;
   font-weight: 700;
   cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.05;
+}
+
+.voip-compact-key-sub {
+  font-family: sans-serif;
+  font-size: 0.56rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin-top: 2px;
 }
 
 .voip-compact-key.is-pressed,

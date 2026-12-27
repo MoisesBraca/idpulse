@@ -427,7 +427,7 @@ if (gotLock) {
       if (bounds.width > 460) {
         voipNormalBounds = { width: bounds.width, height: bounds.height };
       }
-      voipWindow.setSize(390, 670, true);
+      voipWindow.setSize(380, 660, true);
     } else {
       voipWindow.setSize(
         Math.max(760, voipNormalBounds.width || 1040),
