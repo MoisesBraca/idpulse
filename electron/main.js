@@ -6,6 +6,7 @@ const crypto = require("crypto");
 
 let mainWindow = null;
 let voipWindow = null;
+let voipNormalBounds = { width: 1040, height: 680 };
 let tray = null;
 let isQuitting = false;
 let serverModule = null;
@@ -419,6 +420,28 @@ if (gotLock) {
     }
   });
 
+  ipcMain.on("voip-set-compact", (_event, enabled) => {
+    if (!voipWindow || voipWindow.isDestroyed()) return;
+    if (enabled) {
+      const bounds = voipWindow.getBounds();
+      if (bounds.width > 460) {
+        voipNormalBounds = { width: bounds.width, height: bounds.height };
+      }
+      voipWindow.setSize(390, 670, true);
+    } else {
+      voipWindow.setSize(
+        Math.max(760, voipNormalBounds.width || 1040),
+        Math.max(580, voipNormalBounds.height || 680),
+        true
+      );
+    }
+  });
+
+  ipcMain.on("voip-set-always-on-top", (_event, enabled) => {
+    if (!voipWindow || voipWindow.isDestroyed()) return;
+    voipWindow.setAlwaysOnTop(Boolean(enabled), "floating");
+  });
+
   ipcMain.on("open-voip-window", () => {
     if (voipWindow && !voipWindow.isDestroyed()) {
       if (voipWindow.isMinimized()) voipWindow.restore();
@@ -430,7 +453,7 @@ if (gotLock) {
     voipWindow = new BrowserWindow({
       width: 1040,
       height: 680,
-      minWidth: 380,
+      minWidth: 340,
       minHeight: 500,
       title: "ID Pulse — Central de Atendimento VoIP",
       icon: fs.existsSync(iconPath) ? iconPath : undefined,

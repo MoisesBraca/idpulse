@@ -3,7 +3,7 @@ import {
   Phone, PhoneIncoming, PhoneOff, Mic, MicOff, Pause, Play,
   ArrowRightLeft, Settings, History, Plus, Trash2, Volume2, Video, Delete,
   Headphones, Radio, CheckCircle2, Clock, Bot, Zap, FileText, Upload,
-  ClipboardList, Wifi,
+  ClipboardList, Wifi, Minimize2, Maximize2, Pin, DoorOpen, Grid3x3,
 } from 'lucide-react';
 import api from '../api/client';
 
@@ -129,6 +129,17 @@ export default function VoipCenter({
   const [rtspConnected, setRtspConnected] = useState(false);
   const [rtspMode, setRtspMode] = useState('webrtc'); // webrtc | mjpeg
   const [videoOrientation, setVideoOrientation] = useState('portrait');
+  const isStandaloneVoipWin = typeof window !== 'undefined' && window.location.search.includes('window=voip');
+  const [compactMode, setCompactMode] = useState(() => {
+    try { return localStorage.getItem('idpulse_voip_compact') === 'true'; } catch { return false; }
+  });
+  const [pinnedOnTop, setPinnedOnTop] = useState(() => {
+    try { return localStorage.getItem('idpulse_voip_pinned') === 'true'; } catch { return false; }
+  });
+  const [compactSubPanel, setCompactSubPanel] = useState(''); // '' | 'dtmf' | 'transfer'
+  const [dtmfLog, setDtmfLog] = useState('');
+  const [doorConfirm, setDoorConfirm] = useState({ callId: null, step: 0 });
+  const [doorOpening, setDoorOpening] = useState(false);
 
   const accounts = voipState?.accounts || [];
   const calls = voipState?.calls || [];
@@ -156,6 +167,20 @@ export default function VoipCenter({
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    try { localStorage.setItem('idpulse_voip_compact', compactMode ? 'true' : 'false'); } catch { /* ignora */ }
+    if (isStandaloneVoipWin) {
+      window.idpulse?.setVoipCompact?.(compactMode);
+    }
+  }, [compactMode, isStandaloneVoipWin]);
+
+  useEffect(() => {
+    try { localStorage.setItem('idpulse_voip_pinned', pinnedOnTop ? 'true' : 'false'); } catch { /* ignora */ }
+    if (isStandaloneVoipWin) {
+      window.idpulse?.setVoipAlwaysOnTop?.(pinnedOnTop);
+    }
+  }, [pinnedOnTop, isStandaloneVoipWin]);
 
   // Limpeza do áudio de prévia ao desmontar
   useEffect(() => {
@@ -374,11 +399,35 @@ export default function VoipCenter({
     setPressedKey(key);
     setTimeout(() => setPressedKey((cur) => (cur === key ? '' : cur)), 140);
     if (activeCall && activeCall.state === 'active') {
+      setDtmfLog((prev) => (prev + key).slice(-12));
       callAction(`/voip/calls/${encodeURIComponent(activeCall.callId)}/dtmf`, { digit: key });
     } else {
       setDialInput((prev) => (prev + key).slice(0, 32));
     }
   }, [activeCall, callAction]);
+
+  const activeDoorStep = activeCall && doorConfirm.callId === activeCall.callId ? doorConfirm.step : 0;
+  const canOpenDoor = role === 'admin' || role === 'operator';
+  const handleOpenActiveDoor = useCallback(async () => {
+    if (!activeCall?.deviceId || !canOpenDoor) return;
+    if (activeDoorStep === 0) {
+      setDoorConfirm({ callId: activeCall.callId, step: 1 });
+      return;
+    }
+    setDoorOpening(true);
+    try {
+      await api.post(`/devices/${activeCall.deviceId}/open-door`, {
+        reason: 'Acionamento via Central VoIP Compacta',
+      });
+      setDoorConfirm({ callId: null, step: 0 });
+      addToast?.('success', `Porta liberada em ${activeCall.condoName || activeCall.deviceName}!`);
+    } catch (err) {
+      setDoorConfirm({ callId: null, step: 0 });
+      addToast?.('error', err.response?.data?.error || 'Não foi possível abrir a porta.');
+    } finally {
+      setDoorOpening(false);
+    }
+  }, [activeCall, canOpenDoor, activeDoorStep, addToast]);
 
   const handleDialOut = useCallback((targetOverride = '', accOverride = '') => {
     const num = (targetOverride || dialInput).trim();
@@ -702,6 +751,423 @@ export default function VoipCenter({
   const metrics = historyData.metrics || {};
   const totalAnsweredBi = Math.max(1, Number(metrics.answered) || 0);
 
+  if (compactMode) {
+    const otherQueue = [
+      ...aiHeldCalls.map((c) => ({ ...c, _qType: 'ai' })),
+      ...ringingCalls.filter((c) => c.callId !== activeCall?.callId).map((c) => ({ ...c, _qType: 'ringing' })),
+      ...heldCalls.filter((c) => c.callId !== activeCall?.callId).map((c) => ({ ...c, _qType: 'held' })),
+    ];
+    const opStatus = voipState?.operatorStatus || 'available';
+    const isDnd = opStatus === 'dnd';
+    const dtmfKeys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'];
+    const canCompleteAttended = activeCall && activeCall.state === 'active' && heldCalls.length > 0;
+
+    return (
+      <div className="voip-compact-shell">
+        {/* Topbar Compacta */}
+        <div className="voip-compact-header">
+          <div className="voip-compact-brand">
+            <span className={`voip-dot ${wsConnected && registeredCount > 0 ? 'voip-dot-live' : ''}`} style={!(wsConnected && registeredCount > 0) ? { background: '#ef4444' } : undefined} />
+            <span className="voip-compact-title">ID Pulse • VoIP</span>
+            <span className={`voip-pill ${registeredCount > 0 ? 'voip-pill-ok' : 'voip-pill-err'}`} style={{ padding: '0.15rem 0.42rem', fontSize: '0.68rem' }}>
+              {registeredCount}/{accounts.length}
+            </span>
+          </div>
+          <div className="voip-compact-hbtns">
+            <button
+              type="button"
+              className={`voip-compact-hbtn ${aiConfig.enabled ? 'is-pri' : ''}`}
+              onClick={handleToggleAiHeader}
+              title="Pré-atendimento IA"
+            >
+              IA
+            </button>
+            <button
+              type="button"
+              className={`voip-compact-hbtn ${isDnd ? 'is-err' : ''}`}
+              onClick={() => callAction('/voip/operator-status', { status: isDnd ? 'available' : 'dnd' }, isDnd ? 'DND desativado' : 'DND ativado')}
+              title="Não Perturbe (DND)"
+            >
+              DND
+            </button>
+            {isStandaloneVoipWin && window.idpulse?.setVoipAlwaysOnTop && (
+              <button
+                type="button"
+                className={`voip-compact-hbtn ${pinnedOnTop ? 'is-ok' : ''}`}
+                onClick={() => setPinnedOnTop((v) => !v)}
+                title={pinnedOnTop ? 'Soltar janela do topo' : 'Fixar Sempre no Topo'}
+                aria-label="Sempre no Topo"
+              >
+                <Pin size={13} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="voip-compact-hbtn"
+              onClick={() => setCompactMode(false)}
+              title="Expandir para Modo Completo"
+              aria-label="Expandir"
+            >
+              <Maximize2 size={13} />
+            </button>
+          </div>
+        </div>
+
+        {/* Corpo Compacto */}
+        <div className="voip-compact-body">
+          {activeCall ? (
+            <>
+              <div className="voip-compact-card">
+                <div className="voip-compact-callhead">
+                  <div style={{ minWidth: 0 }}>
+                    <div className="voip-compact-condo">{activeCall.condoName || 'Atendimento VoIP'}</div>
+                    <div className="voip-compact-sub">{activeCall.deviceName || 'Ramal'} • R.{activeCall.callerId}</div>
+                  </div>
+                  <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                    <div className={`voip-compact-timer ${activeCall.state === 'held' ? 'is-warn' : ''}`}>
+                      {fmtDuration((nowMs - (activeCall.answerMs || activeCall.waitStartMs || nowMs)) / 1000)}
+                    </div>
+                    <div className="voip-compact-rtp">
+                      {activeCall.state === 'held'
+                        ? 'EM ESPERA'
+                        : `${activeCall.rtpJitterMs || 0}ms • ${activeCall.rtpLossPct || 0}%`}
+                    </div>
+                  </div>
+                </div>
+
+                {instructionLines.length > 0 && (
+                  <div className="voip-compact-note">
+                    {instructionLines.slice(0, 2).join(' • ')}
+                  </div>
+                )}
+
+                {activeCall.hasRtsp && activeCall.deviceId && (
+                  !hideVideo ? (
+                    <div className="voip-compact-video">
+                      {rtspMode === 'mjpeg' ? (
+                        <img
+                          src={`/api/rtsp/stream/${activeCall.deviceId}?format=mjpeg&token=${encodeURIComponent(token)}`}
+                          alt={activeCall.deviceName}
+                          onError={() => setRtspFailed(true)}
+                        />
+                      ) : (
+                        <video ref={videoRef} autoPlay playsInline muted />
+                      )}
+                      <span className="voip-video-badge"><span className="voip-dot voip-dot-live" /> AO VIVO</span>
+                      <button type="button" className="voip-video-hide-btn" onClick={() => setHideVideo(true)}>Ocultar</button>
+                    </div>
+                  ) : (
+                    <button type="button" className="voip-compact-showvid" onClick={() => { setRtspFailed(false); setHideVideo(false); }}>
+                      <Video size={13} /> Mostrar câmera RTSP
+                    </button>
+                  )
+                )}
+
+                {activeCall.deviceId && canOpenDoor && (
+                  <button
+                    type="button"
+                    disabled={doorOpening}
+                    onClick={handleOpenActiveDoor}
+                    className={`voip-compact-door ${activeDoorStep === 1 ? 'is-confirm' : ''}`}
+                  >
+                    <DoorOpen size={15} />
+                    {doorOpening
+                      ? 'Acionando...'
+                      : activeDoorStep === 1
+                        ? 'Confirmar Abertura (2ª etapa)'
+                        : 'Abrir Porta / Portão'}
+                  </button>
+                )}
+              </div>
+
+              {/* Barra de 5 ações rápidas */}
+              <div className="voip-compact-actions">
+                <button
+                  type="button"
+                  className={`voip-compact-act ${activeCall.muted ? 'is-err' : ''}`}
+                  onClick={handleToggleMute}
+                >
+                  {activeCall.muted ? <MicOff size={15} /> : <Mic size={15} />}
+                  <span>{activeCall.muted ? 'Mudo' : 'Mic'}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`voip-compact-act ${activeCall.state === 'held' ? 'is-warn' : ''}`}
+                  onClick={() => (activeCall.state === 'held' ? handleResume(activeCall.callId) : handleHold(activeCall.callId))}
+                >
+                  {activeCall.state === 'held' ? <Play size={15} /> : <Pause size={15} />}
+                  <span>{activeCall.state === 'held' ? 'Voltar' : 'Espera'}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`voip-compact-act ${compactSubPanel === 'dtmf' ? 'is-pri' : ''}`}
+                  onClick={() => setCompactSubPanel((p) => (p === 'dtmf' ? '' : 'dtmf'))}
+                >
+                  <Grid3x3 size={15} />
+                  <span>DTMF</span>
+                </button>
+                <button
+                  type="button"
+                  className={`voip-compact-act ${compactSubPanel === 'transfer' ? 'is-pri' : ''}`}
+                  onClick={() => setCompactSubPanel((p) => (p === 'transfer' ? '' : 'transfer'))}
+                >
+                  <ArrowRightLeft size={15} />
+                  <span>Transf.</span>
+                </button>
+                <button
+                  type="button"
+                  className="voip-compact-act is-err"
+                  onClick={() => handleHangup(activeCall.callId)}
+                >
+                  <PhoneOff size={15} />
+                  <span>Desligar</span>
+                </button>
+              </div>
+
+              {canCompleteAttended && (
+                <button
+                  type="button"
+                  className="voip-compact-door"
+                  style={{ background: '#10b981', color: '#06120d' }}
+                  onClick={() => handleCompleteAttendedTransfer(heldCalls[0].callId, activeCall.callId)}
+                >
+                  <ArrowRightLeft size={14} /> Concluir Transf. Assistida ({heldCalls[0].condoName} → {activeCall.callerId})
+                </button>
+              )}
+
+              {compactSubPanel === 'dtmf' && (
+                <div className="voip-compact-subpanel">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem' }}>
+                    <strong>Teclado DTMF</strong>
+                    <span className="mono" style={{ color: 'var(--primary)' }}>{dtmfLog || '—'}</span>
+                  </div>
+                  <div className="voip-compact-keypad">
+                    {dtmfKeys.map((k) => (
+                      <button
+                        key={k}
+                        type="button"
+                        className={`voip-compact-key ${pressedKey === k ? 'is-pressed' : ''}`}
+                        onClick={() => handleKeypadPress(k)}
+                      >
+                        {k}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {compactSubPanel === 'transfer' && (
+                <div className="voip-compact-subpanel">
+                  <div style={{ fontSize: '0.72rem', fontWeight: 700 }}>Transferência Rápida</div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      className="voip-input"
+                      style={{ padding: '0.4rem 0.55rem', fontSize: '0.76rem' }}
+                      placeholder="Ramal destino..."
+                      value={transferInput}
+                      onChange={(e) => setTransferInput(e.target.value)}
+                    />
+                    <button type="button" className="voip-compact-btn-pri" onClick={() => { handleTransfer(); setCompactSubPanel(''); }}>
+                      Cega
+                    </button>
+                    <button type="button" className="voip-compact-btn-sec" onClick={() => { handleConsultTransfer(); setCompactSubPanel(''); }}>
+                      Cons.
+                    </button>
+                  </div>
+                  {quickDirectory.length > 0 && (
+                    <div className="voip-compact-dirgrid">
+                      {quickDirectory.slice(0, 6).map((item, idx) => (
+                        <button
+                          key={`${item.ext}-${idx}`}
+                          type="button"
+                          className="voip-compact-dirbtn"
+                          onClick={() => { handleTransfer(item.ext); setCompactSubPanel(''); }}
+                        >
+                          <span className="truncate">{item.name}</span>
+                          <span className="mono muted">{item.ext}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Tabulação 1-clique */}
+              <div className="voip-compact-disp">
+                {DISPOSITIONS.slice(0, 4).map((d) => (
+                  <button
+                    key={d.id}
+                    type="button"
+                    className={`voip-compact-dispbtn ${activeCall.disposition === d.id ? 'is-selected' : ''}`}
+                    onClick={() => handleSetDisposition(d.id)}
+                  >
+                    {d.label.split(' ')[0]}
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : ringingCalls.length > 0 ? (
+            (() => {
+              const rc = ringingCalls[0];
+              const waitSec = Math.max(0, (nowMs - (rc.waitStartMs || nowMs)) / 1000);
+              const sla = getSlaInfo(waitSec);
+              return (
+                <div className="voip-compact-ringcard">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span className="voip-pill voip-pill-ok">Chamada Recebida</span>
+                    <span className={`voip-pill ${sla.pill}`}>{fmtDuration(waitSec)} • {sla.label}</span>
+                  </div>
+                  <div style={{ textAlign: 'center', padding: '0.75rem 0' }}>
+                    <div className="voip-compact-condo" style={{ fontSize: '1.05rem' }}>{rc.condoName || 'Chamada SIP'}</div>
+                    <div className="voip-compact-sub">{rc.deviceName || 'Ramal'} • R.{rc.callerId}</div>
+                    <div style={{ fontSize: '0.7rem', color: 'var(--primary)', fontFamily: 'monospace', marginTop: 4 }}>{rc.accountLabel}</div>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                    <button type="button" className="voip-compact-answer" onClick={() => handleAnswer(rc.callId)}>
+                      <Phone size={15} /> Atender (F2)
+                    </button>
+                    <button type="button" className="voip-compact-reject" onClick={() => handleReject(rc.callId)}>
+                      <PhoneOff size={15} /> Desviar
+                    </button>
+                  </div>
+                </div>
+              );
+            })()
+          ) : (
+            <div className="voip-compact-card" style={{ gap: '0.6rem' }}>
+              <select
+                className="voip-select"
+                style={{ padding: '0.42rem 0.6rem', fontSize: '0.76rem' }}
+                value={effectiveAccId}
+                onChange={(e) => setSelectedAccId(e.target.value)}
+              >
+                {enabledAccounts.length === 0 && <option value="">Sem conta SIP ativa</option>}
+                {enabledAccounts.map((a) => (
+                  <option key={a.id} value={a.id}>{a.label} • {a.username}</option>
+                ))}
+              </select>
+
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input
+                  className="voip-input mono"
+                  style={{ padding: '0.5rem 0.65rem', fontSize: '0.9rem' }}
+                  placeholder="Ramal ou número..."
+                  value={dialInput}
+                  onChange={(e) => setDialInput(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && dialInput.trim()) handleDialOut(); }}
+                />
+                <button
+                  type="button"
+                  className="voip-compact-hbtn"
+                  style={{ padding: '0 0.6rem' }}
+                  onClick={() => setDialInput((v) => v.slice(0, -1))}
+                  aria-label="Apagar"
+                >
+                  <Delete size={14} />
+                </button>
+              </div>
+
+              <div className="voip-compact-keypad">
+                {dtmfKeys.map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    className={`voip-compact-key ${pressedKey === k ? 'is-pressed' : ''}`}
+                    onClick={() => handleKeypadPress(k)}
+                  >
+                    {k}
+                  </button>
+                ))}
+              </div>
+
+              <button type="button" className="voip-compact-answer" onClick={() => handleDialOut()}>
+                <Phone size={15} /> Ligar
+              </button>
+
+              {quickDirectory.length > 0 && (
+                <div className="voip-compact-dirgrid">
+                  {quickDirectory.slice(0, 6).map((item, idx) => (
+                    <button
+                      key={`${item.ext}-${idx}`}
+                      type="button"
+                      className="voip-compact-dirbtn"
+                      onClick={() => handleQuickDirClick(item)}
+                    >
+                      <span className="truncate">{item.name}</span>
+                      <span className="mono muted">{item.ext}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Fila Compacta (IA / Tocando / Espera) */}
+          {otherQueue.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {otherQueue.slice(0, 4).map((q) => (
+                <div key={q.callId} className={`voip-compact-queueitem ${q._qType === 'ai' ? 'is-ai' : q._qType === 'ringing' ? 'is-ring' : ''}`}>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                      <span className={`voip-pill ${q._qType === 'ai' ? 'voip-pill-ok' : q._qType === 'ringing' ? 'voip-pill-err' : 'voip-pill-warn'}`} style={{ padding: '0.1rem 0.35rem', fontSize: '0.65rem' }}>
+                        {q._qType === 'ai' ? 'IA' : q._qType === 'ringing' ? 'TOCANDO' : 'ESPERA'}
+                      </span>
+                      <span className="voip-compact-qname truncate">{q.condoName || 'Chamada'}</span>
+                    </div>
+                    <div className="voip-compact-sub">
+                      {q.deviceName || `R.${q.callerId}`} • {fmtDuration((nowMs - (q.waitStartMs || nowMs)) / 1000)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="voip-compact-btn-pri"
+                    onClick={() => {
+                      if (q._qType === 'ai') handleAssumeAi(q.callId);
+                      else if (q._qType === 'ringing') handleAnswer(q.callId);
+                      else handleResume(q.callId);
+                    }}
+                  >
+                    {q._qType === 'ai' ? 'Assumir' : q._qType === 'ringing' ? 'Atender' : 'Retomar'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Rodapé Mini-Mixer sempre visível */}
+        <div className="voip-compact-mixer">
+          <label className="voip-compact-slider">
+            <div>
+              <span>Fone</span>
+              <span className="mono">{Math.round((speakerVolume ?? 1) * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="150"
+              value={Math.round((speakerVolume ?? 1) * 100)}
+              onChange={(e) => updateSpeakerVolume?.(Number(e.target.value) / 100)}
+            />
+          </label>
+          <label className="voip-compact-slider">
+            <div>
+              <span>Mic</span>
+              <span className="mono">{Math.round((micGain ?? 1) * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="200"
+              value={Math.round((micGain ?? 1) * 100)}
+              onChange={(e) => updateMicGain?.(Number(e.target.value) / 100)}
+            />
+          </label>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="voip-shell">
       {/* Topbar NOC */}
@@ -722,6 +1188,15 @@ export default function VoipCenter({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="voip-toggle-pill"
+              onClick={() => setCompactMode(true)}
+              title="Alternar para Modo Compacto lateral (380×640)"
+            >
+              <Minimize2 size={13} /> Compacto
+            </button>
+
             <button
               type="button"
               className={`voip-toggle-pill ${aiConfig.enabled ? 'is-ai-on' : ''}`}
