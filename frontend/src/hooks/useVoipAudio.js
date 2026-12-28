@@ -78,14 +78,22 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
       setStandaloneActiveElsewhere(Date.now() - ts < 5000);
     };
     check();
+    window.addEventListener('storage', check);
     const id = setInterval(check, 2000);
-    return () => clearInterval(id);
+    return () => {
+      window.removeEventListener('storage', check);
+      clearInterval(id);
+    };
   }, [enabled, isStandalone]);
 
   const audioOwnedHere = isStandalone || !standaloneActiveElsewhere;
 
   useEffect(() => {
+    const prevId = activeCallRef.current?.callId;
     activeCallRef.current = activeCall;
+    if (prevId !== activeCall?.callId) {
+      nextPlayTimeRef.current = 0;
+    }
   }, [activeCall]);
 
   const refreshAudioDevices = useCallback(async () => {
@@ -313,12 +321,17 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
           // Envia pacotes exatos de 160 amostras (20ms @ 8kHz = 320 bytes)
           while (pcmQueueRef.current.length >= 160) {
             const chunk = new Int16Array(pcmQueueRef.current.splice(0, 160));
-            ws.send(chunk.buffer);
+            if (ws.bufferedAmount <= 65536) {
+              ws.send(chunk.buffer);
+            }
           }
         };
 
+        const silentGain = ctx.createGain();
+        silentGain.gain.value = 0;
         source.connect(processor);
-        processor.connect(ctx.destination);
+        processor.connect(silentGain);
+        silentGain.connect(ctx.destination);
       } catch {
         // sem permissão ou microfone indisponível
       }
@@ -427,6 +440,17 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
       stopAllRingAudio();
     };
   }, [isRinging, inActiveCall, ringerId, speakerId, playToneBurst, stopAllRingAudio]);
+
+  useEffect(() => {
+    return () => {
+      stopAllRingAudio();
+      if (playCtxRef.current) {
+        try { playCtxRef.current.close(); } catch { /* ignora */ }
+        playCtxRef.current = null;
+        playGainRef.current = null;
+      }
+    };
+  }, [stopAllRingAudio]);
 
   const testRinger = useCallback(() => {
     playToneBurst(440, 480, 0.35, 0.14, ringerId || speakerId);

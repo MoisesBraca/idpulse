@@ -339,6 +339,9 @@ const REG_WATCHDOG_MAX_MISSES = 2;
 const RECOVERY_BACKOFF_MS = [3000, 5000, 8000, 12000];
 const DEFAULT_RING_TIMEOUT_MS = 50 * 1000;
 const DEFAULT_RTP_INACTIVITY_MS = 35 * 1000;
+const DEFAULT_DIAL_TIMEOUT_MS = 45 * 1000;
+const DEFAULT_OK_RETRANSMIT_MS = [500, 1000, 2000, 4000];
+const WS_AUDIO_BACKPRESSURE_BYTES = 65536;
 
 function normalizeCallerKey(val) {
   return String(val || "").replace(/[^0-9a-zA-Z]/g, "").toLowerCase();
@@ -417,6 +420,8 @@ class VoipEngine extends EventEmitter {
     this.cancelledPendingInvites = new Set(); // CANCEL que chegou durante lookup assíncrono
     this.ringTimeoutMs = DEFAULT_RING_TIMEOUT_MS;
     this.rtpInactivityMs = DEFAULT_RTP_INACTIVITY_MS;
+    this.dialTimeoutMs = DEFAULT_DIAL_TIMEOUT_MS;
+    this.okRetransmitDelaysMs = DEFAULT_OK_RETRANSMIT_MS;
 
     // Automação: Pré-atendimento IA, Auto-Atender & Diretório Rápido
     this.aiConfig = {
@@ -577,7 +582,56 @@ class VoipEngine extends EventEmitter {
       clearInterval(call.rtpWatchdogTimer);
       call.rtpWatchdogTimer = null;
     }
+    if (call.okRetransmitTimer) {
+      clearTimeout(call.okRetransmitTimer);
+      call.okRetransmitTimer = null;
+    }
+    if (call.dialTimeoutTimer) {
+      clearTimeout(call.dialTimeoutTimer);
+      call.dialTimeoutTimer = null;
+    }
     call.aiScheduledAtMs = null;
+  }
+
+  _prunePendingAuth(rt) {
+    if (!rt?.pendingAuth) return;
+    const now = Date.now();
+    for (const [k, v] of rt.pendingAuth.entries()) {
+      if (now - (v?.ts || 0) > 60000) {
+        rt.pendingAuth.delete(k);
+      }
+    }
+  }
+
+  _start200OkRetransmit(rt, call, sdp) {
+    if (!rt || rt.cfg.transport === "TCP" || !call || !call.inviteMsg) return;
+    if (call.okRetransmitTimer) {
+      clearTimeout(call.okRetransmitTimer);
+      call.okRetransmitTimer = null;
+    }
+    call.ackReceived = false;
+    const delays = Array.isArray(this.okRetransmitDelaysMs) ? this.okRetransmitDelaysMs : DEFAULT_OK_RETRANSMIT_MS;
+    let idx = 0;
+    const scheduleNext = () => {
+      if (idx >= delays.length) return;
+      const waitMs = delays[idx++];
+      call.okRetransmitTimer = setTimeout(() => {
+        call.okRetransmitTimer = null;
+        if (
+          !this.calls.has(call.callId) ||
+          call.ackReceived ||
+          (call.state !== "active" && call.state !== "ai_held") ||
+          rt.stopping ||
+          !this._hasTransport(rt)
+        ) {
+          return;
+        }
+        this._sendSimpleResponse(rt, call.inviteMsg, 200, "OK", sdp, call.localTag);
+        scheduleNext();
+      }, waitMs);
+      if (call.okRetransmitTimer.unref) call.okRetransmitTimer.unref();
+    };
+    scheduleNext();
   }
 
   _dismissCallSilently(call, { sendStatusCode = 0, sendReason = "" } = {}) {
@@ -1189,7 +1243,8 @@ class VoipEngine extends EventEmitter {
     if (authHeader) lines.push(authHeader);
     lines.push("Content-Length: 0", "", "");
 
-    rt.pendingAuth.set(cseq, { method: "REGISTER", uri, expires, retryCount: authHeader ? 1 : 0 });
+    this._prunePendingAuth(rt);
+    rt.pendingAuth.set(cseq, { method: "REGISTER", uri, expires, retryCount: authHeader ? 1 : 0, ts: Date.now() });
     this._sendRaw(rt, lines.join("\r\n"));
 
     // Watchdog rápido com histerese (4s, 2 tentativas = 8s antes de recriar socket + STUN)
@@ -1351,6 +1406,10 @@ class VoipEngine extends EventEmitter {
         }
         this._sendAck(rt, call);
         if (call.state === "dialing") {
+          if (call.dialTimeoutTimer) {
+            clearTimeout(call.dialTimeoutTimer);
+            call.dialTimeoutTimer = null;
+          }
           call.state = "active";
           call.answerStartMs = Date.now();
           this.activeCallId = call.callId;
@@ -1507,6 +1566,10 @@ class VoipEngine extends EventEmitter {
         aiPacerTimer: null,
         ringTimeoutTimer: null,
         rtpWatchdogTimer: null,
+        okRetransmitTimer: null,
+        dialTimeoutTimer: null,
+        ackReceived: false,
+        _answering: false,
         waitStartMs: Date.now(),
         answerStartMs: null,
       };
@@ -1530,6 +1593,14 @@ class VoipEngine extends EventEmitter {
     }
 
     if (msg.method === "ACK") {
+      const call = this.calls.get(msg.callId);
+      if (call) {
+        call.ackReceived = true;
+        if (call.okRetransmitTimer) {
+          clearTimeout(call.okRetransmitTimer);
+          call.okRetransmitTimer = null;
+        }
+      }
       return;
     }
 
@@ -1603,13 +1674,18 @@ class VoipEngine extends EventEmitter {
     sock.on("error", () => {});
     sock.on("message", (pkt, rinfo) => {
       if (pkt.length <= 12) return;
-      // Symmetric RTP: se o servidor/SBC responder de outra porta, atualiza automaticamente
-      if (rinfo.address && rinfo.port && (!call.remoteRtpPort || call.remoteRtpIp !== rinfo.address)) {
+      if ((pkt[0] & 0xc0) !== 0x80) return; // exige RTP v2
+      const pt = pkt[1] & 0x7f;
+      if (pt !== 0 && pt !== 8) return; // ignora DTMF/keepalive
+      // Symmetric RTP: atualiza se IP OU porta mudarem (ex.: após Hold/Resume no mesmo SBC)
+      if (
+        rinfo.address &&
+        rinfo.port &&
+        (!call.remoteRtpPort || call.remoteRtpIp !== rinfo.address || call.remoteRtpPort !== rinfo.port)
+      ) {
         call.remoteRtpIp = rinfo.address;
         call.remoteRtpPort = rinfo.port;
       }
-      const pt = pkt[1] & 0x7f;
-      if (pt !== 0 && pt !== 8) return; // ignora DTMF/keepalive
 
       // Telemetria RTP custo-zero (perda % + jitter ms pelo cabeçalho RTP de 12 bytes)
       const seq = pkt.readUInt16BE(2);
@@ -1643,7 +1719,7 @@ class VoipEngine extends EventEmitter {
       const payload = pkt.subarray(headerLen);
       const pcm = g711ToPcm16(payload, pt);
       for (const ws of this.audioClients) {
-        if (ws.readyState === 1) {
+        if (ws.readyState === 1 && (ws.bufferedAmount || 0) <= WS_AUDIO_BACKPRESSURE_BYTES) {
           try {
             ws.send(pcm);
           } catch { /* ignora */ }
@@ -1677,7 +1753,9 @@ class VoipEngine extends EventEmitter {
     call.rtpTs = (call.rtpTs + g711.length) >>> 0;
 
     const pkt = Buffer.concat([header, g711]);
-    call.rtpSocket.send(pkt, call.remoteRtpPort, call.remoteRtpIp);
+    try {
+      call.rtpSocket.send(pkt, call.remoteRtpPort, call.remoteRtpIp, () => {});
+    } catch { /* ignora socket encerrado */ }
   }
 
   // ==========================================================================
@@ -1685,19 +1763,25 @@ class VoipEngine extends EventEmitter {
   // ==========================================================================
   async answerCallByAi(callId) {
     const call = this.calls.get(callId);
-    if (!call || call.state !== "ringing") return this.getSnapshot();
+    if (!call || call.state !== "ringing" || call._answering) return this.getSnapshot();
     const rt = this.accounts.get(call.accountId);
     if (!this._hasTransport(rt)) return this.getSnapshot();
 
-    this._clearCallTimers(call);
-    await this._openRtpSocket(call);
-    const sdp = buildSdp({
-      localIp: this._advIp(rt),
-      rtpPort: call.rtpPort,
-      direction: "sendrecv",
-      payloadType: call.payloadType,
-    });
-    this._sendSimpleResponse(rt, call.inviteMsg, 200, "OK", sdp, call.localTag);
+    call._answering = true;
+    try {
+      this._clearCallTimers(call);
+      await this._openRtpSocket(call);
+      const sdp = buildSdp({
+        localIp: this._advIp(rt),
+        rtpPort: call.rtpPort,
+        direction: "sendrecv",
+        payloadType: call.payloadType,
+      });
+      this._sendSimpleResponse(rt, call.inviteMsg, 200, "OK", sdp, call.localTag);
+      this._start200OkRetransmit(rt, call, sdp);
+    } finally {
+      call._answering = false;
+    }
 
     call.state = "ai_held";
     call.handledByAi = true;
@@ -1762,36 +1846,43 @@ class VoipEngine extends EventEmitter {
     if (!call || (call.state !== "ringing" && call.state !== "ai_held")) {
       throw new Error("Chamada não está tocando.");
     }
+    if (call._answering) return this.getSnapshot();
     const rt = this.accounts.get(call.accountId);
     if (!this._hasTransport(rt)) throw new Error("Conta SIP desconectada.");
 
-    const wasAiHeld = call.state === "ai_held";
-    this._clearCallTimers(call);
+    call._answering = true;
+    try {
+      const wasAiHeld = call.state === "ai_held";
+      this._clearCallTimers(call);
 
-    // Se já há outra chamada ativa, coloca ela em espera automaticamente (multi-linha!)
-    if (this.activeCallId && this.activeCallId !== callId) {
-      await this.holdCall(this.activeCallId).catch(() => {});
+      // Se já há outra chamada ativa, coloca ela em espera automaticamente (multi-linha!)
+      if (this.activeCallId && this.activeCallId !== callId) {
+        await this.holdCall(this.activeCallId).catch(() => {});
+      }
+
+      if (!wasAiHeld) {
+        await this._openRtpSocket(call);
+        const sdp = buildSdp({
+          localIp: this._advIp(rt),
+          rtpPort: call.rtpPort,
+          direction: "sendrecv",
+          payloadType: call.payloadType,
+        });
+        this._sendSimpleResponse(rt, call.inviteMsg, 200, "OK", sdp, call.localTag);
+        this._start200OkRetransmit(rt, call, sdp);
+      }
+
+      call.state = "active";
+      call.aiPhase = null;
+      call.answerStartMs = Date.now();
+      this.activeCallId = call.callId;
+      this._dismissSiblingRingingCalls(call);
+      this._startRtpWatchdog(call);
+      this._emitState();
+      return this.getSnapshot();
+    } finally {
+      call._answering = false;
     }
-
-    if (!wasAiHeld) {
-      await this._openRtpSocket(call);
-      const sdp = buildSdp({
-        localIp: this._advIp(rt),
-        rtpPort: call.rtpPort,
-        direction: "sendrecv",
-        payloadType: call.payloadType,
-      });
-      this._sendSimpleResponse(rt, call.inviteMsg, 200, "OK", sdp, call.localTag);
-    }
-
-    call.state = "active";
-    call.aiPhase = null;
-    call.answerStartMs = Date.now();
-    this.activeCallId = call.callId;
-    this._dismissSiblingRingingCalls(call);
-    this._startRtpWatchdog(call);
-    this._emitState();
-    return this.getSnapshot();
   }
 
   async rejectCall(callId) {
@@ -1968,7 +2059,9 @@ class VoipEngine extends EventEmitter {
         pkt[13] = (endBit ? 0x80 : 0x00) | 10; // volume 10
         pkt.writeUInt16BE(duration, 14);
         call.rtpSeq = (call.rtpSeq + 1) & 0xffff;
-        call.rtpSocket.send(pkt, call.remoteRtpPort, call.remoteRtpIp);
+        try {
+          call.rtpSocket.send(pkt, call.remoteRtpPort, call.remoteRtpIp, () => {});
+        } catch { /* ignora socket encerrado */ }
       };
       sendEv(false, 160);
       sendEv(false, 480);
@@ -2002,12 +2095,20 @@ class VoipEngine extends EventEmitter {
         `Refer-To: <${referTo}>`,
         `Referred-By: <sip:${rt.cfg.username}@${rt.cfg.server}>`,
       ]);
-      // Envia BYE logo em seguida na transferência cega
-      setTimeout(() => {
-        if (this.calls.has(callId)) {
-          this._sendInDialogRequest(rt, call, "BYE");
+      // Captura snapshot do diálogo antes de _finalizeCall remover de this.calls
+      const callSnap = {
+        callId: call.callId,
+        remoteContact: call.remoteContact,
+        remoteUri: call.remoteUri,
+        remoteTag: call.remoteTag,
+        localTag: call.localTag,
+      };
+      const byeTimer = setTimeout(() => {
+        if (!rt.stopping && this._hasTransport(rt)) {
+          this._sendInDialogRequest(rt, callSnap, "BYE");
         }
       }, 400);
+      if (byeTimer.unref) byeTimer.unref();
     }
     await this._finalizeCall(call, "transferred", `Transferida para ${cleanTarget}`);
     return this.getSnapshot();
@@ -2039,9 +2140,25 @@ class VoipEngine extends EventEmitter {
         `Refer-To: <${baseUri}?Replaces=${replaces}>`,
         `Referred-By: <sip:${rt.cfg.username}@${rt.cfg.server}>`,
       ]);
+      const sourceSnap = {
+        callId: source.callId,
+        remoteContact: source.remoteContact,
+        remoteUri: source.remoteUri,
+        remoteTag: source.remoteTag,
+        localTag: source.localTag,
+      };
+      const targetSnap = {
+        callId: target.callId,
+        remoteContact: target.remoteContact,
+        remoteUri: target.remoteUri,
+        remoteTag: target.remoteTag,
+        localTag: target.localTag,
+      };
       const byeTimer = setTimeout(() => {
-        if (this.calls.has(sourceCallId)) this._sendInDialogRequest(rt, source, "BYE");
-        if (this.calls.has(targetCallId)) this._sendInDialogRequest(rt, target, "BYE");
+        if (!rt.stopping && this._hasTransport(rt)) {
+          this._sendInDialogRequest(rt, sourceSnap, "BYE");
+          this._sendInDialogRequest(rt, targetSnap, "BYE");
+        }
       }, 400);
       if (byeTimer.unref) byeTimer.unref();
     }
@@ -2118,6 +2235,10 @@ class VoipEngine extends EventEmitter {
       aiPacerTimer: null,
       ringTimeoutTimer: null,
       rtpWatchdogTimer: null,
+      okRetransmitTimer: null,
+      dialTimeoutTimer: null,
+      ackReceived: false,
+      _answering: false,
       operatorName: operatorName || this.operatorName,
       waitStartMs: Date.now(),
       answerStartMs: null,
@@ -2127,6 +2248,30 @@ class VoipEngine extends EventEmitter {
     this.calls.set(callId, call);
     this.activeCallId = callId;
     this._sendOutboundInvite(rt, call);
+    call.dialTimeoutTimer = setTimeout(() => {
+      call.dialTimeoutTimer = null;
+      const cur = this.calls.get(callId);
+      if (!cur || cur.state !== "dialing") return;
+      if (!rt.stopping && this._hasTransport(rt)) {
+        const advIp = this._advIp(rt);
+        const advPort = this._advPort(rt);
+        const lines = [
+          `CANCEL ${cur.remoteUri} SIP/2.0`,
+          `Via: SIP/2.0/${this._viaProto(rt)} ${advIp}:${advPort};branch=${cur.inviteBranch};rport`,
+          "Max-Forwards: 70",
+          `From: <sip:${rt.cfg.username}@${rt.cfg.server}>;tag=${cur.localTag}`,
+          `To: <${cur.remoteUri}>`,
+          `Call-ID: ${cur.callId}`,
+          `CSeq: ${cur.inviteCseq} CANCEL`,
+          "Content-Length: 0",
+          "",
+          "",
+        ];
+        this._sendRaw(rt, lines.join("\r\n"));
+      }
+      this._finalizeCall(cur, "failed", "Sem resposta no destino").catch(() => {});
+    }, this.dialTimeoutMs);
+    if (call.dialTimeoutTimer.unref) call.dialTimeoutTimer.unref();
     this._emitState();
     return this.getSnapshot();
   }
@@ -2154,7 +2299,8 @@ class VoipEngine extends EventEmitter {
     if (authHeader) lines.push(authHeader);
     lines.push("Content-Type: application/sdp", `Content-Length: ${Buffer.byteLength(sdp, "utf8")}`, "", sdp);
 
-    rt.pendingAuth.set(cseq, { method: "INVITE", uri: call.remoteUri, callId: call.callId, retryCount: authHeader ? 1 : 0 });
+    this._prunePendingAuth(rt);
+    rt.pendingAuth.set(cseq, { method: "INVITE", uri: call.remoteUri, callId: call.callId, retryCount: authHeader ? 1 : 0, ts: Date.now() });
     this._sendRaw(rt, lines.join("\r\n"));
   }
 

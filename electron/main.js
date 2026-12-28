@@ -468,6 +468,9 @@ if (gotLock) {
     });
     voipWindow.setMenuBarVisibility(false);
     voipWindow.loadURL(`http://127.0.0.1:${serverPort}/?window=voip`);
+    voipWindow.on("focus", () => {
+      voipWindow.flashFrame(false);
+    });
     voipWindow.on("closed", () => {
       voipWindow = null;
     });

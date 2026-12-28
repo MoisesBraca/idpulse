@@ -61,7 +61,7 @@ router.post("/accounts", authRequired("admin"), async (req, res) => {
   const partner = String(req.body?.partner || "").trim().slice(0, 100);
   const server = String(req.body?.server || "").trim().slice(0, 150);
   const port = Math.min(65535, Math.max(1, Number(req.body?.port) || 5060));
-  const transport = ["UDP", "TCP", "TLS"].includes(String(req.body?.transport || "UDP").toUpperCase())
+  const transport = ["UDP", "TCP"].includes(String(req.body?.transport || "UDP").toUpperCase())
     ? String(req.body?.transport || "UDP").toUpperCase()
     : "UDP";
   const username = String(req.body?.username || "").trim().slice(0, 100);
@@ -103,7 +103,9 @@ router.put("/accounts/:id", authRequired("admin"), async (req, res) => {
     const partner = req.body?.partner !== undefined ? String(req.body.partner).trim().slice(0, 100) : cur.partner;
     const server = req.body?.server !== undefined ? String(req.body.server).trim().slice(0, 150) : cur.server;
     const port = req.body?.port !== undefined ? Math.min(65535, Math.max(1, Number(req.body.port) || 5060)) : cur.port;
-    const transport = req.body?.transport !== undefined ? String(req.body.transport).toUpperCase().slice(0, 10) : cur.transport;
+    const transport = req.body?.transport !== undefined && ["UDP", "TCP"].includes(String(req.body.transport).toUpperCase())
+      ? String(req.body.transport).toUpperCase()
+      : cur.transport;
     const username = req.body?.username !== undefined ? String(req.body.username).trim().slice(0, 100) : cur.username;
     const authUser = req.body?.auth_user !== undefined ? String(req.body.auth_user).trim().slice(0, 100) : cur.auth_user;
     const password = req.body?.password ? encryptSecret(String(req.body.password)) : cur.password;

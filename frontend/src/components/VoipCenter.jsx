@@ -88,7 +88,7 @@ export default function VoipCenter({
   const [showTransferBox, setShowTransferBox] = useState(false);
   const [hideVideo, setHideVideo] = useState(false);
   const [rtspFailed, setRtspFailed] = useState(false);
-  const [noteText, setNoteText] = useState('');
+  const [noteDrafts, setNoteDrafts] = useState({});
   const [pressedKey, setPressedKey] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -138,9 +138,10 @@ export default function VoipCenter({
     try { return localStorage.getItem('idpulse_voip_pinned') === 'true'; } catch { return false; }
   });
   const [compactSubPanel, setCompactSubPanel] = useState(''); // '' | 'dtmf' | 'transfer'
-  const [dtmfLog, setDtmfLog] = useState('');
   const [doorConfirm, setDoorConfirm] = useState({ callId: null, step: 0 });
   const [doorOpening, setDoorOpening] = useState(false);
+  const prevCallIdsRef = useRef(new Set());
+  const histFilterParamsRef = useRef({ days: 7, condo: '' });
 
   const accounts = voipState?.accounts || [];
   const calls = voipState?.calls || [];
@@ -148,6 +149,8 @@ export default function VoipCenter({
   const ringingCalls = calls.filter((c) => c.state === 'ringing');
   const heldCalls = calls.filter((c) => c.state === 'held');
   const activeCall = calls.find((c) => c.callId === voipState?.activeCallId) || null;
+  const noteText = activeCall ? (noteDrafts[activeCall.callId] ?? activeCall.note ?? '') : '';
+  const dtmfLog = activeCall?.dtmfHistory || '';
   const enabledAccounts = accounts.filter((a) => a.enabled);
   const registeredCount = accounts.filter((a) => a.regState === 'registered').length;
   const effectiveAccId = selectedAccId || (enabledAccounts[0]?.id ? String(enabledAccounts[0].id) : '');
@@ -208,6 +211,40 @@ export default function VoipCenter({
       .catch(() => {});
     return () => { cancelled = true; };
   }, []);
+
+  // Mantém parâmetros atuais de filtro para recarga automática ao encerrar chamadas remotamente (BYE/CANCEL)
+  useEffect(() => {
+    histFilterParamsRef.current = {
+      days: subTab === 'history' ? histDays : 1,
+      condo: subTab === 'history' ? histCondo : '',
+    };
+  }, [subTab, histDays, histCondo]);
+
+  useEffect(() => {
+    const currentIds = new Set((voipState?.calls || []).map((c) => c.callId));
+    const hadRemoved = Array.from(prevCallIdsRef.current).some((id) => !currentIds.has(id));
+    prevCallIdsRef.current = currentIds;
+    if (!hadRemoved) return undefined;
+
+    let cancelled = false;
+    const t = setTimeout(() => {
+      const { days, condo } = histFilterParamsRef.current;
+      const qs = new URLSearchParams({ limit: '150', days: String(days || 1) });
+      if (condo) qs.set('condo', condo);
+      api.get(`/voip/history?${qs.toString()}`)
+        .then(({ data }) => {
+          if (!cancelled && data) {
+            setHistoryData({ logs: data.logs || [], metrics: data.metrics || {}, condos: data.condos || [] });
+          }
+        })
+        .catch(() => {});
+    }, 450);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
+  }, [voipState?.calls]);
 
   // Vídeo RTSP automático pelo ramal SIP da facial (WebRTC + ICE + fallback MJPEG)
   const activeDeviceId = !hideVideo && activeCall?.hasRtsp ? activeCall.deviceId : null;
@@ -364,7 +401,12 @@ export default function VoipCenter({
     setShowTransferBox(false);
     setHideVideo(false);
     setRtspFailed(false);
-    setNoteText('');
+    setNoteDrafts((prev) => {
+      if (!(callId in prev)) return prev;
+      const next = { ...prev };
+      delete next[callId];
+      return next;
+    });
     callAction(`/voip/calls/${encodeURIComponent(callId)}/hangup`, {}, 'Chamada encerrada e salva');
     setTimeout(() => { loadHistory(); }, 400);
   }, [callAction, loadHistory]);
@@ -401,7 +443,6 @@ export default function VoipCenter({
     setPressedKey(key);
     setTimeout(() => setPressedKey((cur) => (cur === key ? '' : cur)), 140);
     if (activeCall && activeCall.state === 'active') {
-      setDtmfLog((prev) => (prev + key).slice(-12));
       callAction(`/voip/calls/${encodeURIComponent(activeCall.callId)}/dtmf`, { digit: key });
     } else {
       setDialInput((prev) => (prev + key).slice(0, 32));
@@ -472,10 +513,10 @@ export default function VoipCenter({
   }, [activeCall, compactMode]);
 
   const handleSaveNote = useCallback((val) => {
-    setNoteText(val);
-    if (activeCall) {
-      api.post(`/voip/calls/${encodeURIComponent(activeCall.callId)}/note`, { note: val }).catch(() => {});
-    }
+    if (!activeCall) return;
+    const targetId = activeCall.callId;
+    setNoteDrafts((prev) => ({ ...prev, [targetId]: val }));
+    api.post(`/voip/calls/${encodeURIComponent(targetId)}/note`, { note: val }).catch(() => {});
   }, [activeCall]);
 
   // Atalhos + Integração total com o teclado físico
@@ -773,7 +814,9 @@ export default function VoipCenter({
     const isDnd = opStatus === 'dnd';
     const flatKeypad = keypadRows.flat();
     const recentLogs = (historyData.logs || []).slice(0, 3);
-    const canCompleteAttended = activeCall && activeCall.state === 'active' && heldCalls.length > 0;
+    const compatibleHeldCall = activeCall && activeCall.state === 'active'
+      ? heldCalls.find((c) => c.accountId === activeCall.accountId) || null
+      : null;
 
     return (
       <div className="voip-compact-shell">
@@ -862,7 +905,7 @@ export default function VoipCenter({
                   </div>
                   <div style={{ textAlign: 'right', flexShrink: 0 }}>
                     <div className={`voip-compact-timer ${activeCall.state === 'held' ? 'is-warn' : ''}`}>
-                      {fmtDuration((nowMs - (activeCall.answerMs || activeCall.waitStartMs || nowMs)) / 1000)}
+                      {fmtDuration((nowMs - (activeCall.answerStartMs || activeCall.waitStartMs || nowMs)) / 1000)}
                     </div>
                     <div className="voip-compact-rtp">
                       {activeCall.state === 'held'
@@ -961,14 +1004,14 @@ export default function VoipCenter({
                 </button>
               </div>
 
-              {canCompleteAttended && (
+              {compatibleHeldCall && (
                 <button
                   type="button"
                   className="voip-compact-door"
                   style={{ background: '#10b981', color: '#06120d' }}
-                  onClick={() => handleCompleteAttendedTransfer(heldCalls[0].callId, activeCall.callId)}
+                  onClick={() => handleCompleteAttendedTransfer(compatibleHeldCall.callId, activeCall.callId)}
                 >
-                  <ArrowRightLeft size={14} /> Concluir Transf. Assistida ({heldCalls[0].condoName} → {activeCall.callerId})
+                  <ArrowRightLeft size={14} /> Concluir Transf. Assistida ({compatibleHeldCall.condoName} → {activeCall.callerId})
                 </button>
               )}
 
@@ -1708,7 +1751,7 @@ export default function VoipCenter({
                         style={rtspFailed ? { display: 'none' } : undefined}
                       >
                         <img
-                          src={`/api/rtsp/mjpeg/${activeCall.deviceId}?token=${encodeURIComponent(token)}`}
+                          src={`/api/rtsp/stream/${activeCall.deviceId}?format=mjpeg&token=${encodeURIComponent(token)}`}
                           alt={activeCall.deviceName}
                           onLoad={(e) => {
                             const w = e.currentTarget.naturalWidth;

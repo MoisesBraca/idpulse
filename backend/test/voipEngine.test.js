@@ -915,3 +915,133 @@ test("VoipEngine: fecha irmã em grupo de toque ao atender, trata CANCEL em corr
     pabx.close();
   }
 });
+
+test("VoipEngine: REFER envia BYE real, 200 OK retransmite até ACK (sem duplicar), Symmetric RTP troca porta e dialOut expira com CANCEL", async () => {
+  const pabx = dgram.createSocket("udp4");
+  await new Promise((resolve) => pabx.bind(0, "127.0.0.1", resolve));
+  const pabxPort = pabx.address().port;
+  const sentToPabx = [];
+
+  pabx.on("message", (buf, rinfo) => {
+    const msg = parseSipMessage(buf.toString("utf8"));
+    if (!msg) return;
+    sentToPabx.push(msg);
+    if (!msg.isResponse && msg.method === "REGISTER") {
+      const ok = [
+        "SIP/2.0 200 OK",
+        `Via: ${msg.headers.via}`,
+        `From: ${msg.headers.from}`,
+        `To: ${msg.headers.to};tag=srv-hard`,
+        `Call-ID: ${msg.callId}`,
+        `CSeq: ${msg.headers.cseq}`,
+        "Content-Length: 0",
+        "",
+        "",
+      ].join("\r\n");
+      pabx.send(Buffer.from(ok), rinfo.port, rinfo.address);
+    }
+  });
+
+  const db = createMockVoipDb([
+    { id: 201, label: "Linha Hardening", server: "127.0.0.1", port: pabxPort, transport: "UDP", username: "h201", password: "secret", enabled: true },
+  ]);
+
+  const sendSip = (port, lines) =>
+    new Promise((resolve, reject) =>
+      pabx.send(Buffer.from(lines.join("\r\n")), port, "127.0.0.1", (err) => (err ? reject(err) : resolve()))
+    );
+
+  const engine = new VoipEngine();
+  engine.okRetransmitDelaysMs = [40, 80, 160];
+  engine.dialTimeoutMs = 120;
+
+  try {
+    await engine.init(db);
+    await new Promise((r) => setTimeout(r, 120));
+    const rt = engine.accounts.get(201);
+    assert.ok(rt.localPort);
+
+    // 1. Duplo clique em answerCall só envia 1 resposta inicial + retransmite 200 OK até chegar ACK
+    await sendSip(rt.localPort, [
+      `INVITE sip:h201@127.0.0.1:${rt.localPort} SIP/2.0`,
+      `Via: SIP/2.0/UDP 127.0.0.1:${pabxPort};branch=z9hG4bK-retrans1`,
+      "Max-Forwards: 70",
+      'From: "Facial" <sip:1820@127.0.0.1>;tag=tag-r1',
+      `To: <sip:h201@127.0.0.1:${rt.localPort}>`,
+      "Call-ID: retrans-call-1",
+      "CSeq: 1 INVITE",
+      "Content-Type: application/sdp",
+      "Content-Length: 0",
+      "",
+      "",
+    ]);
+    await new Promise((r) => setTimeout(r, 60));
+
+    await Promise.all([engine.answerCall("retrans-call-1"), engine.answerCall("retrans-call-1")]);
+    await new Promise((r) => setTimeout(r, 70));
+    const okCountBeforeAck = sentToPabx.filter((m) => m.isResponse && m.callId === "retrans-call-1" && m.statusCode === 200).length;
+    assert.ok(okCountBeforeAck >= 2, `esperado >= 2 envios de 200 OK antes do ACK, obteve ${okCountBeforeAck}`);
+
+    // Envia ACK -> interrompe retransmissões
+    await sendSip(rt.localPort, [
+      `ACK sip:h201@127.0.0.1:${rt.localPort} SIP/2.0`,
+      `Via: SIP/2.0/UDP 127.0.0.1:${pabxPort};branch=z9hG4bK-ack1`,
+      "Max-Forwards: 70",
+      'From: "Facial" <sip:1820@127.0.0.1>;tag=tag-r1',
+      `To: <sip:h201@127.0.0.1:${rt.localPort}>`,
+      "Call-ID: retrans-call-1",
+      "CSeq: 1 ACK",
+      "Content-Length: 0",
+      "",
+      "",
+    ]);
+    await new Promise((r) => setTimeout(r, 30));
+    const okCountAfterAck = sentToPabx.filter((m) => m.isResponse && m.callId === "retrans-call-1" && m.statusCode === 200).length;
+    await new Promise((r) => setTimeout(r, 200));
+    const okCountLater = sentToPabx.filter((m) => m.isResponse && m.callId === "retrans-call-1" && m.statusCode === 200).length;
+    assert.equal(okCountLater, okCountAfterAck, "retransmissão de 200 OK deve parar após ACK");
+
+    // 2. Symmetric RTP atualiza remoteRtpPort mesmo mantendo o mesmo IP (127.0.0.1)
+    const callObj = engine.calls.get("retrans-call-1");
+    callObj.remoteRtpIp = "127.0.0.1";
+    callObj.remoteRtpPort = 40000;
+    const altRtp = dgram.createSocket("udp4");
+    await new Promise((resolve) => altRtp.bind(0, "127.0.0.1", resolve));
+    const altRtpPort = altRtp.address().port;
+    const rtpPkt = Buffer.alloc(172);
+    rtpPkt[0] = 0x80; // RTP v2
+    rtpPkt[1] = 0x00; // PCMU
+    await new Promise((resolve, reject) =>
+      altRtp.send(rtpPkt, callObj.rtpPort, "127.0.0.1", (err) => (err ? reject(err) : resolve()))
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(callObj.remoteRtpPort, altRtpPort, "Symmetric RTP deve atualizar porta mesmo com IP igual");
+    altRtp.close();
+
+    // 3. transferCall envia REFER e também envia BYE real após 400ms
+    await engine.transferCall("retrans-call-1", "1002");
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(sentToPabx.some((m) => !m.isResponse && m.method === "REFER" && m.callId === "retrans-call-1"));
+    await new Promise((r) => setTimeout(r, 500));
+    assert.ok(
+      sentToPabx.some((m) => !m.isResponse && m.method === "BYE" && m.callId === "retrans-call-1"),
+      "deve transmitir BYE real após REFER na transferência cega"
+    );
+
+    // 4. dialOut sem resposta expira com CANCEL e salva log failed
+    await engine.dialOut(201, "9999", "Operador");
+    await new Promise((r) => setTimeout(r, 220));
+    assert.equal(engine.getSnapshot().calls.length, 0);
+    assert.ok(
+      sentToPabx.some((m) => !m.isResponse && m.method === "CANCEL"),
+      "deve enviar CANCEL quando discagem de saída expira"
+    );
+    assert.ok(
+      db.logs.some((l) => l.direction === "outbound" && l.callerId === "9999" && l.status === "failed"),
+      "deve registrar chamada de saída expirada como failed"
+    );
+  } finally {
+    await engine.stopAll();
+    pabx.close();
+  }
+});
