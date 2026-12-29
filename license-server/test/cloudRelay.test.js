@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const express = require("express");
+const WebSocket = require("ws");
 
 const { createLicenseServer } = require("../server");
 const { startCloudRelay, stopCloudRelay, getCloudRelayStatus } = require("../../backend/services/cloudRelay");
@@ -190,6 +191,138 @@ test("Cloud Relay E2E: túnel WSS, proxy HTTP, lista pública segura, /api/licen
     relay.closeAll();
     centralServer.close();
     localServer.close();
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Relay Zero-Noise: não polui auditoria, detecta conflito 2 PCs (4009), limpa legado e exporta CSV", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "idpulse-relay-noise-"));
+  const adminUser = "admin";
+  const adminPass = "SenhaForte@2026";
+
+  const { app, store, attachRelay, relay } = await createLicenseServer({
+    dataDir: tmpDir,
+    adminUser,
+    adminPass,
+    sessionSecret: "test-secret-relay-noise",
+  });
+
+  const centralServer = http.createServer(app);
+  attachRelay(centralServer);
+  const centralPort = await listenOnRandomPort(centralServer);
+  const centralUrl = `http://127.0.0.1:${centralPort}`;
+  const wsUrl = `ws://127.0.0.1:${centralPort}/api/license/relay/agent`;
+
+  const connectAgent = (authPayload) =>
+    new Promise((resolve, reject) => {
+      const ws = new WebSocket(wsUrl);
+      const info = { ws, closeCode: null, closeReason: "" };
+      ws.on("close", (code, reason) => {
+        info.closeCode = code;
+        info.closeReason = reason.toString("utf8");
+      });
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString("utf8"));
+        if (msg.type === "auth_ok") resolve(info);
+        if (msg.type === "auth_error") reject(new Error(msg.error));
+      });
+      ws.on("error", reject);
+      ws.on("open", () => {
+        ws.send(JSON.stringify({ type: "auth", ...authPayload }));
+      });
+    });
+
+  try {
+    const loginRes = await fetch(`${centralUrl}/api/admin/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: adminUser, password: adminPass }),
+    });
+    const { token: adminToken } = await loginRes.json();
+
+    const createRes = await fetch(`${centralUrl}/api/admin/licenses`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ clientName: "FoxNoise", product: "idpulse", status: "active", machineLocked: false }),
+    });
+    const { license } = await createRes.json();
+
+    // 1. Insere ruído legado RELAY_CONECTADO simulando histórico antigo
+    store.run(
+      "INSERT INTO license_audit_logs (actor, action, target, details, ip, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      ["relay", "RELAY_CONECTADO", "FoxNoise", "OLD-PC", "1.2.3.4", new Date().toISOString()]
+    );
+    store.run(
+      "INSERT INTO license_audit_logs (actor, action, target, details, ip, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      ["relay", "RELAY_CONECTADO", "FoxNoise", "OLD-PC", "1.2.3.4", new Date().toISOString()]
+    );
+
+    // 2. Conexão normal não deve gravar novo RELAY_CONECTADO
+    const agent1 = await connectAgent({
+      licenseKey: license.licenseKey,
+      machineId: "pc-alpha",
+      hostname: "DESKTOP-ALPHA",
+      appVersion: "3.15.5",
+    });
+
+    const auditMid = await fetch(`${centralUrl}/api/admin/audit?limit=50`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const auditMidJson = await auditMid.json();
+    assert.equal(auditMidJson.legacyNoiseCount, 2);
+    assert.equal(auditMidJson.logs.some((r) => r.action === "RELAY_CONECTADO"), false);
+
+    // 3. Segundo PC diferente conecta com a mesma chave -> fecha PC1 com 4009 e grava 1 RELAY_CONFLITO_2PC
+    const agent2 = await connectAgent({
+      licenseKey: license.licenseKey,
+      machineId: "pc-beta",
+      hostname: "DESKTOP-BETA",
+      appVersion: "3.15.5",
+    });
+    await waitFor(() => agent1.closeCode !== null);
+    assert.equal(agent1.closeCode, 4009);
+
+    const relayInfo = relay.getLicenseRelayInfo(license.id);
+    assert.equal(relayInfo.conflict.active, true);
+    assert.match(relayInfo.conflict.hosts, /DESKTOP-ALPHA/);
+    assert.match(relayInfo.conflict.hosts, /DESKTOP-BETA/);
+
+    const metaRes = await fetch(`${centralUrl}/api/admin/meta`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const metaJson = await metaRes.json();
+    assert.equal(metaJson.relaySummary.conflictCount, 1);
+    assert.equal(metaJson.legacyRelayNoiseCount, 2);
+
+    const auditAfterConflict = await fetch(`${centralUrl}/api/admin/audit?limit=50`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const auditAfterJson = await auditAfterConflict.json();
+    assert.equal(auditAfterJson.logs.filter((r) => r.action === "RELAY_CONFLITO_2PC").length, 1);
+
+    // 4. Limpar ruído legado remove exatamente as 2 linhas antigas
+    const cleanRes = await fetch(`${centralUrl}/api/admin/audit/relay-noise`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const cleanJson = await cleanRes.json();
+    assert.equal(cleanJson.success, true);
+    assert.equal(cleanJson.deleted, 2);
+
+    // 5. Exportar CSV retorna texto válido com RELAY_CONFLITO_2PC
+    const csvRes = await fetch(`${centralUrl}/api/admin/audit/export.csv`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(csvRes.status, 200);
+    const csvText = await csvRes.text();
+    assert.match(csvText, /;"RELAY_CONFLITO_2PC";/);
+    assert.doesNotMatch(csvText, /;"RELAY_CONECTADO";/);
+
+    agent2.ws.close();
+  } finally {
+    relay.closeAll();
+    centralServer.close();
     store.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

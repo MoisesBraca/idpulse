@@ -6,7 +6,7 @@ const path = require("path");
 const initSqlJs = require("sql.js");
 const { createRelayManager } = require("./relay");
 
-const SERVER_VERSION = "3.0.0";
+const SERVER_VERSION = "4.0.0";
 const DEFAULT_BACKUP_INTERVAL_HOURS = 24;
 const DEFAULT_BACKUP_RETENTION_DAYS = 14;
 const MIN_BACKUP_KEEP = 5;
@@ -742,6 +742,7 @@ async function createLicenseServer(options = {}) {
       ...lic,
       relayOnline: relay.isLicenseOnline(lic.id),
       relaySlug: relay.getSlugForLicense(lic),
+      relayInfo: relay.getLicenseRelayInfo(lic.id),
     };
   };
 
@@ -1125,6 +1126,10 @@ async function createLicenseServer(options = {}) {
     const failedCommandsCount = Number(store.get("SELECT COUNT(*) AS cnt FROM remote_commands WHERE status = 'failed'")?.cnt) || 0;
     const totalManagedDevices = allLicenses.reduce((sum, l) => sum + (l.inventorySummary?.devices || 0), 0);
     const mrrTotal = allLicenses.filter((l) => l.status !== "disabled").reduce((sum, l) => sum + (l.monthlyPrice || 0), 0);
+    const legacyRelayNoiseCount = Number(
+      store.get("SELECT COUNT(*) AS cnt FROM license_audit_logs WHERE UPPER(action) = 'RELAY_CONECTADO'")?.cnt
+    ) || 0;
+    const relaySummary = relay.getRelaySummary();
     res.json({
       publicKey: publicKeyPem,
       graceDays,
@@ -1132,6 +1137,8 @@ async function createLicenseServer(options = {}) {
       serverVersion: SERVER_VERSION,
       uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
       products,
+      legacyRelayNoiseCount,
+      relaySummary,
       stats: {
         ...computeStats(allLicenses),
         mrrTotal,
@@ -1507,9 +1514,13 @@ async function createLicenseServer(options = {}) {
     const limit = Math.min(300, Math.max(10, parseInt(req.query.limit, 10) || 120));
     const action = String(req.query.action || "").trim().toUpperCase();
     const q = String(req.query.q || "").trim().toLowerCase();
+    const includeNoise = req.query.includeNoise === "1" || req.query.includeNoise === "true";
 
     const where = [];
     const params = [];
+    if (!includeNoise) {
+      where.push("UPPER(action) <> 'RELAY_CONECTADO'");
+    }
     if (action) {
       where.push("UPPER(action) = ?");
       params.push(action);
@@ -1525,7 +1536,55 @@ async function createLicenseServer(options = {}) {
       `SELECT id, actor, action, target, details, ip, created_at FROM license_audit_logs ${whereSql} ORDER BY id DESC LIMIT ?`,
       params
     );
-    res.json({ logs });
+    const legacyNoiseCount = Number(
+      store.get("SELECT COUNT(*) AS cnt FROM license_audit_logs WHERE UPPER(action) = 'RELAY_CONECTADO'")?.cnt
+    ) || 0;
+    res.json({ logs, legacyNoiseCount });
+  });
+
+  app.delete("/api/admin/audit/relay-noise", adminRequired, (req, res) => {
+    const countRow = store.get("SELECT COUNT(*) AS cnt FROM license_audit_logs WHERE UPPER(action) = 'RELAY_CONECTADO'");
+    const deleted = Number(countRow?.cnt) || 0;
+    if (deleted > 0) {
+      store.run("DELETE FROM license_audit_logs WHERE UPPER(action) = 'RELAY_CONECTADO'");
+      recordAudit(
+        req.admin.u,
+        "LIMPEZA_RUIDO_RELAY",
+        "license_audit_logs",
+        `${deleted} registro(s) legado(s) de RELAY_CONECTADO removido(s)`,
+        getClientIp(req)
+      );
+    }
+    res.json({ success: true, deleted });
+  });
+
+  app.get("/api/admin/audit/export.csv", adminRequired, (req, res) => {
+    const q = String(req.query.q || "").trim().toLowerCase();
+    const where = ["UPPER(action) <> 'RELAY_CONECTADO'"];
+    const params = [];
+    if (q) {
+      const like = `%${q}%`;
+      where.push("(LOWER(action) LIKE ? OR LOWER(actor) LIKE ? OR LOWER(target) LIKE ? OR LOWER(details) LIKE ? OR LOWER(ip) LIKE ?)");
+      params.push(like, like, like, like, like);
+    }
+    const rows = store.all(
+      `SELECT created_at, action, actor, target, details, ip FROM license_audit_logs WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT 1000`,
+      params
+    );
+    const sevOf = (act) => {
+      if (["BRUTEFORCE_BLOQUEADO", "MACHINE_MISMATCH", "REMOTE_CMD_FAILED", "EXCLUIR_LICENCA"].includes(act)) return "Crítico";
+      if (["LOGIN_FALHO", "CHAVE_INVALIDA", "STATUS_ALTERADO", "REGENERAR_CHAVE", "REMOTE_CMD_CANCELADO", "RELAY_CONFLITO_2PC", "RELAY_MACHINE_MISMATCH", "RELAY_AUTH_FALHA"].includes(act)) return "Aviso";
+      return "Info";
+    };
+    const lines = [["Data/Hora", "Severidade", "Evento", "Ator", "Alvo", "Detalhes", "IP"].map(csvCell).join(";")];
+    for (const r of rows) {
+      lines.push([r.created_at, sevOf(r.action), r.action, r.actor, r.target, r.details, r.ip].map(csvCell).join(";"));
+    }
+    const csv = "\uFEFF" + lines.join("\r\n");
+    const filename = `auditoria_idpulse_${new Date().toISOString().slice(0, 10)}.csv`;
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.send(csv);
   });
 
   app.get("/api/admin/backups", adminRequired, (_req, res) => {

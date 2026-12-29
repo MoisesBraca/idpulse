@@ -4,6 +4,7 @@ const WebSocket = require("ws");
 const { getLicenseConnectionInfo } = require("./license");
 
 const BACKOFF_MS = [3000, 5000, 10000, 20000, 30000];
+const CONFLICT_OR_BLOCKED_RETRY_MS = 5 * 60 * 1000;
 const MAX_LOCAL_RESPONSE_BYTES = 10 * 1024 * 1024;
 const LOCAL_REQ_TIMEOUT_MS = 40000;
 
@@ -234,8 +235,22 @@ async function connectLoop(ctx) {
     }
   });
 
-  ws.on("close", () => {
+  ws.on("close", (code, reasonBuf) => {
     if (activeWs === ws) activeWs = null;
+    const reason = Buffer.isBuffer(reasonBuf) ? reasonBuf.toString("utf8") : String(reasonBuf || "");
+    if (code === 4009 || code === 4003) {
+      backoffIdx = 0;
+      relayStatus = {
+        ...relayStatus,
+        connected: false,
+        lastError: reason || (code === 4009
+          ? "Outra estação assumiu esta licença (aguardando 5 min)"
+          : "Relay bloqueado ou desabilitado"),
+      };
+      console.warn(`[CloudRelay] Túnel pausado por 5 min (código ${code}): ${relayStatus.lastError}`);
+      scheduleReconnect(ctx, CONFLICT_OR_BLOCKED_RETRY_MS);
+      return;
+    }
     relayStatus = { ...relayStatus, connected: false };
     scheduleReconnect(ctx);
   });

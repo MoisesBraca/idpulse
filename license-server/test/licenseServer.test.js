@@ -170,7 +170,7 @@ test("license-server cria cliente, assina validacao Ed25519, trava PC e bloqueia
     });
     assert.equal(metaRes.status, 200);
     const metaBody = await metaRes.json();
-    assert.equal(metaBody.serverVersion, "3.0.0");
+    assert.equal(metaBody.serverVersion, "4.0.0");
     assert.equal(metaBody.stats.total, 1);
 
     const auditRes = await fetch(`${base}/api/admin/audit?limit=50`, {

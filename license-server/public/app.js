@@ -33,18 +33,31 @@
   };
 
   let token = localStorage.getItem("lic_admin_token") || "";
-  let theme = localStorage.getItem("lic_theme") || "glass";
+  const storedTheme = localStorage.getItem("lic_theme");
+  let theme = storedTheme === "obsidian" ? "obsidian" : "enterprise";
   let nav = "cockpit";
   let chartMetric = "mrr";
   let chartType = "area";
   let chartRange = 30;
   let stFilter = "all";
   let sevFilter = "all";
+  let catFilter = "all";
   let selClientId = null;
   let remoteClientId = null;
+  let selAuditId = null;
   let inspTab = "features";
+  let legacyRelayNoiseCount = 0;
 
-  let meta = { publicKey: "", graceDays: 3, serverVersion: "3.0.0", uptimeSec: 0, stats: {}, telemetry: [] };
+  let meta = {
+    publicKey: "",
+    graceDays: 3,
+    serverVersion: "4.0.0",
+    uptimeSec: 0,
+    stats: {},
+    telemetry: [],
+    legacyRelayNoiseCount: 0,
+    relaySummary: { onlineCount: 0, conflictCount: 0, totalRequests: 0, conflicts: [] },
+  };
   let licenses = [];
   let allCommands = [];
   let remoteDetail = { inventory: { condos: [], devices: [] }, inventoryUpdatedAt: "", commands: [] };
@@ -84,7 +97,7 @@
   }
 
   function fmtRel(iso) {
-    if (!iso) return "Nunca acessou";
+    if (!iso) return "Nunca";
     const ms = Date.now() - new Date(iso).getTime();
     if (Number.isNaN(ms)) return iso;
     const min = Math.floor(ms / 60000);
@@ -119,7 +132,7 @@
     el.className = `toast ${kind === "warn" ? "warn" : kind === "err" ? "err" : ""}`;
     el.textContent = msg;
     stack.appendChild(el);
-    setTimeout(() => el.remove(), 3200);
+    setTimeout(() => el.remove(), 3400);
   }
 
   function askConfirm(title, text, okLabel = "Confirmar", danger = true) {
@@ -127,7 +140,7 @@
     $("confirmText").textContent = text;
     const okBtn = $("btnConfirmOk");
     okBtn.textContent = okLabel;
-    okBtn.className = `btn ${danger ? "btn-err" : "btn-accent"}`;
+    okBtn.className = `btn ${danger ? "btn-err" : "btn-primary"}`;
     $("confirmOverlay").classList.remove("hidden");
     return new Promise((resolve) => { confirmResolver = resolve; });
   }
@@ -142,11 +155,11 @@
   }
 
   function applyTheme(t) {
-    theme = t === "obsidian" ? "obsidian" : "glass";
+    theme = t === "obsidian" ? "obsidian" : "enterprise";
     localStorage.setItem("lic_theme", theme);
     document.body.classList.toggle("mode-obsidian", theme === "obsidian");
-    document.body.classList.toggle("mode-glass", theme === "glass");
-    $("themeTxt").textContent = theme === "obsidian" ? "Glass Claro" : "Obsidian Dark";
+    document.body.classList.toggle("mode-enterprise", theme === "enterprise");
+    $("themeTxt").textContent = theme === "obsidian" ? "Claro" : "Obsidian";
   }
 
   async function api(url, opts = {}) {
@@ -224,6 +237,7 @@
       licenses = l.licenses || [];
       allCommands = cmd.commands || [];
       auditLogs = a.logs || [];
+      legacyRelayNoiseCount = Number(a.legacyNoiseCount ?? m.legacyRelayNoiseCount) || 0;
       backups = b.backups || [];
 
       if (licenses.length > 0) {
@@ -232,6 +246,10 @@
       } else {
         selClientId = null;
         remoteClientId = null;
+      }
+
+      if (auditLogs.length > 0 && (!selAuditId || !auditLogs.some((x) => x.id === selAuditId))) {
+        selAuditId = auditLogs[0].id;
       }
 
       if (remoteClientId) {
@@ -262,8 +280,34 @@
 
   function auditSeverity(action) {
     if (["BRUTEFORCE_BLOQUEADO", "MACHINE_MISMATCH", "REMOTE_CMD_FAILED", "EXCLUIR_LICENCA"].includes(action)) return "critical";
-    if (["LOGIN_FALHO", "CHAVE_INVALIDA", "STATUS_ALTERADO", "REGENERAR_CHAVE", "REMOTE_CMD_CANCELADO"].includes(action)) return "warning";
+    if ([
+      "LOGIN_FALHO",
+      "CHAVE_INVALIDA",
+      "STATUS_ALTERADO",
+      "REGENERAR_CHAVE",
+      "REMOTE_CMD_CANCELADO",
+      "RELAY_CONFLITO_2PC",
+      "RELAY_MACHINE_MISMATCH",
+      "RELAY_AUTH_FALHA",
+    ].includes(action)) return "warning";
     return "info";
+  }
+
+  function auditCategory(action) {
+    const a = String(action || "").toUpperCase();
+    if (a.startsWith("RELAY_")) return "relay";
+    if (a.startsWith("REMOTE_") || a.includes("PROVISIONAMENTO")) return "remoto";
+    if (a.includes("LICENCA") || a.includes("PRIVILEGIO") || a.includes("STATUS") || a.includes("CHAVE") || a.includes("MAQUINA")) return "licencas";
+    return "seguranca";
+  }
+
+  function auditAdvice(action) {
+    const a = String(action || "").toUpperCase();
+    if (a === "RELAY_CONFLITO_2PC") return "Recomendação: crie uma chave dedicada (Posto Extra, R$ 0) para o 2º computador. Enquanto isso, o servidor pausa reconexões duplicadas por 5 min.";
+    if (a === "MACHINE_MISMATCH" || a === "RELAY_MACHINE_MISMATCH") return "Confirme com o cliente se houve troca de computador. Se autorizado, use \"Liberar troca de PC\" na aba Clientes & Licenças.";
+    if (a === "CHAVE_INVALIDA" || a === "RELAY_AUTH_FALHA") return "Verifique se o cliente digitou a chave corretamente ou se o IP está realizando varredura não autorizada.";
+    if (a === "BRUTEFORCE_BLOQUEADO") return "IP bloqueado automaticamente pela proteção anti brute-force (15 min).";
+    return "Registro imutável para fins de auditoria operacional e conformidade.";
   }
 
   function statusBadge(st) {
@@ -279,16 +323,17 @@
     });
 
     const critCount = auditLogs.filter((r) => auditSeverity(r.action) === "critical").length;
+    const warnCount = auditLogs.filter((r) => auditSeverity(r.action) === "warning").length;
     const pendCount = Number(meta.stats?.pendingCommandsCount) || allCommands.filter((c) => c.status === "pending").length;
+    const alertBadge = critCount + (meta.relaySummary?.conflictCount || 0);
     $("navClientsCount").textContent = String(licenses.length);
     $("navQueueCount").textContent = String(pendCount);
-    $("navAlertsCount").textContent = String(critCount);
-    $("bellDot").classList.toggle("hidden", critCount === 0);
-    $("qaCliSub").textContent = `${licenses.length} cliente(s)`;
-    $("qaSecSub").textContent = `${critCount} crítico(s)`;
+    $("navAlertsCount").textContent = String(alertBadge);
+    $("navAlertsCount").classList.toggle("hidden", alertBadge === 0);
+    $("bellDot").classList.toggle("hidden", alertBadge === 0);
 
-    $("serverVerLabel").textContent = `Central Remota • v${meta.serverVersion || "3.0.0"}`;
-    $("sideUptime").textContent = `Online • Uptime ${fmtUptime(meta.uptimeSec)}`;
+    $("serverVerLabel").textContent = `Control Plane • v${meta.serverVersion || "4.0.0"}`;
+    $("sideUptime").textContent = `Online • ${fmtUptime(meta.uptimeSec)}`;
 
     const withVer = licenses.filter((l) => l.lastVersion);
     const maxVer = withVer.map((l) => l.lastVersion).sort().pop() || "";
@@ -296,7 +341,7 @@
     $("sideUpPct").textContent = `${upPct}%`;
     $("sideUpBar").style.width = `${upPct}%`;
 
-    renderCockpit();
+    renderCockpit(upPct, maxVer, critCount, warnCount);
     renderRemote();
     renderClients();
     renderPlans(upPct, maxVer);
@@ -304,33 +349,89 @@
     renderInfra();
   }
 
-  function renderCockpit() {
+  function renderCockpit(upPct, maxVer, critCount, warnCount) {
     const online24 = licenses.filter(isOnline24h).length;
-    const onlineNow = licenses.filter(isOnlineNow).length;
     const mrr = licenses.filter((l) => l.status !== "disabled").reduce((s, l) => s + (l.monthlyPrice || 0), 0);
+    const paying = licenses.filter((l) => l.status !== "disabled" && (l.monthlyPrice || 0) > 0).length;
+    const warnLic = licenses.filter((l) => l.status === "warning").length;
+    const blkLic = licenses.filter((l) => l.status === "disabled").length;
     const devs = Number(meta.stats?.totalManagedDevices) || licenses.reduce((s, l) => s + (l.inventorySummary?.devices || 0), 0);
+    const condosTotal = licenses.reduce((s, l) => s + (l.inventorySummary?.condos || 0), 0);
     const acked = Number(meta.stats?.ackedCommandsCount) || allCommands.filter((c) => c.status === "acked").length;
-    const crit = auditLogs.filter((r) => auditSeverity(r.action) === "critical").length;
     const pend = allCommands.filter((c) => c.status === "pending").length;
+    const relaySum = meta.relaySummary || { onlineCount: 0, conflictCount: 0, totalRequests: 0, conflicts: [] };
 
-    $("heroSub").textContent = `${licenses.length} cliente(s) • ${devs} dispositivo(s) gerenciado(s) • ${online24} ativo(s) nas últimas 24h`;
-    $("kpiDevs").textContent = String(devs);
+    $("heroSub").textContent = `${licenses.length} licença(s) • ${devs} dispositivo(s) • ${relaySum.onlineCount} túnel(eis) WSS ativo(s)`;
+    $("kpiMrr").textContent = `R$ ${mrr.toLocaleString("pt-BR")}`;
+    $("kpiMrrSub").textContent = `${paying} pagante(s) • ${licenses.length - paying} extra(s)/inativa(s)`;
     $("kpiOnline").textContent = `${online24} / ${licenses.length}`;
+    $("kpiOnlineBadge").textContent = licenses.length ? `${Math.round((online24 / licenses.length) * 100)}%` : "0%";
+    $("kpiOnlineSub").textContent = `${warnLic} aviso • ${blkLic} bloqueada(s)`;
+    $("kpiDevs").textContent = String(devs);
+    $("kpiVerBadge").textContent = maxVer ? `v${maxVer}` : "--";
+    $("kpiDevsSub").textContent = `${condosTotal} cond. • ${upPct}% atualizados`;
+    $("kpiAlerts").textContent = String(critCount);
+    $("kpiWssBadge").textContent = `${relaySum.onlineCount} WSS`;
+    $("kpiAlertsSub").textContent = `${warnCount} aviso(s) • ${auditLogs.length} úteis`;
     $("kpiAck").textContent = String(acked);
-    $("kpiAlerts").textContent = String(crit);
-    $("liveBig").innerHTML = `${onlineNow || online24} <span>${onlineNow ? "online agora" : "ativos 24h"}</span>`;
-    $("liveSub").textContent = `${pend} pendente(s) • ${acked} ACK entregue(s)`;
+    $("kpiRelayReqs").textContent = String(relaySum.totalRequests || 0);
+    $("kpiNoiseFiltered").textContent = String(legacyRelayNoiseCount);
+    $("liveSub").textContent = `${pend} pendente(s) • ${acked} ACK`;
 
+    // Banner de Conflito Relay (2 PCs na mesma chave)
+    const banner = $("relayConflictBanner");
+    if (relaySum.conflicts && relaySum.conflicts.length > 0) {
+      const cf = relaySum.conflicts[0];
+      banner.classList.remove("hidden");
+      banner.innerHTML = `
+        <div class="alert-banner-left">
+          <div class="alert-ico">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+          </div>
+          <div>
+            <strong>Conflito de chave no Cloud Relay — ${esc(cf.clientName)}</strong>
+            <p><span class="mono">${esc(cf.hosts)}</span> disputaram a mesma licença. O servidor pausou a reconexão duplicada por 5 min (zero spam na Auditoria). Mova o 2º PC para uma chave dedicada (<em>Posto Extra, R$ 0</em>).</p>
+          </div>
+        </div>
+        <button type="button" class="btn btn-sm btn-primary" data-open-cli-tab="${cf.licenseId}">Resolver licença</button>
+      `;
+    } else {
+      banner.classList.add("hidden");
+      banner.innerHTML = "";
+    }
+
+    // Saúde do Cloud Relay
+    $("relayHealthBadge").textContent = `${relaySum.onlineCount} ativo(s)`;
+    $("relayHealthBadge").className = `badge ${relaySum.conflictCount > 0 ? "b-warn" : relaySum.onlineCount > 0 ? "b-ok" : "b-muted"}`;
+    const relayRows = licenses.filter((l) => l.mobileRelayEnabled !== false).slice(0, 5);
+    $("relayHealthList").innerHTML = relayRows.length
+      ? relayRows.map((l) => {
+          const ri = l.relayInfo || {};
+          const isConf = Boolean(ri.conflict?.active);
+          const bCls = isConf ? "b-warn" : ri.online ? "b-ok" : "b-muted";
+          const bTxt = isConf ? "Conflito" : ri.online ? "Estável" : "Offline";
+          return `
+            <button type="button" class="relay-item" data-open-cli-tab="${l.id}">
+              <div class="truncate">
+                <strong class="truncate">${esc(l.clientName)}</strong>
+                <small class="mono truncate">${esc(ri.hostname || l.lastHostname || "--")} • ${ri.requestsCount || 0} req</small>
+              </div>
+              <span class="badge ${bCls}">${bTxt}</span>
+            </button>
+          `;
+        }).join("")
+      : `<div class="empty">Nenhuma licença com Relay ativo.</div>`;
+
+    // Gráfico Telemetria
     const rawSeries = (meta.telemetry || []).slice(-chartRange);
     const points = rawSeries.length >= 2
       ? rawSeries
       : [{ day: "Ontem", validations: 0, mrr_snapshot: mrr }, { day: "Hoje", validations: Number(rawSeries[0]?.validations) || 0, mrr_snapshot: mrr }];
-
     const values = points.map((p) => (chartMetric === "mrr" ? Number(p.mrr_snapshot) || 0 : Number(p.validations) || 0));
     const maxVal = Math.max(1, ...values);
     const totalVal = chartMetric === "mrr" ? mrr : values.reduce((s, v) => s + v, 0);
 
-    $("chartSubtitle").textContent = chartMetric === "mrr" ? `Receita Recorrente (MRR) • últimos ${chartRange} dias` : `Validações Ed25519 • últimos ${chartRange} dias`;
+    $("chartSubtitle").textContent = chartMetric === "mrr" ? `Receita Recorrente (MRR) • últimos ${chartRange}d` : `Validações Ed25519 • últimos ${chartRange}d`;
     $("chartHeroVal").textContent = chartMetric === "mrr" ? `R$ ${totalVal.toLocaleString("pt-BR")}` : `${totalVal.toLocaleString("pt-BR")} syncs`;
 
     if (chartType === "area") {
@@ -344,8 +445,7 @@
       }).join(" ");
       const areaPath = `${linePath} L ${x(values.length - 1)} ${h - py} L ${x(0)} ${h - py} Z`;
       const grid = [0.25, 0.5, 0.75].map((g) => `<line x1="${px}" y1="${h - py - g * (h - py * 2)}" x2="${w - px}" y2="${h - py - g * (h - py * 2)}" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="4 4"/>`).join("");
-      const dots = values.map((v, i) => `<circle cx="${x(i)}" cy="${y(v)}" r="${i === values.length - 1 ? 5 : 2.8}" fill="${i === values.length - 1 ? "#22c55e" : "var(--chart-stroke)"}"/>`).join("");
-
+      const dots = values.map((v, i) => `<circle cx="${x(i)}" cy="${y(v)}" r="${i === values.length - 1 ? 4.5 : 2.5}" fill="var(--chart-stroke)"/>`).join("");
       $("chartBox").innerHTML = `
         <svg viewBox="0 0 ${w} ${h}" class="chart-svg">
           <defs>
@@ -356,12 +456,12 @@
           </defs>
           ${grid}
           <path d="${areaPath}" fill="url(#cGrad)"/>
-          <path d="${linePath}" fill="none" stroke="var(--chart-stroke)" stroke-width="3" stroke-linecap="round"/>
+          <path d="${linePath}" fill="none" stroke="var(--chart-stroke)" stroke-width="2.5" stroke-linecap="round"/>
           ${dots}
         </svg>
         <div class="chart-foot">
           <span class="mono">${esc(points[0]?.day || "")}</span>
-          <span>Telemetria registrada em SQLite</span>
+          <span>Telemetria persistida em SQLite</span>
           <span class="mono">${esc(points[points.length - 1]?.day || "Hoje")}</span>
         </div>
       `;
@@ -382,32 +482,33 @@
       `;
     }
 
+    // Atividade Recente
     const liveItems = [];
     for (const q of allCommands.slice(0, 4)) {
       const target = q.payload?.name || q.payload?.deviceName || q.action;
       liveItems.push(`
-        <button type="button" class="live-item" data-go-remote="${q.licenseId}">
+        <button type="button" class="feed-item" data-go-remote="${q.licenseId}">
           <div class="truncate"><strong class="truncate">${esc(target)}</strong><small class="truncate">${esc(q.clientName || "")} • ${esc(q.commandUid)}</small></div>
-          <span class="badge ${q.status === "acked" ? "b-ok" : q.status === "failed" ? "b-err" : "b-warn"}">${esc(q.status === "acked" ? "ACK" : q.status === "failed" ? "ERRO" : "FILA")}</span>
+          <span class="badge ${q.status === "acked" ? "b-ok" : q.status === "failed" ? "b-err" : "b-warn"}">${q.status === "acked" ? "ACK" : q.status === "failed" ? "ERRO" : "FILA"}</span>
         </button>
       `);
     }
     for (const l of licenses.slice(0, 4)) {
       liveItems.push(`
-        <button type="button" class="live-item" data-open-cli="${l.id}">
+        <button type="button" class="feed-item" data-open-cli="${l.id}">
           <div class="truncate"><strong class="truncate">${esc(l.clientName)}</strong><small class="truncate">${esc(l.lastHostname || "--")} ${l.lastVersion ? `• v${esc(l.lastVersion)}` : ""}</small></div>
-          <span class="mono live-meta">${esc(isOnlineNow(l) ? "LIVE" : fmtRel(l.lastSeenAt))}</span>
+          <span class="badge ${isOnlineNow(l) ? "b-ok" : "b-muted"}">${esc(isOnlineNow(l) ? "Online" : fmtRel(l.lastSeenAt))}</span>
         </button>
       `);
     }
-    $("liveFeed").innerHTML = liveItems.join("") || `<div class="empty" style="color:rgba(203,213,225,0.65);">Aguardando eventos...</div>`;
+    $("liveFeed").innerHTML = liveItems.join("") || `<div class="empty">Aguardando eventos...</div>`;
   }
 
   function renderRemote() {
     const sel = $("remoteClientSel");
     if (!licenses.length) {
       sel.innerHTML = `<option value="">Nenhum cliente cadastrado</option>`;
-      $("remoteInventory").innerHTML = `<div class="panel empty">Cadastre uma licença primeiro para gerenciar dispositivos remotos.</div>`;
+      $("remoteInventory").innerHTML = `<div class="card empty">Cadastre uma licença primeiro para gerenciar dispositivos remotos.</div>`;
       $("commandQueue").innerHTML = `<div class="empty">Sem comandos.</div>`;
       return;
     }
@@ -427,9 +528,9 @@
 
     if (!condos.length) {
       $("remoteInventory").innerHTML = `
-        <div class="panel empty">
+        <div class="card empty">
           <strong>Inventário ainda não sincronizado</strong>
-          <p style="margin:0.35rem 0 0;">Assim que o ID Pulse deste cliente (v3.13+ com receptor remoto) consultar o servidor, os condomínios e aparelhos aparecerão aqui automaticamente.</p>
+          <p style="margin:0.35rem 0 0;">Assim que o ID Pulse deste cliente consultar o servidor, os condomínios e aparelhos aparecerão aqui automaticamente.</p>
           <p style="margin:0.35rem 0 0;" class="mono">${remoteDetail.inventoryUpdatedAt ? `Último sync: ${esc(fmtDateTime(remoteDetail.inventoryUpdatedAt))}` : "Aguardando primeiro /remote/sync"}</p>
         </div>
       `;
@@ -437,7 +538,7 @@
       $("remoteInventory").innerHTML = condos.map((cd) => {
         const list = devsByCondo.get(Number(cd.id)) || [];
         return `
-          <div class="panel condo-panel">
+          <div class="card condo-panel">
             <div class="condo-head">
               <div>
                 <div class="condo-title">${esc(cd.name)}</div>
@@ -461,8 +562,8 @@
                   <tbody>
                     ${list.map((d) => `
                       <tr>
-                        <td><strong>${esc(d.name)}</strong>${d.rtsp_url ? ` <span class="badge b-accent">RTSP</span>` : ""}</td>
-                        <td><span class="badge ${d.type === "vpn" ? "b-info" : d.type === "controladora" ? "b-warn" : "b-accent"}">${esc(d.type)}</span></td>
+                        <td><strong>${esc(d.name)}</strong>${d.rtsp_url ? ` <span class="badge b-info">RTSP</span>` : ""}</td>
+                        <td><span class="badge ${d.type === "vpn" ? "b-info" : d.type === "controladora" ? "b-warn" : "b-muted"}">${esc(d.type)}</span></td>
                         <td class="mono muted">${esc(d.ip)}${d.port && d.port !== "0" ? `:${esc(d.port)}` : ""}</td>
                         <td class="mono">${esc(d.sip_ramal || "--")}</td>
                         <td><span class="badge ${d.status === "online" ? "b-ok" : "b-muted"}">${esc(d.status || "checking")}</span></td>
@@ -487,7 +588,7 @@
           const stBadge = cmd.status === "pending"
             ? `<span class="badge b-warn"><span class="spinner-sm"></span>Pendente</span>`
             : cmd.status === "acked"
-              ? `<span class="badge b-ok">Aplicado (ACK)</span>`
+              ? `<span class="badge b-ok">Aplicado</span>`
               : `<span class="badge b-err">Falhou</span>`;
           return `
             <div class="subpanel q-card">
@@ -498,9 +599,9 @@
               <div class="q-target">${esc(target)}</div>
               <div class="q-meta">${esc(cmd.action)}${cmd.resultMessage ? ` • ${esc(cmd.resultMessage)}` : ""}</div>
               <div class="q-foot">
-                <span>${esc(cmd.signature)}</span>
+                <span class="mono">${esc(String(cmd.signature || "").slice(0, 12))}</span>
                 <span>${cmd.status === "pending"
-                  ? `<button type="button" class="btn btn-sm btn-err btn-xs" data-cancel-cmd="${esc(cmd.commandUid)}">Cancelar</button>`
+                  ? `<button type="button" class="btn btn-xs btn-err" data-cancel-cmd="${esc(cmd.commandUid)}">Cancelar</button>`
                   : esc(fmtRel(cmd.ackedAt || cmd.issuedAt))}</span>
               </div>
             </div>
@@ -518,18 +619,21 @@
     });
 
     $("clientList").innerHTML = list.length
-      ? list.map((l) => `
-          <button type="button" class="cli-row ${l.id === selClientId ? "active" : ""}" data-sel-cli="${l.id}">
-            <div class="cli-row-left">
-              <div class="ava">${esc(inits(l.clientName))}</div>
-              <div class="cli-meta">
-                <strong class="truncate">${esc(l.clientName)}</strong>
-                <small class="mono truncate">${esc(l.licenseKey)}</small>
+      ? list.map((l) => {
+          const isConf = Boolean(l.relayInfo?.conflict?.active);
+          return `
+            <button type="button" class="cli-row ${l.id === selClientId ? "active" : ""}" data-sel-cli="${l.id}">
+              <div class="cli-row-left">
+                <div class="ava">${esc(inits(l.clientName))}</div>
+                <div class="cli-meta">
+                  <strong class="truncate">${esc(l.clientName)}</strong>
+                  <small class="mono truncate">${esc(l.lastHostname || l.licenseKey)}${isConf ? " • Conflito Relay" : ""}</small>
+                </div>
               </div>
-            </div>
-            ${statusBadge(l.status)}
-          </button>
-        `).join("")
+              ${isConf ? `<span class="badge b-warn">Conflito</span>` : statusBadge(l.status)}
+            </button>
+          `;
+        }).join("")
       : `<div class="empty">Nenhum cliente encontrado.</div>`;
 
     const c = licenses.find((x) => x.id === selClientId);
@@ -545,9 +649,9 @@
         <div class="row-between">
           <span class="lbl-sm">Aplicar preset de plano:</span>
           <div class="row-inline">
-            <button type="button" class="btn btn-sm btn-soft" data-apply-preset="basic">Básico</button>
+            <button type="button" class="btn btn-sm" data-apply-preset="basic">Básico</button>
             <button type="button" class="btn btn-sm btn-soft" data-apply-preset="pro">Pro</button>
-            <button type="button" class="btn btn-sm btn-accent" data-apply-preset="enterprise">Enterprise</button>
+            <button type="button" class="btn btn-sm btn-primary" data-apply-preset="enterprise">Enterprise</button>
           </div>
         </div>
         <div class="toggle-grid">
@@ -565,8 +669,8 @@
           }).join("")}
         </div>
         <div class="row-between">
-          <span class="lbl-sm">Os módulos entram em vigor em até 30s no cliente.</span>
-          <button type="button" id="btnSaveFeats" class="btn btn-accent">Salvar Privilégios</button>
+          <span class="lbl-sm">Entra em vigor em até 30s no cliente.</span>
+          <button type="button" id="btnSaveFeats" class="btn btn-primary">Salvar Privilégios</button>
         </div>
       `;
     } else if (inspTab === "status") {
@@ -580,12 +684,12 @@
               <div class="preview-warn-bar">Aviso: ${esc(c.message || "Mensagem da central de licenças.")}</div>
               <div class="preview-body">O cliente continua operando normalmente com esta faixa fixa no topo do ID Pulse.</div>
             </div>`
-          : `<div class="preview-ok"><span class="live-dot"></span><span><strong>Licença ativa:</strong> nenhuma faixa ou bloqueio aparece no cliente.</span></div>`;
+          : `<div class="preview-ok"><span class="status-dot ok live-pulse"></span><span><strong>Licença ativa:</strong> nenhuma faixa ou bloqueio aparece no cliente.</span></div>`;
 
       tabBody = `
         <div class="grid-3">
           ${[["active", "Ativa"], ["warning", "Em Aviso"], ["disabled", "Bloquear"]].map(([st, lbl]) =>
-            `<button type="button" class="btn ${c.status === st ? "btn-accent" : ""}" data-quick-status="${st}">${lbl}</button>`
+            `<button type="button" class="btn ${c.status === st ? "btn-primary" : ""}" data-quick-status="${st}">${lbl}</button>`
           ).join("")}
         </div>
         <div class="field field-last">
@@ -596,7 +700,7 @@
           </div>
         </div>
         <div>
-          <div class="lbl-sm lbl-mb">Preview ao vivo no ID Pulse do cliente</div>
+          <div class="lbl-sm lbl-mb">Preview no ID Pulse do cliente</div>
           ${previewHtml}
         </div>
         <div class="row-inline">
@@ -608,7 +712,20 @@
         </div>
       `;
     } else {
+      const ri = c.relayInfo || {};
+      const confHtml = ri.conflict?.active ? `
+        <div class="alert-banner">
+          <div class="alert-banner-left">
+            <div class="alert-ico">!</div>
+            <div>
+              <strong>Conflito detectado: <span class="mono">${esc(ri.conflict.hosts)}</span></strong>
+              <p>2 estações tentaram conectar com esta mesma chave (${ri.conflict.count || 1}×). Crie uma nova licença <em>Posto Extra (R$ 0)</em> para o 2º PC.</p>
+            </div>
+          </div>
+        </div>
+      ` : "";
       tabBody = `
+        ${confHtml}
         <div class="grid-2">
           <div class="subpanel tel-card"><div class="tel-lbl">Hostname</div><div class="mono tel-val">${esc(c.lastHostname || "--")}</div></div>
           <div class="subpanel tel-card"><div class="tel-lbl">IP Remoto</div><div class="mono tel-val">${esc(c.lastIp || "--")}</div></div>
@@ -634,15 +751,15 @@
         </div>
         <div class="subpanel kv-card">
           <div>
-            <div class="kv-lbl">Relay Mobile (App sem Tailscale)</div>
+            <div class="kv-lbl">Cloud Relay (App Mobile sem Tailscale)</div>
             <div class="row-inline">
-              <span class="badge ${c.relayOnline ? "badge-ok" : "badge-warn"}">${c.relayOnline ? "WSS Online" : "WSS Offline"}</span>
-              <span class="badge ${c.mobileRelayEnabled !== false ? "badge-info" : "badge-err"}">${c.mobileRelayEnabled !== false ? "Liberado" : "Bloqueado"}</span>
-              ${c.relaySlug ? `<span class="mono muted">${esc(c.relaySlug)}</span>` : ""}
+              <span class="badge ${c.relayOnline ? "b-ok" : "b-warn"}">${c.relayOnline ? "WSS Online" : "WSS Offline"}</span>
+              <span class="badge ${c.mobileRelayEnabled !== false ? "b-info" : "b-err"}">${c.mobileRelayEnabled !== false ? "Liberado" : "Bloqueado"}</span>
+              <span class="badge b-muted mono">${ri.requestsCount || 0} req</span>
             </div>
           </div>
           <div class="row-inline">
-            <button type="button" class="btn btn-sm" data-copy-app="1">Copiar Link do App</button>
+            <button type="button" class="btn btn-sm" data-copy-app="1">Copiar Link App</button>
             <button type="button" class="btn btn-sm ${c.mobileRelayEnabled !== false ? "btn-err" : "btn-soft"}" data-toggle-relay="${c.id}" data-relay-next="${c.mobileRelayEnabled !== false ? "false" : "true"}">${c.mobileRelayEnabled !== false ? "Bloquear Relay" : "Liberar Relay"}</button>
           </div>
         </div>
@@ -665,12 +782,12 @@
             <div class="insp-sub">${esc(c.product)} • R$ ${esc(c.monthlyPrice || 0)}/mês • ${esc(c.inventorySummary?.devices || 0)} dispositivo(s)</div>
           </div>
         </div>
-        <button type="button" class="btn btn-accent btn-sm" data-go-remote="${c.id}">Dispositivos Remotos</button>
+        <button type="button" class="btn btn-sm btn-primary" data-go-remote="${c.id}">Dispositivos Remotos</button>
       </div>
       <div class="seg insp-tabs">
         <button type="button" data-it="features" class="${inspTab === "features" ? "active" : ""}">Privilégios</button>
         <button type="button" data-it="status" class="${inspTab === "status" ? "active" : ""}">Status &amp; Preview</button>
-        <button type="button" data-it="key" class="${inspTab === "key" ? "active" : ""}">Telemetria &amp; Chave</button>
+        <button type="button" data-it="key" class="${inspTab === "key" ? "active" : ""}">Telemetria &amp; Relay</button>
       </div>
       <div class="insp-stack">${tabBody}</div>
     `;
@@ -685,17 +802,17 @@
     const mrrPct = Math.min(100, Math.round((mrr / mrrTarget) * 100));
 
     const rings = [
-      { title: "Meta de MRR", pct: mrrPct, cur: `R$ ${mrr.toLocaleString("pt-BR")}`, goal: `R$ ${mrrTarget.toLocaleString("pt-BR")}`, col: theme === "obsidian" ? "#a3e635" : "#4361ee" },
-      { title: maxVer ? `Frota em v${maxVer}` : "Frota Atualizada", pct: upPct, cur: `${upPct}%`, goal: "100%", col: "#22c55e" },
-      { title: "Taxa de ACK Remoto", pct: ackRate, cur: `${ackRate}%`, goal: `${acked} entregues`, col: "#06b6d4" },
+      { title: "Meta de MRR", pct: mrrPct, cur: `R$ ${mrr.toLocaleString("pt-BR")}`, goal: `R$ ${mrrTarget.toLocaleString("pt-BR")}`, col: "#2563eb" },
+      { title: maxVer ? `Frota em v${maxVer}` : "Frota Atualizada", pct: upPct, cur: `${upPct}%`, goal: "100%", col: "#10b981" },
+      { title: "Taxa de ACK Remoto", pct: ackRate, cur: `${ackRate}%`, goal: `${acked} entregues`, col: "#0284c7" },
     ];
     const circ = 2 * Math.PI * 36;
     $("goalRings").innerHTML = rings.map((r) => `
-      <div class="panel ring-card">
+      <div class="card ring-card">
         <svg width="86" height="86" viewBox="0 0 86 86" style="flex-shrink:0;">
-          <circle cx="43" cy="43" r="36" fill="none" stroke="rgba(100,116,139,0.2)" stroke-width="9"/>
-          <circle cx="43" cy="43" r="36" fill="none" stroke="${r.col}" stroke-width="9" stroke-linecap="round" stroke-dasharray="${circ}" stroke-dashoffset="${circ - (r.pct / 100) * circ}" transform="rotate(-90 43 43)"/>
-          <text x="43" y="48" text-anchor="middle" fill="currentColor" font-size="15" font-weight="800">${r.pct}%</text>
+          <circle cx="43" cy="43" r="36" fill="none" stroke="rgba(100,116,139,0.2)" stroke-width="8"/>
+          <circle cx="43" cy="43" r="36" fill="none" stroke="${r.col}" stroke-width="8" stroke-linecap="round" stroke-dasharray="${circ}" stroke-dashoffset="${circ - (r.pct / 100) * circ}" transform="rotate(-90 43 43)"/>
+          <text x="43" y="48" text-anchor="middle" fill="currentColor" font-size="14" font-weight="800">${r.pct}%</text>
         </svg>
         <div>
           <strong>${esc(r.title)}</strong>
@@ -706,10 +823,10 @@
     `).join("");
 
     $("plansGrid").innerHTML = Object.entries(PLANS).map(([key, p]) => `
-      <div class="panel plan-card">
+      <div class="card plan-card">
         <div class="row-between">
           <strong class="plan-title">${esc(p.name)}</strong>
-          ${key === "pro" ? `<span class="badge b-accent">Mais usado</span>` : ""}
+          ${key === "pro" ? `<span class="badge b-info">Recomendado</span>` : ""}
         </div>
         <div class="lbl-sm">${esc(p.desc)}</div>
         <div class="plan-price">R$ ${p.price}<span> /mês</span></div>
@@ -719,42 +836,92 @@
         <div class="plan-feats">
           ${FEATURES.filter((f) => p.features[f.key]).map((f) => `<div class="plan-feat-row"><span class="plan-plus">+</span><span>${esc(f.label)}</span></div>`).join("")}
         </div>
-        <button type="button" class="btn ${key === "pro" ? "btn-accent" : "btn-soft"} btn-full" data-new-plan="${key}">Emitir neste plano</button>
+        <button type="button" class="btn ${key === "pro" ? "btn-primary" : "btn-soft"} btn-full" data-new-plan="${key}">Emitir neste plano</button>
       </div>
     `).join("");
   }
 
   function renderAudit() {
     const q = ($("auditSearch").value || "").trim().toLowerCase();
+    const critTotal = auditLogs.filter((r) => auditSeverity(r.action) === "critical").length;
+    const warnTotal = auditLogs.filter((r) => auditSeverity(r.action) === "warning").length;
+
+    $("audStatTotal").textContent = String(auditLogs.length);
+    $("audStatCrit").textContent = String(critTotal);
+    $("audStatWarn").textContent = String(warnTotal);
+    $("audStatNoise").textContent = String(legacyRelayNoiseCount);
+    $("auditNoisePill").textContent = legacyRelayNoiseCount > 0
+      ? `${legacyRelayNoiseCount} legado(s) oculto(s)`
+      : "0 ruído legado";
+
+    const cleanBtn = $("btnCleanRelayNoise");
+    if (legacyRelayNoiseCount > 0) {
+      cleanBtn.classList.remove("hidden");
+      cleanBtn.textContent = `Limpar ruído Relay legado (${legacyRelayNoiseCount})`;
+    } else {
+      cleanBtn.classList.add("hidden");
+    }
+
     const rows = auditLogs.filter((r) => {
       const sev = auditSeverity(r.action);
+      const cat = auditCategory(r.action);
       if (sevFilter !== "all" && sev !== sevFilter) return false;
+      if (catFilter !== "all" && cat !== catFilter) return false;
       if (q && !`${r.action} ${r.actor} ${r.target} ${r.details} ${r.ip}`.toLowerCase().includes(q)) return false;
       return true;
     });
+
+    const selected = rows.find((r) => r.id === selAuditId) || rows[0] || null;
+    if (selected) selAuditId = selected.id;
+
     $("auditBody").innerHTML = rows.length
       ? rows.map((r) => {
           const sev = auditSeverity(r.action);
           const sCls = sev === "critical" ? "b-err" : sev === "warning" ? "b-warn" : "b-info";
           const sLbl = sev === "critical" ? "Crítico" : sev === "warning" ? "Aviso" : "Info";
+          const isSel = selected && selected.id === r.id;
           return `
-            <tr>
+            <tr class="clickable ${isSel ? "selected" : ""}" data-sel-audit="${r.id}">
               <td class="mono muted nowrap">${esc(fmtDateTime(r.created_at))}</td>
               <td><span class="badge ${sCls}">${sLbl}</span></td>
-              <td class="mono" style="font-weight:700;">${esc(r.action)}</td>
-              <td>${esc(r.actor)}</td>
+              <td>
+                <div class="mono" style="font-weight:700;">${esc(r.action)}</div>
+                <div class="muted" style="font-size:0.72rem;">${esc(r.details || "--")}</div>
+              </td>
               <td>${esc(r.target || "--")}</td>
-              <td class="muted">${esc(r.details || "--")}</td>
-              <td class="mono muted">${esc(r.ip || "--")}</td>
+              <td class="mono muted nowrap">${esc(r.ip || "--")}</td>
             </tr>
           `;
         }).join("")
-      : `<tr><td colspan="7" class="empty">Nenhum evento de auditoria encontrado.</td></tr>`;
+      : `<tr><td colspan="5" class="empty">Nenhum evento de auditoria encontrado com este filtro.</td></tr>`;
+
+    const insp = $("auditInspector");
+    if (!selected) {
+      insp.innerHTML = `<div class="empty">Selecione um evento na tabela para inspecionar os detalhes.</div>`;
+    } else {
+      const sev = auditSeverity(selected.action);
+      const sCls = sev === "critical" ? "b-err" : sev === "warning" ? "b-warn" : "b-info";
+      insp.innerHTML = `
+        <div class="card-head" style="margin-bottom:0.4rem;">
+          <h3>Detalhe do Evento</h3>
+          <span class="badge ${sCls} mono">${esc(selected.action)}</span>
+        </div>
+        <div>
+          <div class="aud-kv"><span>Categoria</span><strong style="text-transform:capitalize;">${esc(auditCategory(selected.action))}</strong></div>
+          <div class="aud-kv"><span>Ator</span><strong class="mono">${esc(selected.actor)}</strong></div>
+          <div class="aud-kv"><span>Alvo</span><strong>${esc(selected.target || "--")}</strong></div>
+          <div class="aud-kv"><span>IP de origem</span><strong class="mono">${esc(selected.ip || "--")}</strong></div>
+          <div class="aud-kv"><span>Data/Hora</span><strong class="mono">${esc(fmtDateTime(selected.created_at))}</strong></div>
+        </div>
+        <div class="subpanel" style="font-size:0.78rem;">${esc(selected.details || "Sem detalhes adicionais.")}</div>
+        <div class="aud-tip">${esc(auditAdvice(selected.action))}</div>
+      `;
+    }
   }
 
   function renderInfra() {
     $("infraGrace").textContent = `Tolerância offline: ${meta.graceDays || 3} dias`;
-    $("infraVersion").textContent = `v${meta.serverVersion || "3.0.0"}`;
+    $("infraVersion").textContent = `v${meta.serverVersion || "4.0.0"}`;
     $("infraUptime").textContent = `Uptime: ${fmtUptime(meta.uptimeSec)}`;
     $("pubKeyText").value = meta.publicKey || "";
     const single = (meta.publicKey || "").replace(/\r?\n/g, "\\n");
@@ -764,7 +931,7 @@
       ? backups.map((b) => `
           <div class="subpanel bkp-row">
             <div class="truncate"><div class="mono bkp-name">${esc(b.filename)}</div><div class="bkp-date">${esc(fmtDateTime(b.createdAt))}</div></div>
-            <span class="badge b-accent mono">${esc(b.sizeKb)} KB</span>
+            <span class="badge b-info mono">${esc(b.sizeKb)} KB</span>
           </div>
         `).join("")
       : `<div class="empty">Nenhum backup gerado ainda.</div>`;
@@ -849,11 +1016,13 @@
   document.querySelectorAll(".nav-item[data-nav]").forEach((b) => { b.onclick = () => switchNav(b.dataset.nav); });
   $("btnOpenNav").onclick = () => { $("sidebar").classList.add("open"); $("mobBackdrop").classList.remove("hidden"); };
   $("btnCloseNav").onclick = $("mobBackdrop").onclick = () => { $("sidebar").classList.remove("open"); $("mobBackdrop").classList.add("hidden"); };
-  $("btnTheme").onclick = () => { applyTheme(theme === "obsidian" ? "glass" : "obsidian"); renderAll(); };
+  $("btnTheme").onclick = () => { applyTheme(theme === "obsidian" ? "enterprise" : "obsidian"); renderAll(); };
   $("btnRefreshAll").onclick = () => { loadAll(); toast("Dados sincronizados."); };
   $("btnAlertBell").onclick = () => { sevFilter = "critical"; switchNav("audit"); };
+  $("btnDashViewAudit").onclick = () => switchNav("audit");
   $("btnTogglePw").onclick = () => { $("lPass").type = $("lPass").type === "password" ? "text" : "password"; };
   $("btnHeroAddDev").onclick = () => { switchNav("remote"); openDevModal(); };
+  $("btnHeroNewLic").onclick = () => openLicModal(null, "pro");
   $("btnNewRemoteDev").onclick = () => openDevModal();
   $("btnNewRemoteCondo").onclick = () => {
     if (!remoteClientId) return toast("Cadastre um cliente primeiro.", "warn");
@@ -864,6 +1033,24 @@
   $("remoteClientSel").onchange = async (e) => { remoteClientId = Number(e.target.value); await loadRemoteDetail(remoteClientId); renderRemote(); };
   $("btnNewClient").onclick = () => openLicModal(null, "pro");
   $("btnExportCsv").onclick = () => downloadWithAuth("/api/admin/licenses/export.csv", "licencas.csv");
+  $("btnExportAuditCsv").onclick = () => {
+    const q = encodeURIComponent(($("auditSearch").value || "").trim());
+    downloadWithAuth(`/api/admin/audit/export.csv${q ? `?q=${q}` : ""}`, "auditoria_idpulse.csv");
+  };
+  $("btnCleanRelayNoise").onclick = async () => {
+    const ok = await askConfirm(
+      "Limpar ruído Relay legado",
+      `Remover ${legacyRelayNoiseCount} registro(s) antigos de RELAY_CONECTADO da auditoria? Os demais eventos de segurança serão preservados.`,
+      "Limpar registros",
+      false
+    );
+    if (!ok) return;
+    try {
+      const res = await api("/api/admin/audit/relay-noise", { method: "DELETE" });
+      toast(`${res.deleted || 0} registro(s) legado(s) removido(s)!`);
+      await loadAll();
+    } catch (err) { toast(err.message, "err"); }
+  };
   $("btnCopyPub").onclick = () => copyText(meta.publicKey || "", "Chave pública Ed25519");
   $("btnCopyEnv").onclick = () => copyText($("envSnippet").value, "Snippet .env");
   $("btnDownloadDb").onclick = () => downloadWithAuth("/api/admin/backups/download", "licenses.db");
@@ -893,21 +1080,21 @@
     b.onclick = () => {
       chartRange = Number(b.dataset.range);
       document.querySelectorAll("[data-range]").forEach((x) => x.classList.toggle("active", x === b));
-      renderCockpit();
+      renderAll();
     };
   });
   document.querySelectorAll("[data-metric]").forEach((b) => {
     b.onclick = () => {
       chartMetric = b.dataset.metric;
       document.querySelectorAll("[data-metric]").forEach((x) => x.classList.toggle("active", x === b));
-      renderCockpit();
+      renderAll();
     };
   });
   document.querySelectorAll("[data-ctype]").forEach((b) => {
     b.onclick = () => {
       chartType = b.dataset.ctype;
       document.querySelectorAll("[data-ctype]").forEach((x) => x.classList.toggle("active", x === b));
-      renderCockpit();
+      renderAll();
     };
   });
   document.querySelectorAll("[data-st]").forEach((b) => {
@@ -924,6 +1111,7 @@
       renderAudit();
     };
   });
+  $("auditCategory").onchange = (e) => { catFilter = e.target.value; renderAudit(); };
 
   $("clientSearch").addEventListener("input", renderClients);
   $("globalSearch").addEventListener("input", () => { if (nav !== "clients") switchNav("clients"); else renderClients(); });
@@ -934,14 +1122,6 @@
 
   // Delegação global para botões dinâmicos
   document.body.addEventListener("click", async (e) => {
-    const qa = e.target.closest("[data-qa]");
-    if (qa) {
-      const act = qa.dataset.qa;
-      if (act === "remote-add") { switchNav("remote"); openDevModal(); }
-      else if (act === "new-client") openLicModal(null, "pro");
-      else switchNav(act);
-      return;
-    }
     const goRemote = e.target.closest("[data-go-remote]");
     if (goRemote) {
       remoteClientId = Number(goRemote.dataset.goRemote);
@@ -949,10 +1129,19 @@
       switchNav("remote");
       return;
     }
+    const openCliTab = e.target.closest("[data-open-cli-tab]");
+    if (openCliTab) {
+      selClientId = Number(openCliTab.dataset.openCliTab);
+      inspTab = "key";
+      switchNav("clients");
+      return;
+    }
     const openCli = e.target.closest("[data-open-cli]");
     if (openCli) { selClientId = Number(openCli.dataset.openCli); switchNav("clients"); return; }
     const selCli = e.target.closest("[data-sel-cli]");
     if (selCli) { selClientId = Number(selCli.dataset.selCli); renderClients(); return; }
+    const selAud = e.target.closest("[data-sel-audit]");
+    if (selAud) { selAuditId = Number(selAud.dataset.selAudit); renderAudit(); return; }
     const it = e.target.closest("[data-it]");
     if (it) { inspTab = it.dataset.it; renderClients(); return; }
     const addIn = e.target.closest("[data-add-in-condo]");
@@ -1024,8 +1213,8 @@
       }
       const copyApp = e.target.closest("[data-copy-app]");
       if (copyApp) {
-        const link = "https://painel.taild919a9.ts.net/api/license/app/";
-        try { await navigator.clipboard.writeText(link); toast("Link do App copiado!"); } catch { toast(link); }
+        const link = `${window.location.origin}/api/license/app/`;
+        copyText(link, "Link do App");
         return;
       }
       const toggleRelay = e.target.closest("[data-toggle-relay]");

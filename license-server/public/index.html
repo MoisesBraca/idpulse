@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ID Pulse Admin — Central de Controle &amp; Provisionamento Remoto</title>
+  <title>ID Pulse Admin — Enterprise Control Plane</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
-<body class="mode-glass">
+<body class="mode-enterprise">
 
   <!-- Tela de Login -->
   <section id="loginView" class="login-shell hidden">
@@ -20,7 +20,7 @@
         </div>
         <div>
           <h1>ID Pulse Admin</h1>
-          <p>Central de Licenças &amp; Provisionamento Remoto</p>
+          <p>Enterprise Control Plane • Licenças &amp; Governança</p>
         </div>
       </div>
 
@@ -42,13 +42,13 @@
       </div>
 
       <div id="lErr" class="form-err hidden"></div>
-      <button id="btnLoginSubmit" type="submit" class="btn btn-accent btn-full">Entrar na Central</button>
+      <button id="btnLoginSubmit" type="submit" class="btn btn-primary btn-full">Entrar no Control Plane</button>
 
       <div class="login-foot">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
           <rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
         </svg>
-        <span>Assinatura criptográfica Ed25519 • Sessão protegida</span>
+        <span>Assinatura Ed25519 • CSP Estrita • Anti Brute-Force</span>
       </div>
     </form>
   </section>
@@ -69,25 +69,25 @@
           </div>
           <div class="truncate">
             <strong>ID Pulse Admin</strong>
-            <small id="serverVerLabel">Central Remota • v3.0</small>
+            <small id="serverVerLabel">Control Plane • v4.0.0</small>
           </div>
         </div>
-        <button type="button" id="btnCloseNav" class="pill-btn pill-icon mob-only" aria-label="Fechar menu">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        <button type="button" id="btnCloseNav" class="icon-btn mob-only" aria-label="Fechar menu">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
 
       <nav class="side-nav" aria-label="Navegação principal">
-        <div>
-          <div class="nav-group-lbl">Visão Geral</div>
+        <div class="nav-group">
+          <div class="nav-group-lbl">Executivo</div>
           <button type="button" class="nav-item active" data-nav="cockpit">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
             <span class="lbl">Dashboard</span>
           </button>
         </div>
 
-        <div>
-          <div class="nav-group-lbl">Frota &amp; Remoto</div>
+        <div class="nav-group">
+          <div class="nav-group-lbl">Operações</div>
           <button type="button" class="nav-item" data-nav="clients">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
             <span class="lbl">Clientes &amp; Licenças</span>
@@ -100,7 +100,7 @@
           </button>
         </div>
 
-        <div>
+        <div class="nav-group">
           <div class="nav-group-lbl">Comercial</div>
           <button type="button" class="nav-item" data-nav="plans">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/></svg>
@@ -108,8 +108,8 @@
           </button>
         </div>
 
-        <div>
-          <div class="nav-group-lbl">Segurança</div>
+        <div class="nav-group">
+          <div class="nav-group-lbl">Governança</div>
           <button type="button" class="nav-item" data-nav="audit">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
             <span class="lbl">Auditoria</span>
@@ -126,17 +126,17 @@
         <div class="side-meter">
           <div class="side-meter-row">
             <strong>Frota Atualizada</strong>
-            <span id="sideUpPct" class="mono">0%</span>
+            <span id="sideUpPct" class="mono tabular">0%</span>
           </div>
           <div class="meter-track"><div id="sideUpBar" class="meter-fill" style="width:0%"></div></div>
           <div class="side-status">
-            <span class="live-dot" style="width:6px;height:6px;"></span>
-            <span id="sideUptime" class="truncate">Servidor online</span>
+            <span class="status-dot ok live-pulse"></span>
+            <span id="sideUptime" class="truncate">Online</span>
           </div>
         </div>
         <button type="button" id="btnLogout" class="btn-side-logout">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
-          <span>Sair da sessão</span>
+          <span>Encerrar sessão</span>
         </button>
       </div>
     </aside>
@@ -145,25 +145,25 @@
     <div class="main-col">
       <header class="topbar">
         <div class="top-left">
-          <button type="button" id="btnOpenNav" class="pill-btn pill-icon mob-only" aria-label="Abrir menu">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          <button type="button" id="btnOpenNav" class="icon-btn mob-only" aria-label="Abrir menu">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
           </button>
-          <div class="search-pill">
+          <div class="search-box">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <input id="globalSearch" type="search" placeholder="Buscar cliente, chave ou dispositivo..." />
+            <input id="globalSearch" type="search" placeholder="Buscar cliente, chave ou hostname..." />
             <span class="kbd">Ctrl+K</span>
           </div>
         </div>
 
         <div class="top-right">
-          <button type="button" id="btnTheme" class="pill-btn">
+          <button type="button" id="btnTheme" class="btn btn-sm btn-ghost">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-            <span id="themeTxt">Obsidian Dark</span>
+            <span id="themeTxt">Obsidian</span>
           </button>
-          <button type="button" id="btnRefreshAll" class="pill-btn pill-icon" title="Sincronizar dados">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          <button type="button" id="btnRefreshAll" class="icon-btn" title="Sincronizar dados" aria-label="Sincronizar dados">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
           </button>
-          <button type="button" id="btnAlertBell" class="pill-btn pill-icon" title="Alertas de segurança">
+          <button type="button" id="btnAlertBell" class="icon-btn bell-btn" title="Alertas de segurança" aria-label="Alertas de segurança">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
             <span id="bellDot" class="notif-dot hidden"></span>
           </button>
@@ -175,65 +175,82 @@
       </header>
 
       <main class="canvas">
-        <!-- ═══ DASHBOARD ═══ -->
+        <!-- ═══ DASHBOARD EXECUTIVO ═══ -->
         <section id="tab-cockpit" class="section-stack">
-          <div class="hero-row">
+          <div class="page-head">
             <div>
               <div class="eyebrow">
                 <span id="heroDate">--</span>
-                <span>•</span>
-                <span class="c-ok eyebrow-ok"><span class="live-dot dot-sm"></span>Central Operacional Ativa</span>
+                <span class="dot-sep">•</span>
+                <span class="badge b-ok"><span class="status-dot ok live-pulse"></span>Operacional</span>
               </div>
-              <h1 id="heroGreeting" class="hero-title">Boa tarde, Admin</h1>
-              <p id="heroSub" class="hero-sub">Carregando status da frota...</p>
+              <h1 id="heroGreeting" class="page-title">Dashboard Executivo</h1>
+              <p id="heroSub" class="page-sub">Carregando telemetria da frota...</p>
             </div>
             <div class="head-actions">
               <div class="seg" role="group" aria-label="Período">
                 <button type="button" data-range="7">7d</button>
                 <button type="button" data-range="30" class="active">30d</button>
               </div>
-              <button type="button" id="btnHeroAddDev" class="btn btn-accent">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                <span>Add Dispositivo Remoto</span>
+              <button type="button" id="btnHeroAddDev" class="btn">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="12" y1="7" x2="12" y2="13"/><line x1="9" y1="10" x2="15" y2="10"/></svg>
+                <span>Dispositivo Remoto</span>
+              </button>
+              <button type="button" id="btnHeroNewLic" class="btn btn-primary">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>Nova Licença</span>
               </button>
             </div>
           </div>
 
-          <div class="quick-strip">
-            <button type="button" class="quick-card" data-qa="remote-add">
-              <span class="quick-ico qi-blue"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="12" y1="7" x2="12" y2="13"/><line x1="9" y1="10" x2="15" y2="10"/></svg></span>
-              <div class="truncate"><strong>Add Dispositivo</strong><small>Remoto Ed25519</small></div>
-            </button>
-            <button type="button" class="quick-card" data-qa="new-client">
-              <span class="quick-ico qi-indigo"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg></span>
-              <div class="truncate"><strong>Nova Licença</strong><small>Emitir chave</small></div>
-            </button>
-            <button type="button" class="quick-card" data-qa="clients">
-              <span class="quick-ico qi-green"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg></span>
-              <div class="truncate"><strong>Privilégios</strong><small id="qaCliSub">Gerenciar</small></div>
-            </button>
-            <button type="button" class="quick-card" data-qa="plans">
-              <span class="quick-ico qi-amber"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></span>
-              <div class="truncate"><strong>Metas &amp; Planos</strong><small>3 pacotes</small></div>
-            </button>
-            <button type="button" class="quick-card" data-qa="audit">
-              <span class="quick-ico qi-rose"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></span>
-              <div class="truncate"><strong>Auditoria</strong><small id="qaSecSub">0 alertas</small></div>
-            </button>
-            <button type="button" class="quick-card" data-qa="infra">
-              <span class="quick-ico qi-cyan"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></span>
-              <div class="truncate"><strong>Backup DB</strong><small>Ed25519</small></div>
-            </button>
+          <!-- Banner Dinâmico de Conflito Cloud Relay (2 PCs na mesma chave) -->
+          <div id="relayConflictBanner" class="alert-banner hidden"></div>
+
+          <!-- 4 KPIs Executivos -->
+          <div class="kpi-grid">
+            <div class="card kpi-card">
+              <div class="kpi-top">
+                <span>MRR Ativo</span>
+                <span class="badge b-ok">Ativo</span>
+              </div>
+              <div id="kpiMrr" class="kpi-val mono tabular">R$ 0</div>
+              <div id="kpiMrrSub" class="kpi-sub">--</div>
+            </div>
+            <div class="card kpi-card">
+              <div class="kpi-top">
+                <span>Licenças Online (24h)</span>
+                <span id="kpiOnlineBadge" class="badge b-ok">100%</span>
+              </div>
+              <div id="kpiOnline" class="kpi-val mono tabular">0 / 0</div>
+              <div id="kpiOnlineSub" class="kpi-sub">--</div>
+            </div>
+            <div class="card kpi-card">
+              <div class="kpi-top">
+                <span>Frota Gerenciada</span>
+                <span id="kpiVerBadge" class="badge b-info">--</span>
+              </div>
+              <div id="kpiDevs" class="kpi-val mono tabular">0</div>
+              <div id="kpiDevsSub" class="kpi-sub">--</div>
+            </div>
+            <div class="card kpi-card">
+              <div class="kpi-top">
+                <span>Postura &amp; Alertas</span>
+                <span id="kpiWssBadge" class="badge b-info">0 WSS</span>
+              </div>
+              <div id="kpiAlerts" class="kpi-val mono tabular">0</div>
+              <div id="kpiAlertsSub" class="kpi-sub">--</div>
+            </div>
           </div>
 
-          <div class="hero-grid">
-            <div class="panel">
+          <!-- Grid Principal: Gráfico + Coluna de Saúde/Segurança -->
+          <div class="dash-grid">
+            <div class="card chart-card">
               <div class="chart-head">
                 <div>
-                  <div class="eyebrow"><span class="live-dot" style="width:6px;height:6px;"></span><span id="chartSubtitle">Receita Recorrente (MRR)</span></div>
+                  <div class="card-kicker" id="chartSubtitle">Receita Recorrente (MRR)</div>
                   <div class="chart-val-row">
-                    <span id="chartHeroVal" class="chart-val">R$ 0</span>
-                    <span id="chartDeltaBadge" class="badge b-ok">Tempo real</span>
+                    <span id="chartHeroVal" class="chart-val mono tabular">R$ 0</span>
+                    <span class="badge b-ok">Tempo real</span>
                   </div>
                 </div>
                 <div class="head-actions">
@@ -247,62 +264,82 @@
                   </div>
                 </div>
               </div>
-
               <div id="chartBox" class="chart-wrap"></div>
-
-              <div class="mini-kpis">
-                <div><span>Dispositivos gerenciados</span><strong id="kpiDevs">0</strong></div>
-                <div><span>Estações online (24h)</span><strong id="kpiOnline">0 / 0</strong></div>
-                <div><span>Comandos ACK</span><strong id="kpiAck">0</strong></div>
-                <div><span>Alertas críticos</span><strong id="kpiAlerts" class="c-err">0</strong></div>
+              <div class="chart-meta-row">
+                <div><span>Comandos ACK</span><strong id="kpiAck" class="mono tabular">0</strong></div>
+                <div><span>Req. Cloud Relay</span><strong id="kpiRelayReqs" class="mono tabular">0</strong></div>
+                <div><span>Ruído Relay filtrado</span><strong id="kpiNoiseFiltered" class="mono tabular">0</strong></div>
               </div>
             </div>
 
-            <div class="live-card">
-              <div class="live-top">
-                <span class="eyebrow-ok"><span class="live-dot"></span>Live • Monitor</span>
-                <span class="mono live-proto">HTTPS Pull</span>
+            <div class="side-cards-col">
+              <div class="card">
+                <div class="card-head">
+                  <h3>Saúde do Cloud Relay</h3>
+                  <span id="relayHealthBadge" class="badge b-muted">0 ativos</span>
+                </div>
+                <div id="relayHealthList" class="stack-sm"></div>
+                <button type="button" id="btnDashViewAudit" class="btn btn-sm btn-full mt-sm">Ver trilha de auditoria</button>
               </div>
+
+              <div class="card">
+                <div class="card-head">
+                  <h3>Postura de Segurança</h3>
+                  <span class="badge b-ok">Conforme</span>
+                </div>
+                <div class="posture-list">
+                  <div class="posture-row"><span>Assinatura Ed25519</span><span class="badge b-ok">OK</span></div>
+                  <div class="posture-row"><span>CSP Estrita &amp; Rate Limit</span><span class="badge b-ok">OK</span></div>
+                  <div class="posture-row"><span>Auditoria Zero-Noise</span><span class="badge b-ok">OK</span></div>
+                  <div class="posture-row"><span>Backup Diário (14d)</span><span class="badge b-ok">OK</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Atividade Recente -->
+          <div class="card">
+            <div class="card-head">
               <div>
-                <div class="live-label">Estações ativas agora</div>
-                <div id="liveBig" class="live-big">0 <span>online</span></div>
-                <div id="liveSub" class="live-sub">Fila remota sincronizada</div>
+                <h3>Atividade Recente</h3>
+                <p class="card-sub">Últimos comandos remotos e estações sincronizadas</p>
               </div>
-              <div id="liveFeed" class="live-feed"></div>
+              <span id="liveSub" class="badge b-muted">Sincronizado</span>
             </div>
+            <div id="liveFeed" class="feed-grid"></div>
           </div>
         </section>
 
         <!-- ═══ DISPOSITIVOS REMOTOS ═══ -->
-        <section id="tab-remote" class="hidden section-stack-sm">
+        <section id="tab-remote" class="hidden section-stack">
           <div class="page-head">
             <div>
-              <h2>Provisionamento Remoto de Dispositivos</h2>
-              <p>Adicione faciais, controladoras e VPNs em qualquer cliente sem abrir portas no roteador</p>
+              <h1 class="page-title">Provisionamento Remoto</h1>
+              <p class="page-sub">Adicione faciais, controladoras e VPNs com assinatura Ed25519 sem abrir portas</p>
             </div>
             <div class="head-actions">
-              <select id="remoteClientSel" class="remote-sel"></select>
-              <button type="button" id="btnNewRemoteCondo" class="btn">+ Novo Condomínio</button>
-              <button type="button" id="btnNewRemoteDev" class="btn btn-accent">+ Adicionar Dispositivo</button>
+              <select id="remoteClientSel" class="select-ctrl"></select>
+              <button type="button" id="btnNewRemoteCondo" class="btn">+ Condomínio</button>
+              <button type="button" id="btnNewRemoteDev" class="btn btn-primary">+ Dispositivo</button>
             </div>
           </div>
 
-          <div class="panel flow-bar">
+          <div class="card flow-bar">
             <div class="flow-step"><span class="step-num">1</span><span><strong>Central assina comando</strong> com chave privada <span class="mono">Ed25519</span></span></div>
             <div class="flow-step"><span class="step-num">2</span><span><strong>ID Pulse busca via HTTPS</strong> a cada 30s (zero portas abertas)</span></div>
-            <div class="flow-step"><span class="step-num">3</span><span><strong>Grava no SQLite local</strong> (<span class="mono">AES-256-GCM</span>) e devolve <span class="mono">ACK</span></span></div>
+            <div class="flow-step"><span class="step-num">3</span><span><strong>Grava no SQLite local</strong> (<span class="mono">AES-256-GCM</span>) e envia <span class="mono">ACK</span></span></div>
           </div>
 
           <div class="split-remote">
             <div id="remoteInventory" class="section-stack-sm"></div>
 
-            <div class="panel panel-stack">
-              <div class="page-head queue-head">
+            <div class="card">
+              <div class="card-head">
                 <div>
-                  <h3 class="panel-title-sm">Fila de Comandos</h3>
-                  <p class="panel-sub-sm">Entrega assinada em Ed25519</p>
+                  <h3>Fila de Comandos</h3>
+                  <p class="card-sub">Entrega assinada em Ed25519</p>
                 </div>
-                <button type="button" id="btnRefreshRemote" class="btn btn-sm btn-soft">Atualizar</button>
+                <button type="button" id="btnRefreshRemote" class="btn btn-sm">Atualizar</button>
               </div>
               <div id="commandQueue" class="queue-list"></div>
             </div>
@@ -310,11 +347,11 @@
         </section>
 
         <!-- ═══ CLIENTES & LICENÇAS ═══ -->
-        <section id="tab-clients" class="hidden section-stack-sm">
+        <section id="tab-clients" class="hidden section-stack">
           <div class="page-head">
             <div>
-              <h2>Clientes &amp; Privilégios</h2>
-              <p>Gerencie chaves, módulos liberados, mensalidade, validade e preview de aviso/bloqueio</p>
+              <h1 class="page-title">Clientes &amp; Licenças</h1>
+              <p class="page-sub">Privilégios, cobrança, status em tempo real e controle individual do Cloud Relay</p>
             </div>
             <div class="head-actions">
               <div class="seg" role="group">
@@ -324,40 +361,84 @@
                 <button type="button" data-st="disabled">Bloqueadas</button>
               </div>
               <button type="button" id="btnExportCsv" class="btn">Exportar CSV</button>
-              <button type="button" id="btnNewClient" class="btn btn-accent">+ Nova Licença</button>
+              <button type="button" id="btnNewClient" class="btn btn-primary">+ Nova Licença</button>
             </div>
           </div>
 
           <div class="split-clients">
-            <div class="panel">
+            <div class="card">
               <input id="clientSearch" type="search" placeholder="Filtrar cliente, chave ou hostname..." />
               <div id="clientList" class="cli-list"></div>
             </div>
-            <div id="clientInspector" class="panel"></div>
+            <div id="clientInspector" class="card"></div>
           </div>
         </section>
 
         <!-- ═══ METAS & PLANOS ═══ -->
-        <section id="tab-plans" class="hidden section-stack-sm">
+        <section id="tab-plans" class="hidden section-stack">
           <div class="page-head">
             <div>
-              <h2>Metas &amp; Planos</h2>
-              <p>Indicadores de crescimento e pacotes comerciais prontos para aplicar em 1 clique</p>
+              <h1 class="page-title">Metas &amp; Planos</h1>
+              <p class="page-sub">Indicadores de crescimento e pacotes comerciais prontos para aplicar em 1 clique</p>
             </div>
           </div>
           <div id="goalRings" class="rings-grid"></div>
           <div id="plansGrid" class="plans-grid"></div>
         </section>
 
-        <!-- ═══ AUDITORIA ═══ -->
-        <section id="tab-audit" class="hidden section-stack-sm">
+        <!-- ═══ AUDITORIA & COMPLIANCE (ZERO-NOISE) ═══ -->
+        <section id="tab-audit" class="hidden section-stack">
           <div class="page-head">
             <div>
-              <h2>Segurança &amp; Auditoria</h2>
-              <p>Log completo de acessos, brute-force bloqueados e provisionamentos remotos</p>
+              <h1 class="page-title">Auditoria &amp; Compliance</h1>
+              <p class="page-sub">Trilha executiva limpa — sem spam de <span class="mono">RELAY_CONECTADO</span></p>
             </div>
             <div class="head-actions">
-              <input id="auditSearch" type="search" placeholder="Buscar evento, alvo ou IP..." class="audit-input" />
+              <button type="button" id="btnCleanRelayNoise" class="btn btn-warn hidden">Limpar ruído Relay legado</button>
+              <button type="button" id="btnExportAuditCsv" class="btn">Exportar CSV</button>
+            </div>
+          </div>
+
+          <div class="noise-banner">
+            <div class="noise-banner-text">
+              <div class="row-inline">
+                <strong>Filtro Inteligente Cloud Relay</strong>
+                <span class="badge b-ok">Zero-Noise Ativo</span>
+              </div>
+              <p>Reconexões normais não entram mais na auditoria principal; conflitos de 2 PCs na mesma chave são pausados por 5 min e consolidados em <strong>1 único alerta</strong> (<span class="mono">RELAY_CONFLITO_2PC</span>).</p>
+            </div>
+            <span id="auditNoisePill" class="badge b-muted mono">0 legado</span>
+          </div>
+
+          <div class="kpi-grid">
+            <div class="card kpi-card compact">
+              <div class="kpi-top"><span>Eventos Úteis</span></div>
+              <div id="audStatTotal" class="kpi-val mono tabular">0</div>
+            </div>
+            <div class="card kpi-card compact">
+              <div class="kpi-top"><span>Críticos</span></div>
+              <div id="audStatCrit" class="kpi-val mono tabular c-err">0</div>
+            </div>
+            <div class="card kpi-card compact">
+              <div class="kpi-top"><span>Avisos / Conflitos</span></div>
+              <div id="audStatWarn" class="kpi-val mono tabular c-warn">0</div>
+            </div>
+            <div class="card kpi-card compact">
+              <div class="kpi-top"><span>Ruído Legado Oculto</span></div>
+              <div id="audStatNoise" class="kpi-val mono tabular">0</div>
+            </div>
+          </div>
+
+          <div class="card filter-toolbar">
+            <input id="auditSearch" type="search" placeholder="Buscar evento, ator, alvo ou IP..." class="audit-input" />
+            <div class="head-actions">
+              <select id="auditCategory" class="select-ctrl">
+                <option value="all">Todas categorias</option>
+                <option value="seguranca">Segurança</option>
+                <option value="licencas">Licenças</option>
+                <option value="remoto">Remoto</option>
+                <option value="relay">Relay</option>
+              </select>
               <div class="seg" role="group">
                 <button type="button" data-sev="all" class="active">Todos</button>
                 <button type="button" data-sev="critical">Críticos</button>
@@ -366,75 +447,80 @@
               </div>
             </div>
           </div>
-          <div class="panel panel-flush">
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Data/Hora</th>
-                    <th>Severidade</th>
-                    <th>Evento</th>
-                    <th>Ator</th>
-                    <th>Alvo</th>
-                    <th>Detalhes</th>
-                    <th>IP</th>
-                  </tr>
-                </thead>
-                <tbody id="auditBody"></tbody>
-              </table>
+
+          <div class="split-audit">
+            <div class="card panel-flush">
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Data/Hora</th>
+                      <th>Nível</th>
+                      <th>Evento</th>
+                      <th>Alvo</th>
+                      <th>IP</th>
+                    </tr>
+                  </thead>
+                  <tbody id="auditBody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div id="auditInspector" class="card audit-inspector">
+              <div class="empty">Selecione um evento na tabela para inspecionar os detalhes técnicos.</div>
             </div>
           </div>
         </section>
 
-        <!-- ═══ INFRA & BACKUPS ═══ -->
-        <section id="tab-infra" class="hidden section-stack-sm">
+        <!-- ═══ ED25519 & BACKUPS ═══ -->
+        <section id="tab-infra" class="hidden section-stack">
           <div class="page-head">
             <div>
-              <h2>Ed25519 &amp; Backups</h2>
-              <p>Chave pública de validação, snippet de configuração e cópias de segurança de licenses.db</p>
+              <h1 class="page-title">Infraestrutura &amp; Ed25519</h1>
+              <p class="page-sub">Chave pública de validação, snippet de ambiente e cópias de segurança de licenses.db</p>
             </div>
           </div>
 
           <div class="infra-grid">
-            <div class="panel">
-              <div class="eyebrow">Assinatura</div>
+            <div class="card">
+              <div class="card-kicker">Assinatura</div>
               <div class="infra-val">Ed25519 • Assimétrica</div>
               <div class="infra-sub" id="infraGrace">Tolerância offline: 3 dias</div>
             </div>
-            <div class="panel">
-              <div class="eyebrow">Versão do Servidor</div>
-              <div class="infra-val" id="infraVersion">v3.0.0</div>
+            <div class="card">
+              <div class="card-kicker">Versão do Servidor</div>
+              <div class="infra-val" id="infraVersion">v4.0.0</div>
               <div class="infra-sub" id="infraUptime">Uptime --</div>
             </div>
-            <div class="panel">
-              <div class="eyebrow">Proteção</div>
+            <div class="card">
+              <div class="card-kicker">Proteção</div>
               <div class="infra-val">CSP Estrita • Anti Brute-Force</div>
               <div class="infra-sub">Sessão 24h com revogação real</div>
             </div>
           </div>
 
           <div class="infra-cols">
-            <div class="panel panel-stack">
-              <div class="page-head">
-                <h3 class="panel-title-sm">Chave Pública Ed25519</h3>
-                <button type="button" id="btnCopyPub" class="btn btn-sm btn-accent">Copiar Chave</button>
+            <div class="card stack-md">
+              <div class="card-head">
+                <h3>Chave Pública Ed25519</h3>
+                <button type="button" id="btnCopyPub" class="btn btn-sm btn-primary">Copiar Chave</button>
               </div>
               <textarea id="pubKeyText" rows="5" readonly class="code-box"></textarea>
-              <div class="page-head">
-                <h3 class="panel-title-sm">Snippet .env</h3>
+              <div class="card-head">
+                <h3>Snippet .env</h3>
                 <button type="button" id="btnCopyEnv" class="btn btn-sm">Copiar snippet</button>
               </div>
               <textarea id="envSnippet" rows="3" readonly class="code-box"></textarea>
             </div>
 
-            <div class="panel panel-stack">
-              <div class="page-head">
+            <div class="card stack-md">
+              <div class="card-head">
                 <div>
-                  <h3 class="panel-title-sm">Backups Automáticos</h3>
-                  <p class="panel-sub-sm">Retenção de 14 dias (mín. 5 cópias)</p>
+                  <h3>Backups Automáticos</h3>
+                  <p class="card-sub">Retenção de 14 dias (mín. 5 cópias)</p>
                 </div>
                 <div class="head-actions">
-                  <button type="button" id="btnRunBackup" class="btn btn-sm btn-accent">Gerar agora</button>
+                  <button type="button" id="btnRunBackup" class="btn btn-sm btn-primary">Gerar agora</button>
                   <button type="button" id="btnDownloadDb" class="btn btn-sm">Baixar .db</button>
                 </div>
               </div>
@@ -454,7 +540,7 @@
           <h3 id="licModalTitle">Nova Licença</h3>
           <p id="licModalSub">Uma chave única Ed25519 será gerada automaticamente</p>
         </div>
-        <button type="button" class="pill-btn pill-icon" data-close="licModal" aria-label="Fechar">✕</button>
+        <button type="button" class="icon-btn" data-close="licModal" aria-label="Fechar">✕</button>
       </div>
       <div class="modal-body">
         <input type="hidden" id="fId" />
@@ -484,11 +570,11 @@
           <div class="field"><label for="fMaxUsers">Máx. Usuários</label><input id="fMaxUsers" type="number" min="0" value="0" /></div>
         </div>
         <div class="field"><label for="fMsg">Mensagem em Aviso / Bloqueio</label><input id="fMsg" placeholder="Ex: Mensalidade em aberto — fale no WhatsApp" /></div>
-        <div class="field" style="margin-bottom:0;"><label for="fNotes">Observações internas</label><textarea id="fNotes" rows="2"></textarea></div>
+        <div class="field field-last"><label for="fNotes">Observações internas</label><textarea id="fNotes" rows="2"></textarea></div>
       </div>
       <div class="modal-foot">
         <button type="button" class="btn" data-close="licModal">Cancelar</button>
-        <button type="submit" class="btn btn-accent">Salvar Licença</button>
+        <button type="submit" class="btn btn-primary">Salvar Licença</button>
       </div>
     </form>
   </div>
@@ -501,7 +587,7 @@
           <h3>Adicionar Dispositivo Remotamente</h3>
           <p id="devModalSub">Comando assinado em Ed25519 e enviado via fila HTTPS</p>
         </div>
-        <button type="button" class="pill-btn pill-icon" data-close="devModal" aria-label="Fechar">✕</button>
+        <button type="button" class="icon-btn" data-close="devModal" aria-label="Fechar">✕</button>
       </div>
       <div class="modal-body">
         <div class="grid-2">
@@ -533,7 +619,7 @@
       </div>
       <div class="modal-foot">
         <button type="button" class="btn" data-close="devModal">Cancelar</button>
-        <button type="submit" class="btn btn-accent">Assinar e Enviar para Fila</button>
+        <button type="submit" class="btn btn-primary">Assinar e Enviar para Fila</button>
       </div>
     </form>
   </div>
@@ -546,16 +632,16 @@
           <h3>Novo Condomínio Remoto</h3>
           <p>Enfileira o comando ADD_CONDO assinado em Ed25519</p>
         </div>
-        <button type="button" class="pill-btn pill-icon" data-close="condoModal" aria-label="Fechar">✕</button>
+        <button type="button" class="icon-btn" data-close="condoModal" aria-label="Fechar">✕</button>
       </div>
       <div class="modal-body">
         <div class="field"><label for="cName">Nome do Condomínio *</label><input id="cName" required placeholder="Ex: Residencial Bela Vista" /></div>
         <div class="field"><label for="cCity">Cidade (opcional)</label><input id="cCity" placeholder="Ex: Sorocaba" /></div>
-        <div class="field" style="margin-bottom:0;"><label for="cPartner">Parceiro (opcional)</label><input id="cPartner" placeholder="Ex: 2BSpace" /></div>
+        <div class="field field-last"><label for="cPartner">Parceiro (opcional)</label><input id="cPartner" placeholder="Ex: 2BSpace" /></div>
       </div>
       <div class="modal-foot">
         <button type="button" class="btn" data-close="condoModal">Cancelar</button>
-        <button type="submit" class="btn btn-accent">Enviar Comando</button>
+        <button type="submit" class="btn btn-primary">Enviar Comando</button>
       </div>
     </form>
   </div>
@@ -565,10 +651,10 @@
     <div class="modal sm">
       <div class="modal-head">
         <h3 id="confirmTitle">Confirmar ação</h3>
-        <button type="button" class="pill-btn pill-icon" data-close="confirmOverlay" aria-label="Fechar">✕</button>
+        <button type="button" class="icon-btn" data-close="confirmOverlay" aria-label="Fechar">✕</button>
       </div>
       <div class="modal-body">
-        <p id="confirmText" style="margin:0; font-size:0.82rem; color:rgba(226,232,240,0.86);"></p>
+        <p id="confirmText" class="confirm-text"></p>
       </div>
       <div class="modal-foot">
         <button type="button" class="btn" id="btnConfirmCancel">Cancelar</button>

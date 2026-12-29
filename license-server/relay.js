@@ -44,8 +44,26 @@ function pickSafeRequestHeaders(headers = {}, clientIp = "") {
 
 function createRelayManager({ store, formatLicenseRow, recordAudit, getClientIp }) {
   const agents = new Map(); // licenseId -> agent
+  const relayMetrics = new Map(); // licenseId -> metrics
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD });
   let heartbeatTimer = null;
+  const CONFLICT_ACTIVE_MS = 30 * 60 * 1000;
+
+  function ensureMetrics(licenseId) {
+    const key = Number(licenseId);
+    if (!relayMetrics.has(key)) {
+      relayMetrics.set(key, {
+        requestsCount: 0,
+        lastReqAt: "",
+        conflictCount: 0,
+        conflictHosts: "",
+        conflictAt: "",
+        lastConnectedAt: "",
+        lastHostname: "",
+      });
+    }
+    return relayMetrics.get(key);
+  }
 
   function resolveLicenseBySlug(slug) {
     const clean = String(slug || "").trim().toLowerCase();
@@ -65,7 +83,7 @@ function createRelayManager({ store, formatLicenseRow, recordAudit, getClientIp 
     return Boolean(agent && agent.ws && agent.ws.readyState === WebSocket.OPEN);
   }
 
-  function disconnectLicense(licenseId, reason = "Desconectado pelo administrador") {
+  function disconnectLicense(licenseId, reason = "Desconectado pelo administrador", closeCode = 4003) {
     const agent = agents.get(Number(licenseId));
     if (!agent) return false;
     agents.delete(Number(licenseId));
@@ -75,11 +93,66 @@ function createRelayManager({ store, formatLicenseRow, recordAudit, getClientIp 
     }
     agent.pending.clear();
     try {
-      agent.ws.close(4003, reason.slice(0, 120));
+      agent.ws.close(closeCode, reason.slice(0, 120));
     } catch {
       // ignore
     }
     return true;
+  }
+
+  function getLicenseRelayInfo(licenseId) {
+    const id = Number(licenseId);
+    const agent = agents.get(id);
+    const m = ensureMetrics(id);
+    const online = Boolean(agent && agent.ws && agent.ws.readyState === WebSocket.OPEN);
+    const conflictActive = Boolean(
+      m.conflictAt && (Date.now() - new Date(m.conflictAt).getTime()) < CONFLICT_ACTIVE_MS
+    );
+    return {
+      online,
+      hostname: online ? (agent.hostname || m.lastHostname || "") : (m.lastHostname || ""),
+      appVersion: online ? (agent.appVersion || "") : "",
+      connectedAt: online ? (agent.connectedAt || "") : (m.lastConnectedAt || ""),
+      requestsCount: m.requestsCount || 0,
+      lastReqAt: m.lastReqAt || "",
+      conflict: {
+        active: conflictActive,
+        hosts: m.conflictHosts || "",
+        at: m.conflictAt || "",
+        count: m.conflictCount || 0,
+      },
+    };
+  }
+
+  function getRelaySummary() {
+    let onlineCount = 0;
+    for (const agent of agents.values()) {
+      if (agent && agent.ws && agent.ws.readyState === WebSocket.OPEN) onlineCount += 1;
+    }
+    let totalRequests = 0;
+    const conflicts = [];
+    const now = Date.now();
+    for (const [licId, m] of relayMetrics.entries()) {
+      totalRequests += m.requestsCount || 0;
+      if (m.conflictAt && (now - new Date(m.conflictAt).getTime()) < CONFLICT_ACTIVE_MS) {
+        const row = store.get("SELECT client_name FROM licenses WHERE id = ?", [licId]);
+        if (row) {
+          conflicts.push({
+            licenseId: licId,
+            clientName: row.client_name,
+            hosts: m.conflictHosts || "",
+            at: m.conflictAt,
+            count: m.conflictCount || 1,
+          });
+        }
+      }
+    }
+    return {
+      onlineCount,
+      conflictCount: conflicts.length,
+      totalRequests,
+      conflicts,
+    };
   }
 
   function listPublicBases() {
@@ -180,26 +253,55 @@ function createRelayManager({ store, formatLicenseRow, recordAudit, getClientIp 
 
         const allRows = store.all("SELECT id, client_name FROM licenses");
         const slug = getSlugForLicense(lic, allRows);
+        const metrics = ensureMetrics(lic.id);
 
         if (agents.has(lic.id)) {
-          disconnectLicense(lic.id, "Substituído por nova conexão WSS");
+          const existing = agents.get(lic.id);
+          const sameMachine =
+            (existing.machineId && machineId && existing.machineId === machineId) ||
+            (!existing.machineId && !machineId && existing.hostname && hostname && existing.hostname === hostname);
+          if (!sameMachine) {
+            const existingLabel = existing.hostname || existing.machineId || "PC-1";
+            const incomingLabel = hostname || machineId || "PC-2";
+            const hosts = `${existingLabel} × ${incomingLabel}`;
+            metrics.conflictCount = (metrics.conflictCount || 0) + 1;
+            metrics.conflictHosts = hosts;
+            metrics.conflictAt = nowIso;
+            disconnectLicense(lic.id, `Outra estação assumiu esta licença (${incomingLabel})`, 4009);
+            recordAudit(
+              "relay",
+              "RELAY_CONFLITO_2PC",
+              lic.clientName,
+              `${hosts} disputando a mesma licença (reconexão pausada 5 min)`,
+              ip,
+              { throttleMs: 15 * 60 * 1000 }
+            );
+          } else {
+            disconnectLicense(lic.id, "Reconexão da mesma estação", 4000);
+          }
         }
+
+        metrics.lastConnectedAt = nowIso;
+        metrics.lastHostname = hostname || lic.lastHostname;
 
         authedAgent = {
           ws,
           licenseId: lic.id,
           slug,
           clientName: lic.clientName,
+          machineId,
           hostname: hostname || lic.lastHostname,
+          appVersion: appVersion || lic.lastVersion,
           connectedAt: nowIso,
+          requestCount: 0,
           pending: new Map(),
           isAlive: () => isAlive,
           markPing: () => { isAlive = false; },
         };
         agents.set(lic.id, authedAgent);
 
+        // Conexões normais do Relay atualizam apenas métricas/saúde (sem poluir a Auditoria!)
         ws.send(JSON.stringify({ type: "auth_ok", slug, clientName: lic.clientName }));
-        recordAudit("relay", "RELAY_CONECTADO", lic.clientName, `${hostname || "--"} (${appVersion || "?"})`, ip, { throttleMs: 60000 });
         return;
       }
 
@@ -303,6 +405,10 @@ function createRelayManager({ store, formatLicenseRow, recordAudit, getClientIp 
     const reqId = crypto.randomUUID();
     const isSlow = /pdf|digifort|status-report|final-report/i.test(subPath);
     const timeoutMs = isSlow ? PDF_PROXY_TIMEOUT_MS : DEFAULT_PROXY_TIMEOUT_MS;
+    const metrics = ensureMetrics(lic.id);
+    agent.requestCount = (agent.requestCount || 0) + 1;
+    metrics.requestsCount = (metrics.requestsCount || 0) + 1;
+    metrics.lastReqAt = new Date().toISOString();
 
     const bodyBuf = Buffer.isBuffer(req.body)
       ? req.body
@@ -371,6 +477,8 @@ function createRelayManager({ store, formatLicenseRow, recordAudit, getClientIp 
     listPublicBases,
     isLicenseOnline,
     disconnectLicense,
+    getLicenseRelayInfo,
+    getRelaySummary,
     getSlugForLicense: (lic) => {
       const allRows = store.all("SELECT id, client_name FROM licenses");
       return getSlugForLicense(lic, allRows);
