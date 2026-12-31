@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useEffect } from "react";
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, DoorOpen, AlertTriangle, ClipboardCheck, Phone } from "lucide-react";
 import { classifyOutageReason, formatOfflineSince, isDeviceFailing } from "../lib/format";
 import { apiRequest } from "../lib/api";
 
@@ -10,6 +10,10 @@ export default function InicioTab({
   partners,
   digifortSummary,
   connectionState,
+  relayBases = [],
+  activeBaseSlug = "",
+  onSwitchRelayBase,
+  onNavigateTab,
   onOpenServerModal,
   onSelectDevice,
   onRefreshData,
@@ -63,6 +67,9 @@ export default function InicioTab({
   const vpns = filteredDevices.filter((d) => d.type === "vpn");
   const vpnsOk = vpns.filter((d) => d.status !== "offline").length;
   const outages = filteredDevices.filter(isDeviceFailing);
+  const totalMonitored = filteredDevices.length;
+  const healthyCount = Math.max(0, totalMonitored - outages.length);
+  const healthPct = totalMonitored > 0 ? Math.round((healthyCount / totalMonitored) * 1000) / 10 : 100;
 
   // Últimas 12 horas ou janela com mais movimento
   const hourBars = useMemo(() => {
@@ -94,8 +101,23 @@ export default function InicioTab({
   return (
     <div className="screen-scroll">
       <div className="screen-header">
-        <div>
-          <h1 className="screen-title">ID Pulse NOC</h1>
+        <div style={{ minWidth: 0 }}>
+          {relayBases.length > 1 && onSwitchRelayBase ? (
+            <select
+              className="quick-base-select"
+              aria-label="Trocar base ativa"
+              value={activeBaseSlug}
+              onChange={(e) => onSwitchRelayBase(e.target.value)}
+            >
+              {relayBases.map((b) => (
+                <option key={b.slug} value={b.slug}>
+                  {b.name}{b.online ? " • ON" : " • OFF"}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <h1 className="screen-title">ID Pulse NOC</h1>
+          )}
           <p className="screen-subtitle">
             {user?.role === "admin" ? "Admin • Visão Global" : user?.role === "operator" ? "Operador • Campo" : "Visualizador"}
           </p>
@@ -144,6 +166,55 @@ export default function InicioTab({
             {p}
           </button>
         ))}
+      </div>
+
+      {/* Hero Saúde Geral */}
+      <div className="hero-health">
+        <div className="hero-health-top">
+          <div>
+            <div className="muted" style={{ fontSize: 12 }}>Saúde Geral da Operação</div>
+            <div className="hero-pct">{healthPct.toFixed(1)}%</div>
+          </div>
+          <button
+            type="button"
+            className={`badge badge-btn ${outages.length > 0 ? "badge-danger" : "badge-success"}`}
+            onClick={() => onNavigateTab?.("acessos", outages.length > 0 ? "offline" : "all")}
+          >
+            {outages.length > 0 ? `${outages.length} queda(s) →` : "Operação OK"}
+          </button>
+        </div>
+        <div className="progress-track">
+          <div
+            className="progress-fill"
+            style={{
+              width: `${Math.max(4, healthPct)}%`,
+              background: healthPct >= 95 ? "var(--success)" : healthPct >= 85 ? "var(--warning)" : "var(--danger)",
+            }}
+          />
+        </div>
+        <div className="muted" style={{ fontSize: 12 }}>
+          {healthyCount}/{totalMonitored} dispositivo(s) estáveis em {filteredCondos.length} condomínio(s)
+        </div>
+      </div>
+
+      {/* 4 Ações Rápidas */}
+      <div className="qa-grid">
+        <button type="button" className="qa-btn" onClick={() => onNavigateTab?.("acessos", "online")}>
+          <span className="qa-ico qa-pri"><DoorOpen size={16} /></span>
+          <span>Portas</span>
+        </button>
+        <button type="button" className="qa-btn" onClick={() => onNavigateTab?.("acessos", "offline")}>
+          <span className="qa-ico qa-err"><AlertTriangle size={16} /></span>
+          <span>Quedas</span>
+        </button>
+        <button type="button" className="qa-btn" onClick={() => onNavigateTab?.("plantao")}>
+          <span className="qa-ico qa-ok"><ClipboardCheck size={16} /></span>
+          <span>Plantão</span>
+        </button>
+        <button type="button" className="qa-btn" onClick={() => onNavigateTab?.("voip")}>
+          <span className="qa-ico qa-warn"><Phone size={16} /></span>
+          <span>VoIP</span>
+        </button>
       </div>
 
       {/* 4 KPIs */}

@@ -3,72 +3,120 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ID Pulse Admin — Enterprise Control Plane</title>
+  <title>ID Pulse Admin — Precision Control Plane</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body class="mode-enterprise">
 
-  <!-- Tela de Login -->
-  <section id="loginView" class="login-shell hidden">
-    <form id="loginForm" class="login-card" autocomplete="on">
-      <div class="login-brand">
-        <div class="brand-mark lg" aria-hidden="true">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-            <path d="M7.5 12h2.2l1.4-3.2 2 6.4 1.4-3.2H17"/>
-          </svg>
-        </div>
-        <div>
-          <h1>ID Pulse Admin</h1>
-          <p>Enterprise Control Plane • Licenças &amp; Governança</p>
-        </div>
-      </div>
-
-      <div class="field">
-        <label for="lUser">Usuário administrador</label>
-        <input id="lUser" type="text" required autocomplete="username" value="admin" />
-      </div>
-
-      <div class="field">
-        <label for="lPass">Senha</label>
-        <div class="pw-wrap">
-          <input id="lPass" type="password" required autocomplete="current-password" placeholder="Digite sua senha" />
-          <button type="button" id="btnTogglePw" class="pw-toggle" aria-label="Mostrar ou ocultar senha">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
+  <!-- Tela de Login Split-Screen Arquitetural -->
+  <section id="loginView" class="login-split hidden" aria-label="Acesso ao ID Pulse Admin">
+    <div class="login-form-side">
+      <form id="loginForm" class="login-card" autocomplete="on">
+        <div class="login-brand">
+          <div class="brand-mark lg" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 64 64" fill="none">
+              <path d="M9 34H19L26 16L34 47L41 27L46 34H55" stroke="#FFFFFF" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
-          </button>
+          </div>
+          <div>
+            <div class="login-brand-name">ID Pulse Admin</div>
+            <p class="login-brand-sub">Precision Control Plane • Acesso restrito</p>
+          </div>
         </div>
-      </div>
 
-      <div id="lErr" class="form-err hidden"></div>
-      <button id="btnLoginSubmit" type="submit" class="btn btn-primary btn-full">Entrar no Control Plane</button>
+        <div class="login-heading">
+          <h1>Entrar no painel</h1>
+          <p>Gerencie licenças Ed25519, estações WSS e governança.</p>
+        </div>
 
-      <div class="login-foot">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9">
-          <rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-        </svg>
-        <span>Assinatura Ed25519 • CSP Estrita • Anti Brute-Force</span>
+        <div class="field">
+          <label for="lUser">Usuário administrador</label>
+          <input id="lUser" type="text" required autocomplete="username" value="admin" />
+        </div>
+
+        <div class="field">
+          <label for="lPass">Senha</label>
+          <div class="pw-wrap">
+            <input id="lPass" type="password" required autocomplete="current-password" placeholder="Digite sua senha" />
+            <button type="button" id="btnTogglePw" class="pw-toggle" aria-label="Mostrar ou ocultar senha">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="lErr" class="form-err hidden" role="alert"></div>
+        <button id="btnLoginSubmit" type="submit" class="btn btn-primary btn-full btn-lg">Entrar no Control Plane</button>
+
+        <div class="login-foot">
+          <span>Assinatura Ed25519</span>
+          <span>CSP Estrita • Anti Brute-Force</span>
+        </div>
+      </form>
+    </div>
+
+    <div class="login-topo" aria-hidden="true">
+      <div class="login-topo-kicker">Topologia Operacional</div>
+
+      <svg viewBox="0 0 460 280" class="login-topo-svg" role="img" aria-label="Arquitetura ID Pulse Admin">
+        <defs>
+          <pattern id="loginGrid" width="28" height="28" patternUnits="userSpaceOnUse">
+            <path d="M 28 0 L 0 0 0 28" fill="none" stroke="#27272A" stroke-width="0.6"/>
+          </pattern>
+        </defs>
+        <rect width="460" height="280" fill="url(#loginGrid)" rx="12"/>
+        <path d="M 112 140 L 184 140" stroke="#3F3F46" stroke-width="1.5" stroke-dasharray="4 4"/>
+        <path d="M 276 140 L 336 72" stroke="#2867EC" stroke-width="1.8"/>
+        <path d="M 276 140 L 336 140" stroke="#2867EC" stroke-width="1.8"/>
+        <path d="M 276 140 L 336 208" stroke="#10B981" stroke-width="1.8"/>
+
+        <rect x="24" y="106" width="88" height="68" rx="10" fill="#111114" stroke="#3F3F46" stroke-width="1.2"/>
+        <text x="68" y="136" text-anchor="middle" fill="#FAFAFA" font-size="13" font-weight="700">Admin</text>
+        <text x="68" y="155" text-anchor="middle" fill="#A1A1AA" font-size="12">Ed25519</text>
+
+        <rect x="184" y="98" width="92" height="84" rx="12" fill="#2867EC" fill-opacity="0.18" stroke="#2867EC" stroke-width="1.6"/>
+        <text x="230" y="135" text-anchor="middle" fill="#FAFAFA" font-size="13" font-weight="700">Relay WSS</text>
+        <text x="230" y="155" text-anchor="middle" fill="#93C5FD" font-size="12">Zero-Noise</text>
+
+        <rect x="336" y="46" width="102" height="52" rx="9" fill="#111114" stroke="#27272A" stroke-width="1.2"/>
+        <circle cx="352" cy="72" r="4" fill="#10B981"/>
+        <text x="394" y="76" text-anchor="middle" fill="#FAFAFA" font-size="12" font-weight="600">Desktop</text>
+
+        <rect x="336" y="114" width="102" height="52" rx="9" fill="#111114" stroke="#27272A" stroke-width="1.2"/>
+        <circle cx="352" cy="140" r="4" fill="#10B981"/>
+        <text x="394" y="144" text-anchor="middle" fill="#FAFAFA" font-size="12" font-weight="600">Central VoIP</text>
+
+        <rect x="336" y="182" width="102" height="52" rx="9" fill="#111114" stroke="#27272A" stroke-width="1.2"/>
+        <circle cx="352" cy="208" r="4" fill="#10B981"/>
+        <text x="394" y="212" text-anchor="middle" fill="#FAFAFA" font-size="12" font-weight="600">App Mobile</text>
+      </svg>
+
+      <div class="login-topo-foot">
+        <strong>Controle centralizado sem expor portas locais.</strong>
+        <p>Licenciamento assimétrico Ed25519, túneis WSS monitorados em tempo real e auditoria executiva limpa.</p>
       </div>
-    </form>
+    </div>
   </section>
 
   <!-- Shell Principal -->
   <div id="appView" class="app-shell hidden">
     <div id="mobBackdrop" class="mob-backdrop hidden"></div>
 
-    <!-- Sidebar -->
-    <aside id="sidebar" class="sidebar">
+    <!-- Sidebar Unificada -->
+    <aside id="sidebar" class="sidebar" aria-label="Menu lateral">
       <div class="side-head">
         <div class="side-brand">
           <div class="brand-mark" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-              <path d="M7.5 12h2.2l1.4-3.2 2 6.4 1.4-3.2H17"/>
+            <svg width="18" height="18" viewBox="0 0 64 64" fill="none">
+              <path d="M9 34H19L26 16L34 47L41 27L46 34H55" stroke="#FFFFFF" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
           </div>
           <div class="truncate">
-            <strong>ID Pulse Admin</strong>
+            <strong>ID Pulse</strong>
             <small id="serverVerLabel">Control Plane • v4.0.0</small>
           </div>
         </div>
@@ -81,7 +129,7 @@
         <div class="nav-group">
           <div class="nav-group-lbl">Executivo</div>
           <button type="button" class="nav-item active" data-nav="cockpit">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
             <span class="lbl">Dashboard</span>
           </button>
         </div>
@@ -89,12 +137,12 @@
         <div class="nav-group">
           <div class="nav-group-lbl">Operações</div>
           <button type="button" class="nav-item" data-nav="clients">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
             <span class="lbl">Clientes &amp; Licenças</span>
             <span id="navClientsCount" class="nav-pill">0</span>
           </button>
           <button type="button" class="nav-item" data-nav="remote">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/><path d="M9 10l2 2 4-4"/></svg>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/><path d="M9 10l2 2 4-4"/></svg>
             <span class="lbl">Dispositivos Remotos</span>
             <span id="navQueueCount" class="nav-pill">0</span>
           </button>
@@ -103,7 +151,7 @@
         <div class="nav-group">
           <div class="nav-group-lbl">Comercial</div>
           <button type="button" class="nav-item" data-nav="plans">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/></svg>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/></svg>
             <span class="lbl">Metas &amp; Planos</span>
           </button>
         </div>
@@ -111,12 +159,12 @@
         <div class="nav-group">
           <div class="nav-group-lbl">Governança</div>
           <button type="button" class="nav-item" data-nav="audit">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
             <span class="lbl">Auditoria</span>
             <span id="navAlertsCount" class="nav-pill alert">0</span>
           </button>
           <button type="button" class="nav-item" data-nav="infra">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
             <span class="lbl">Ed25519 &amp; Backups</span>
           </button>
         </div>
@@ -145,126 +193,144 @@
     <div class="main-col">
       <header class="topbar">
         <div class="top-left">
-          <button type="button" id="btnOpenNav" class="icon-btn mob-only" aria-label="Abrir menu">
+          <button type="button" id="btnOpenNav" class="icon-btn mob-only" aria-label="Abrir menu" aria-expanded="false">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
           </button>
-          <div class="search-box">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <input id="globalSearch" type="search" placeholder="Buscar cliente, chave ou hostname..." />
-            <span class="kbd">Ctrl+K</span>
-          </div>
+          <button type="button" id="btnOpenCmdk" class="cmdk-trigger" aria-label="Abrir busca rápida e comandos">
+            <span class="cmdk-trigger-left">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <span class="truncate">Buscar cliente, tela ou comando...</span>
+            </span>
+            <kbd class="kbd">Ctrl K</kbd>
+          </button>
         </div>
 
         <div class="top-right">
-          <button type="button" id="btnTheme" class="btn btn-sm btn-ghost">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-            <span id="themeTxt">Obsidian</span>
+          <button type="button" id="btnTheme" class="btn btn-sm btn-ghost theme-btn" aria-label="Alternar tema visual">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            <span id="themeTxt" class="hide-mob">Obsidian</span>
           </button>
           <button type="button" id="btnRefreshAll" class="icon-btn" title="Sincronizar dados" aria-label="Sincronizar dados">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
           </button>
           <button type="button" id="btnAlertBell" class="icon-btn bell-btn" title="Alertas de segurança" aria-label="Alertas de segurança">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
             <span id="bellDot" class="notif-dot hidden"></span>
           </button>
-          <div class="user-chip">
+          <div class="user-chip" aria-label="Usuário administrador">
             <span class="user-ava">AD</span>
-            <span>Admin</span>
+            <span class="hide-mob">Admin</span>
           </div>
         </div>
       </header>
 
       <main class="canvas">
+        <div id="syncErrorBanner" class="sync-err-banner hidden" role="alert">
+          <div class="sync-err-text">
+            <strong>Falha ao sincronizar com o servidor</strong>
+            <span id="syncErrorMsg">Verifique a conexão e tente novamente.</span>
+          </div>
+          <button type="button" id="btnRetrySync" class="btn btn-sm btn-err">Tentar novamente</button>
+        </div>
+
         <!-- ═══ DASHBOARD EXECUTIVO ═══ -->
-        <section id="tab-cockpit" class="section-stack">
+        <section id="tab-cockpit" class="section-stack is-loading">
           <div class="page-head">
             <div>
               <div class="eyebrow">
                 <span id="heroDate">--</span>
                 <span class="dot-sep">•</span>
-                <span class="badge b-ok"><span class="status-dot ok live-pulse"></span>Operacional</span>
+                <span id="heroStatusBadge" class="badge b-muted"><span class="status-dot warn"></span>Sincronizando</span>
               </div>
-              <h1 id="heroGreeting" class="page-title">Dashboard Executivo</h1>
-              <p id="heroSub" class="page-sub">Carregando telemetria da frota...</p>
+              <h1 id="heroGreeting" class="page-title">Visão Geral</h1>
+              <p id="heroSub" class="page-sub">Sincronizando telemetria da frota...</p>
             </div>
             <div class="head-actions">
-              <div class="seg" role="group" aria-label="Período">
+              <div class="seg" role="group" aria-label="Período do gráfico">
                 <button type="button" data-range="7">7d</button>
                 <button type="button" data-range="30" class="active">30d</button>
               </div>
               <button type="button" id="btnHeroAddDev" class="btn">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="12" y1="7" x2="12" y2="13"/><line x1="9" y1="10" x2="15" y2="10"/></svg>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="12" y1="7" x2="12" y2="13"/><line x1="9" y1="10" x2="15" y2="10"/></svg>
                 <span>Dispositivo Remoto</span>
               </button>
               <button type="button" id="btnHeroNewLic" class="btn btn-primary">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                 <span>Nova Licença</span>
               </button>
             </div>
           </div>
 
-          <!-- Banner Dinâmico de Conflito Cloud Relay (2 PCs na mesma chave) -->
+          <!-- Banner Dinâmico de Conflito Cloud Relay -->
           <div id="relayConflictBanner" class="alert-banner hidden"></div>
 
-          <!-- 4 KPIs Executivos -->
-          <div class="kpi-grid">
-            <div class="card kpi-card">
-              <div class="kpi-top">
-                <span>MRR Ativo</span>
-                <span class="badge b-ok">Ativo</span>
+          <!-- Faixa Única de Métricas (Stripe/Vercel Metric Strip) -->
+          <div class="metric-strip" role="region" aria-label="Indicadores principais">
+            <div class="metric-cell">
+              <div class="metric-lbl">MRR Ativo</div>
+              <div class="metric-row-spark">
+                <div>
+                  <div id="kpiMrr" class="metric-val mono tabular sk-target">R$ 0</div>
+                  <div id="kpiMrrSub" class="metric-sub sk-target">--</div>
+                </div>
+                <span id="kpiMrrSpark" class="spark-slot" aria-hidden="true"></span>
               </div>
-              <div id="kpiMrr" class="kpi-val mono tabular">R$ 0</div>
-              <div id="kpiMrrSub" class="kpi-sub">--</div>
             </div>
-            <div class="card kpi-card">
-              <div class="kpi-top">
-                <span>Licenças Online (24h)</span>
+
+            <div class="metric-cell">
+              <div class="metric-top">
+                <span class="metric-lbl">Licenças Online (24h)</span>
                 <span id="kpiOnlineBadge" class="badge b-ok">100%</span>
               </div>
-              <div id="kpiOnline" class="kpi-val mono tabular">0 / 0</div>
-              <div id="kpiOnlineSub" class="kpi-sub">--</div>
+              <div id="kpiOnline" class="metric-val mono tabular sk-target">0 / 0</div>
+              <div class="metric-dots-row">
+                <span id="kpiOnlineDots" class="online-dots"></span>
+                <span id="kpiOnlineSub" class="metric-sub sk-target">--</span>
+              </div>
             </div>
-            <div class="card kpi-card">
-              <div class="kpi-top">
-                <span>Frota Gerenciada</span>
+
+            <div class="metric-cell">
+              <div class="metric-top">
+                <span class="metric-lbl">Frota Gerenciada</span>
                 <span id="kpiVerBadge" class="badge b-info">--</span>
               </div>
-              <div id="kpiDevs" class="kpi-val mono tabular">0</div>
-              <div id="kpiDevsSub" class="kpi-sub">--</div>
+              <div id="kpiDevs" class="metric-val mono tabular sk-target">0</div>
+              <div id="kpiDevsSub" class="metric-sub sk-target">--</div>
             </div>
-            <div class="card kpi-card">
-              <div class="kpi-top">
-                <span>Postura &amp; Alertas</span>
+
+            <div class="metric-cell">
+              <div class="metric-top">
+                <span class="metric-lbl">Postura &amp; Alertas</span>
                 <span id="kpiWssBadge" class="badge b-info">0 WSS</span>
               </div>
-              <div id="kpiAlerts" class="kpi-val mono tabular">0</div>
-              <div id="kpiAlertsSub" class="kpi-sub">--</div>
+              <div id="kpiAlerts" class="metric-val mono tabular sk-target">0</div>
+              <div id="kpiAlertsSub" class="metric-sub sk-target">--</div>
             </div>
           </div>
 
-          <!-- Grid Principal: Gráfico + Coluna de Saúde/Segurança -->
+          <!-- Bento Assimétrico: Gráfico Bezier + Radar WSS ao vivo -->
           <div class="dash-grid">
-            <div class="card chart-card">
+            <div class="surface chart-card">
               <div class="chart-head">
                 <div>
                   <div class="card-kicker" id="chartSubtitle">Receita Recorrente (MRR)</div>
                   <div class="chart-val-row">
-                    <span id="chartHeroVal" class="chart-val mono tabular">R$ 0</span>
-                    <span class="badge b-ok">Tempo real</span>
+                    <span id="chartHeroVal" class="chart-val mono tabular sk-target">R$ 0</span>
+                    <span id="chartPointPill" class="badge b-info mono">Tempo real</span>
                   </div>
                 </div>
                 <div class="head-actions">
-                  <div class="seg" role="group">
+                  <div class="seg" role="group" aria-label="Métrica do gráfico">
                     <button type="button" data-metric="mrr" class="active">MRR</button>
                     <button type="button" data-metric="validations">Validações</button>
                   </div>
-                  <div class="seg" role="group">
+                  <div class="seg" role="group" aria-label="Tipo de gráfico">
                     <button type="button" data-ctype="area" class="active">Área</button>
                     <button type="button" data-ctype="bars">Barras</button>
                   </div>
                 </div>
               </div>
-              <div id="chartBox" class="chart-wrap"></div>
+              <div id="chartBox" class="chart-wrap sk-target"></div>
               <div class="chart-meta-row">
                 <div><span>Comandos ACK</span><strong id="kpiAck" class="mono tabular">0</strong></div>
                 <div><span>Req. Cloud Relay</span><strong id="kpiRelayReqs" class="mono tabular">0</strong></div>
@@ -272,41 +338,79 @@
               </div>
             </div>
 
-            <div class="side-cards-col">
-              <div class="card">
-                <div class="card-head">
-                  <h3>Saúde do Cloud Relay</h3>
-                  <span id="relayHealthBadge" class="badge b-muted">0 ativos</span>
-                </div>
-                <div id="relayHealthList" class="stack-sm"></div>
-                <button type="button" id="btnDashViewAudit" class="btn btn-sm btn-full mt-sm">Ver trilha de auditoria</button>
+            <div class="surface radar-card">
+              <div class="radar-head">
+                <h2>Radar WSS ao vivo</h2>
+                <span id="relayHealthBadge" class="badge b-muted">0 ativos</span>
               </div>
-
-              <div class="card">
-                <div class="card-head">
-                  <h3>Postura de Segurança</h3>
-                  <span class="badge b-ok">Conforme</span>
-                </div>
-                <div class="posture-list">
-                  <div class="posture-row"><span>Assinatura Ed25519</span><span class="badge b-ok">OK</span></div>
-                  <div class="posture-row"><span>CSP Estrita &amp; Rate Limit</span><span class="badge b-ok">OK</span></div>
-                  <div class="posture-row"><span>Auditoria Zero-Noise</span><span class="badge b-ok">OK</span></div>
-                  <div class="posture-row"><span>Backup Diário (14d)</span><span class="badge b-ok">OK</span></div>
-                </div>
-              </div>
+              <div id="relayHealthList" class="radar-list"></div>
+              <div class="radar-foot">Clique em uma estação para abrir o painel lateral.</div>
             </div>
           </div>
 
+          <!-- Faixa Horizontal Discreta de Conformidade -->
+          <div class="compliance-strip">
+            <div class="compliance-items">
+              <span><span class="status-dot ok"></span> Assinatura Ed25519</span>
+              <span><span class="status-dot ok"></span> CSP Estrita</span>
+              <span><span class="status-dot ok"></span> Zero-Noise Audit</span>
+              <span><span class="status-dot ok"></span> Backup Diário (14d)</span>
+            </div>
+            <button type="button" id="btnDashViewAudit" class="link-btn">Ver auditoria →</button>
+          </div>
+
           <!-- Atividade Recente -->
-          <div class="card">
+          <div class="surface">
             <div class="card-head">
               <div>
-                <h3>Atividade Recente</h3>
+                <h2>Atividade Recente</h2>
                 <p class="card-sub">Últimos comandos remotos e estações sincronizadas</p>
               </div>
               <span id="liveSub" class="badge b-muted">Sincronizado</span>
             </div>
-            <div id="liveFeed" class="feed-grid"></div>
+            <div id="liveFeed" class="activity-list"></div>
+          </div>
+        </section>
+
+        <!-- ═══ CLIENTES & LICENÇAS (Tabela Executiva Stripe) ═══ -->
+        <section id="tab-clients" class="hidden section-stack">
+          <div class="page-head">
+            <div>
+              <h1 class="page-title">Clientes &amp; Licenças</h1>
+              <p class="page-sub">Tabela executiva limpa — clique em qualquer linha para abrir o Slide-Over Drawer</p>
+            </div>
+            <div class="head-actions">
+              <button type="button" id="btnExportCsv" class="btn">Exportar CSV</button>
+              <button type="button" id="btnNewClient" class="btn btn-primary">+ Nova Licença</button>
+            </div>
+          </div>
+
+          <div class="filter-toolbar surface">
+            <input id="clientSearch" type="search" aria-label="Filtrar cliente, chave ou hostname" placeholder="Filtrar cliente, chave ou hostname..." class="audit-input" />
+            <div class="seg" role="group" aria-label="Filtrar status da licença">
+              <button type="button" data-st="all" class="active">Todos</button>
+              <button type="button" data-st="active">Ativas</button>
+              <button type="button" data-st="warning">Aviso</button>
+              <button type="button" data-st="disabled">Bloqueadas</button>
+            </div>
+          </div>
+
+          <div class="surface panel-flush">
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Cliente / Estação</th>
+                    <th>Status</th>
+                    <th>Cloud Relay</th>
+                    <th>Dispositivos</th>
+                    <th class="text-right">MRR</th>
+                    <th class="text-right">Ação</th>
+                  </tr>
+                </thead>
+                <tbody id="clientTableBody"></tbody>
+              </table>
+            </div>
           </div>
         </section>
 
@@ -318,59 +422,25 @@
               <p class="page-sub">Adicione faciais, controladoras e VPNs com assinatura Ed25519 sem abrir portas</p>
             </div>
             <div class="head-actions">
-              <select id="remoteClientSel" class="select-ctrl"></select>
+              <select id="remoteClientSel" class="select-ctrl" aria-label="Selecionar cliente para provisionamento"></select>
               <button type="button" id="btnNewRemoteCondo" class="btn">+ Condomínio</button>
               <button type="button" id="btnNewRemoteDev" class="btn btn-primary">+ Dispositivo</button>
             </div>
           </div>
 
-          <div class="card flow-bar">
-            <div class="flow-step"><span class="step-num">1</span><span><strong>Central assina comando</strong> com chave privada <span class="mono">Ed25519</span></span></div>
-            <div class="flow-step"><span class="step-num">2</span><span><strong>ID Pulse busca via HTTPS</strong> a cada 30s (zero portas abertas)</span></div>
-            <div class="flow-step"><span class="step-num">3</span><span><strong>Grava no SQLite local</strong> (<span class="mono">AES-256-GCM</span>) e envia <span class="mono">ACK</span></span></div>
-          </div>
-
           <div class="split-remote">
             <div id="remoteInventory" class="section-stack-sm"></div>
 
-            <div class="card">
+            <div class="surface">
               <div class="card-head">
                 <div>
-                  <h3>Fila de Comandos</h3>
+                  <h2>Fila de Comandos</h2>
                   <p class="card-sub">Entrega assinada em Ed25519</p>
                 </div>
                 <button type="button" id="btnRefreshRemote" class="btn btn-sm">Atualizar</button>
               </div>
               <div id="commandQueue" class="queue-list"></div>
             </div>
-          </div>
-        </section>
-
-        <!-- ═══ CLIENTES & LICENÇAS ═══ -->
-        <section id="tab-clients" class="hidden section-stack">
-          <div class="page-head">
-            <div>
-              <h1 class="page-title">Clientes &amp; Licenças</h1>
-              <p class="page-sub">Privilégios, cobrança, status em tempo real e controle individual do Cloud Relay</p>
-            </div>
-            <div class="head-actions">
-              <div class="seg" role="group">
-                <button type="button" data-st="all" class="active">Todos</button>
-                <button type="button" data-st="active">Ativas</button>
-                <button type="button" data-st="warning">Aviso</button>
-                <button type="button" data-st="disabled">Bloqueadas</button>
-              </div>
-              <button type="button" id="btnExportCsv" class="btn">Exportar CSV</button>
-              <button type="button" id="btnNewClient" class="btn btn-primary">+ Nova Licença</button>
-            </div>
-          </div>
-
-          <div class="split-clients">
-            <div class="card">
-              <input id="clientSearch" type="search" placeholder="Filtrar cliente, chave ou hostname..." />
-              <div id="clientList" class="cli-list"></div>
-            </div>
-            <div id="clientInspector" class="card"></div>
           </div>
         </section>
 
@@ -390,7 +460,7 @@
         <section id="tab-audit" class="hidden section-stack">
           <div class="page-head">
             <div>
-              <h1 class="page-title">Auditoria &amp; Compliance</h1>
+              <h1 class="page-title">Auditoria Zero-Noise</h1>
               <p class="page-sub">Trilha executiva limpa — sem spam de <span class="mono">RELAY_CONECTADO</span></p>
             </div>
             <div class="head-actions">
@@ -399,47 +469,47 @@
             </div>
           </div>
 
-          <div class="noise-banner">
+          <div id="auditNoiseBanner" class="noise-banner hidden">
             <div class="noise-banner-text">
               <div class="row-inline">
                 <strong>Filtro Inteligente Cloud Relay</strong>
                 <span class="badge b-ok">Zero-Noise Ativo</span>
               </div>
-              <p>Reconexões normais não entram mais na auditoria principal; conflitos de 2 PCs na mesma chave são pausados por 5 min e consolidados em <strong>1 único alerta</strong> (<span class="mono">RELAY_CONFLITO_2PC</span>).</p>
+              <p>Reconexões normais não entram na auditoria principal; conflitos de 2 PCs na mesma chave são pausados por 5 min e consolidados em <strong>1 único alerta</strong> (<span class="mono">RELAY_CONFLITO_2PC</span>).</p>
             </div>
             <span id="auditNoisePill" class="badge b-muted mono">0 legado</span>
           </div>
 
-          <div class="kpi-grid">
-            <div class="card kpi-card compact">
-              <div class="kpi-top"><span>Eventos Úteis</span></div>
-              <div id="audStatTotal" class="kpi-val mono tabular">0</div>
+          <div class="metric-strip compact">
+            <div class="metric-cell compact">
+              <div class="metric-lbl">Eventos Úteis</div>
+              <div id="audStatTotal" class="metric-val mono tabular">0</div>
             </div>
-            <div class="card kpi-card compact">
-              <div class="kpi-top"><span>Críticos</span></div>
-              <div id="audStatCrit" class="kpi-val mono tabular c-err">0</div>
+            <div class="metric-cell compact">
+              <div class="metric-lbl">Críticos</div>
+              <div id="audStatCrit" class="metric-val mono tabular c-err">0</div>
             </div>
-            <div class="card kpi-card compact">
-              <div class="kpi-top"><span>Avisos / Conflitos</span></div>
-              <div id="audStatWarn" class="kpi-val mono tabular c-warn">0</div>
+            <div class="metric-cell compact">
+              <div class="metric-lbl">Avisos / Conflitos</div>
+              <div id="audStatWarn" class="metric-val mono tabular c-warn">0</div>
             </div>
-            <div class="card kpi-card compact">
-              <div class="kpi-top"><span>Ruído Legado Oculto</span></div>
-              <div id="audStatNoise" class="kpi-val mono tabular">0</div>
+            <div class="metric-cell compact">
+              <div class="metric-lbl">Ruído Legado Oculto</div>
+              <div id="audStatNoise" class="metric-val mono tabular">0</div>
             </div>
           </div>
 
-          <div class="card filter-toolbar">
-            <input id="auditSearch" type="search" placeholder="Buscar evento, ator, alvo ou IP..." class="audit-input" />
+          <div class="surface filter-toolbar">
+            <input id="auditSearch" type="search" aria-label="Buscar evento, ator, alvo ou IP" placeholder="Buscar evento, ator, alvo ou IP..." class="audit-input" />
             <div class="head-actions">
-              <select id="auditCategory" class="select-ctrl">
+              <select id="auditCategory" class="select-ctrl" aria-label="Filtrar categoria da auditoria">
                 <option value="all">Todas categorias</option>
                 <option value="seguranca">Segurança</option>
                 <option value="licencas">Licenças</option>
                 <option value="remoto">Remoto</option>
                 <option value="relay">Relay</option>
               </select>
-              <div class="seg" role="group">
+              <div class="seg" role="group" aria-label="Filtrar severidade">
                 <button type="button" data-sev="all" class="active">Todos</button>
                 <button type="button" data-sev="critical">Críticos</button>
                 <button type="button" data-sev="warning">Avisos</button>
@@ -449,7 +519,7 @@
           </div>
 
           <div class="split-audit">
-            <div class="card panel-flush">
+            <div class="surface panel-flush">
               <div class="table-wrap">
                 <table>
                   <thead>
@@ -466,7 +536,7 @@
               </div>
             </div>
 
-            <div id="auditInspector" class="card audit-inspector">
+            <div id="auditInspector" class="surface audit-inspector">
               <div class="empty">Selecione um evento na tabela para inspecionar os detalhes técnicos.</div>
             </div>
           </div>
@@ -481,42 +551,42 @@
             </div>
           </div>
 
-          <div class="infra-grid">
-            <div class="card">
-              <div class="card-kicker">Assinatura</div>
+          <div class="metric-strip cols-3">
+            <div class="metric-cell">
+              <div class="metric-lbl">Assinatura</div>
               <div class="infra-val">Ed25519 • Assimétrica</div>
               <div class="infra-sub" id="infraGrace">Tolerância offline: 3 dias</div>
             </div>
-            <div class="card">
-              <div class="card-kicker">Versão do Servidor</div>
+            <div class="metric-cell">
+              <div class="metric-lbl">Versão do Servidor</div>
               <div class="infra-val" id="infraVersion">v4.0.0</div>
               <div class="infra-sub" id="infraUptime">Uptime --</div>
             </div>
-            <div class="card">
-              <div class="card-kicker">Proteção</div>
+            <div class="metric-cell">
+              <div class="metric-lbl">Proteção</div>
               <div class="infra-val">CSP Estrita • Anti Brute-Force</div>
               <div class="infra-sub">Sessão 24h com revogação real</div>
             </div>
           </div>
 
           <div class="infra-cols">
-            <div class="card stack-md">
+            <div class="surface stack-md">
               <div class="card-head">
-                <h3>Chave Pública Ed25519</h3>
+                <h2>Chave Pública Ed25519</h2>
                 <button type="button" id="btnCopyPub" class="btn btn-sm btn-primary">Copiar Chave</button>
               </div>
-              <textarea id="pubKeyText" rows="5" readonly class="code-box"></textarea>
+              <textarea id="pubKeyText" rows="5" readonly class="code-box" aria-label="Chave pública Ed25519"></textarea>
               <div class="card-head">
-                <h3>Snippet .env</h3>
+                <h2>Snippet .env</h2>
                 <button type="button" id="btnCopyEnv" class="btn btn-sm">Copiar snippet</button>
               </div>
-              <textarea id="envSnippet" rows="3" readonly class="code-box"></textarea>
+              <textarea id="envSnippet" rows="3" readonly class="code-box" aria-label="Snippet de variáveis de ambiente"></textarea>
             </div>
 
-            <div class="card stack-md">
+            <div class="surface stack-md">
               <div class="card-head">
                 <div>
-                  <h3>Backups Automáticos</h3>
+                  <h2>Backups Automáticos</h2>
                   <p class="card-sub">Retenção de 14 dias (mín. 5 cópias)</p>
                 </div>
                 <div class="head-actions">
@@ -532,12 +602,29 @@
     </div>
   </div>
 
+  <!-- Slide-Over Drawer de Inspeção de Cliente / Estação -->
+  <div id="clientDrawerOverlay" class="drawer-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="drawerClientTitle">
+    <div id="clientInspector" class="drawer-panel"></div>
+  </div>
+
+  <!-- Command Palette (Ctrl+K) -->
+  <div id="cmdkOverlay" class="cmdk-overlay hidden" role="dialog" aria-modal="true" aria-label="Busca rápida e comandos">
+    <div class="cmdk-panel">
+      <div class="cmdk-head">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input id="cmdkInput" type="search" aria-label="Digitar comando ou nome do cliente" placeholder="Ir para cliente, tela ou ação..." />
+        <button type="button" id="btnCloseCmdk" class="kbd-btn" aria-label="Fechar busca rápida">Esc</button>
+      </div>
+      <div id="cmdkList" class="cmdk-list"></div>
+    </div>
+  </div>
+
   <!-- Modal Nova / Editar Licença -->
-  <div id="licModal" class="overlay hidden" role="dialog" aria-modal="true">
+  <div id="licModal" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="licModalTitle">
     <form id="licForm" class="modal">
       <div class="modal-head">
         <div>
-          <h3 id="licModalTitle">Nova Licença</h3>
+          <h2 id="licModalTitle">Nova Licença</h2>
           <p id="licModalSub">Uma chave única Ed25519 será gerada automaticamente</p>
         </div>
         <button type="button" class="icon-btn" data-close="licModal" aria-label="Fechar">✕</button>
@@ -580,11 +667,11 @@
   </div>
 
   <!-- Modal Adicionar Dispositivo Remoto -->
-  <div id="devModal" class="overlay hidden" role="dialog" aria-modal="true">
+  <div id="devModal" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="devModalTitle">
     <form id="devForm" class="modal">
       <div class="modal-head">
         <div>
-          <h3>Adicionar Dispositivo Remotamente</h3>
+          <h2 id="devModalTitle">Adicionar Dispositivo Remotamente</h2>
           <p id="devModalSub">Comando assinado em Ed25519 e enviado via fila HTTPS</p>
         </div>
         <button type="button" class="icon-btn" data-close="devModal" aria-label="Fechar">✕</button>
@@ -625,11 +712,11 @@
   </div>
 
   <!-- Modal Novo Condomínio Remoto -->
-  <div id="condoModal" class="overlay hidden" role="dialog" aria-modal="true">
+  <div id="condoModal" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="condoModalTitle">
     <form id="condoForm" class="modal sm">
       <div class="modal-head">
         <div>
-          <h3>Novo Condomínio Remoto</h3>
+          <h2 id="condoModalTitle">Novo Condomínio Remoto</h2>
           <p>Enfileira o comando ADD_CONDO assinado em Ed25519</p>
         </div>
         <button type="button" class="icon-btn" data-close="condoModal" aria-label="Fechar">✕</button>
@@ -647,10 +734,10 @@
   </div>
 
   <!-- Modal Confirmação -->
-  <div id="confirmOverlay" class="overlay hidden" role="dialog" aria-modal="true">
+  <div id="confirmOverlay" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
     <div class="modal sm">
       <div class="modal-head">
-        <h3 id="confirmTitle">Confirmar ação</h3>
+        <h2 id="confirmTitle">Confirmar ação</h2>
         <button type="button" class="icon-btn" data-close="confirmOverlay" aria-label="Fechar">✕</button>
       </div>
       <div class="modal-body">

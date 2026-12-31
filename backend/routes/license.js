@@ -7,6 +7,7 @@ const {
   activateLicenseKey,
   syncLicenseWithServer,
 } = require("../services/license");
+const { reconnectCloudRelay, getCloudRelayStatus } = require("../services/cloudRelay");
 const { safeErrorMessage } = require("../services/security");
 
 const router = express.Router();
@@ -39,6 +40,7 @@ router.post("/activate", async (req, res, next) => {
         license: state,
       });
     }
+    reconnectCloudRelay();
     res.json({ success: true, license: state });
   } catch (err) {
     res.status(400).json({ error: safeErrorMessage(err, "Falha ao ativar licença.") });
@@ -49,6 +51,9 @@ router.post("/activate", async (req, res, next) => {
 router.post("/refresh", async (_req, res) => {
   try {
     const state = await syncLicenseWithServer(db);
+    if (state.active && !getCloudRelayStatus().connected) {
+      reconnectCloudRelay();
+    }
     res.json({ success: true, license: state });
   } catch (err) {
     res.status(400).json({ error: safeErrorMessage(err, "Erro ao sincronizar licença.") });

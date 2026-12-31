@@ -5,11 +5,14 @@ const { getLicenseConnectionInfo } = require("./license");
 
 const BACKOFF_MS = [3000, 5000, 10000, 20000, 30000];
 const CONFLICT_OR_BLOCKED_RETRY_MS = 5 * 60 * 1000;
+const CLIENT_PING_MS = 20000;
+const CLIENT_STALE_MS = 65000;
 const MAX_LOCAL_RESPONSE_BYTES = 10 * 1024 * 1024;
 const LOCAL_REQ_TIMEOUT_MS = 40000;
 
 let activeWs = null;
 let reconnectTimer = null;
+let lastCtx = null;
 let stopped = true;
 let backoffIdx = 0;
 let relayStatus = {
@@ -176,8 +179,25 @@ async function connectLoop(ctx) {
   }
 
   activeWs = ws;
+  let lastActivityMs = Date.now();
+  let keepaliveTimer = null;
+
+  const clearKeepalive = () => {
+    if (keepaliveTimer) {
+      clearInterval(keepaliveTimer);
+      keepaliveTimer = null;
+    }
+  };
+
+  ws.on("ping", () => {
+    lastActivityMs = Date.now();
+  });
+  ws.on("pong", () => {
+    lastActivityMs = Date.now();
+  });
 
   ws.on("open", () => {
+    lastActivityMs = Date.now();
     try {
       ws.send(
         JSON.stringify({
@@ -185,7 +205,7 @@ async function connectLoop(ctx) {
           licenseKey: info.licenseKey,
           machineId: info.machineId || "",
           hostname: os.hostname(),
-          appVersion: process.env.APP_VERSION || "3.14.0",
+          appVersion: process.env.APP_VERSION || "3.15.7",
         })
       );
     } catch {
@@ -194,6 +214,7 @@ async function connectLoop(ctx) {
   });
 
   ws.on("message", async (raw) => {
+    lastActivityMs = Date.now();
     let msg;
     try {
       msg = JSON.parse(raw.toString("utf8"));
@@ -201,8 +222,39 @@ async function connectLoop(ctx) {
       return;
     }
 
+    if (msg?.type === "ping") {
+      if (ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify({ type: "pong", ts: Date.now() }));
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+    if (msg?.type === "pong") {
+      return;
+    }
+
     if (msg?.type === "auth_ok") {
       backoffIdx = 0;
+      clearKeepalive();
+      keepaliveTimer = setInterval(() => {
+        if (ws.readyState !== WebSocket.OPEN) {
+          clearKeepalive();
+          return;
+        }
+        if (Date.now() - lastActivityMs > CLIENT_STALE_MS) {
+          clearKeepalive();
+          try { ws.close(4008, "Keepalive timeout"); } catch { ws.terminate(); }
+          return;
+        }
+        try {
+          ws.send(JSON.stringify({ type: "ping", ts: Date.now() }));
+        } catch {
+          // ignore
+        }
+      }, CLIENT_PING_MS);
       relayStatus = {
         connected: true,
         url: wsUrl,
@@ -236,6 +288,7 @@ async function connectLoop(ctx) {
   });
 
   ws.on("close", (code, reasonBuf) => {
+    clearKeepalive();
     if (activeWs === ws) activeWs = null;
     const reason = Buffer.isBuffer(reasonBuf) ? reasonBuf.toString("utf8") : String(reasonBuf || "");
     if (code === 4009 || code === 4003) {
@@ -256,6 +309,7 @@ async function connectLoop(ctx) {
   });
 
   ws.on("error", (err) => {
+    clearKeepalive();
     relayStatus = { ...relayStatus, connected: false, lastError: err?.message || "Erro WSS" };
   });
 }
@@ -268,7 +322,27 @@ function startCloudRelay({ db, localPort, getConnectionInfo = getLicenseConnecti
   stopped = false;
   backoffIdx = 0;
   const ctx = { db, localPort, getConnectionInfo };
+  lastCtx = ctx;
   connectLoop(ctx).catch(() => scheduleReconnect(ctx));
+}
+
+function reconnectCloudRelay() {
+  if (!lastCtx || process.env.DISABLE_CLOUD_RELAY === "true") {
+    return false;
+  }
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  stopped = false;
+  backoffIdx = 0;
+  if (activeWs) {
+    const ws = activeWs;
+    activeWs = null;
+    try { ws.close(1000, "Reconnecting"); } catch { /* ignore */ }
+  }
+  connectLoop(lastCtx).catch(() => scheduleReconnect(lastCtx));
+  return true;
 }
 
 function stopCloudRelay() {
@@ -291,6 +365,7 @@ function getCloudRelayStatus() {
 
 module.exports = {
   startCloudRelay,
+  reconnectCloudRelay,
   stopCloudRelay,
   getCloudRelayStatus,
   deriveRelayWsUrl,

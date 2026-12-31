@@ -1,21 +1,43 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Plus, Search } from "lucide-react";
+import { isDeviceFailing } from "../lib/format";
 
 export default function AcessosTab({
   user,
   condos,
   devices,
+  initialFilter = "all",
   onSelectDevice,
   onOpenNewDevice,
 }) {
   const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState(initialFilter);
   const isAdmin = user?.role === "admin";
+
+  useEffect(() => {
+    setStatusFilter(initialFilter || "all");
+  }, [initialFilter]);
+
+  const counts = useMemo(() => {
+    const offline = devices.filter(isDeviceFailing).length;
+    return {
+      all: devices.length,
+      offline,
+      online: Math.max(0, devices.length - offline),
+    };
+  }, [devices]);
 
   const grouped = useMemo(() => {
     const q = search.trim().toLowerCase();
     return condos
       .map((c) => {
-        const cDevs = devices.filter((d) => d.condo_id === c.id);
+        const cDevs = devices.filter((d) => {
+          if (d.condo_id !== c.id) return false;
+          if (statusFilter === "offline") return isDeviceFailing(d);
+          if (statusFilter === "online") return !isDeviceFailing(d);
+          return true;
+        });
+        if (cDevs.length === 0) return null;
         const matchCondo = !q || c.name.toLowerCase().includes(q) || String(c.partner || "").toLowerCase().includes(q);
         const filteredDevs = matchCondo
           ? cDevs
@@ -26,12 +48,12 @@ export default function AcessosTab({
                 String(d.sip_ramal || "").toLowerCase().includes(q)
             );
         if (!matchCondo && filteredDevs.length === 0) return null;
-        const vpnDevs = cDevs.filter((d) => d.type === "vpn");
+        const vpnDevs = devices.filter((d) => d.condo_id === c.id && d.type === "vpn");
         const vpnStatus = vpnDevs.length === 0 ? null : vpnDevs.every((v) => v.status !== "offline");
         return { condo: c, devices: filteredDevs, vpnStatus };
       })
       .filter(Boolean);
-  }, [condos, devices, search]);
+  }, [condos, devices, search, statusFilter]);
 
   return (
     <div className="screen-scroll">
@@ -56,6 +78,30 @@ export default function AcessosTab({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
+      </div>
+
+      <div className="pill-strip">
+        <button
+          type="button"
+          className={`pill-btn ${statusFilter === "all" ? "active" : ""}`}
+          onClick={() => setStatusFilter("all")}
+        >
+          Todos ({counts.all})
+        </button>
+        <button
+          type="button"
+          className={`pill-btn ${statusFilter === "offline" ? "active" : ""}`}
+          onClick={() => setStatusFilter("offline")}
+        >
+          Quedas ({counts.offline})
+        </button>
+        <button
+          type="button"
+          className={`pill-btn ${statusFilter === "online" ? "active" : ""}`}
+          onClick={() => setStatusFilter("online")}
+        >
+          Online ({counts.online})
+        </button>
       </div>
 
       {grouped.length === 0 ? (
@@ -89,7 +135,7 @@ export default function AcessosTab({
                     <button
                       key={d.id}
                       type="button"
-                      className="row-btn"
+                      className={`row-btn ${httpOk ? "device-stripe-ok" : "device-stripe-err"}`}
                       onClick={() => onSelectDevice(d)}
                     >
                       <div style={{ minWidth: 0 }}>
@@ -97,7 +143,7 @@ export default function AcessosTab({
                           {d.name}
                         </div>
                         <div className="mono muted truncate" style={{ fontSize: 12 }}>
-                          {d.ip}{d.sip_ramal ? ` • R.${d.sip_ramal}` : ""}
+                          {d.ip}{d.sip_ramal ? ` • R.${d.sip_ramal}` : ""}{httpOk && d.latency != null ? ` • ${d.latency}ms` : ""}
                         </div>
                       </div>
                       <div style={{ display: "flex", alignItems: "center", gap: 5, flexShrink: 0 }}>

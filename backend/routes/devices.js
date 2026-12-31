@@ -237,13 +237,23 @@ router.post("/:id/open-door", authRequired("operator"), featureRequired("rtsp_po
     if (d.type !== "facial" && d.type !== "centralizadora") {
       return res.status(400).json({ error: "Abertura de porta disponível apenas para faciais e controladoras." });
     }
-    const result = await openDeviceDoor(d, 1);
+    const doorNum = Math.min(8, Math.max(1, Number(req.body?.door) || 1));
+    const secBoxId = Number(req.body?.secBoxId) || 0;
+    const result = await openDeviceDoor(d, doorNum, { secBoxId });
     if (!result.success) {
       return res.status(502).json({ error: result.error || "Não foi possível acionar a porta" });
     }
+    const viaLabel = result.targetName || (result.method === "sec_box" ? `SecBox #${result.targetId}` : `Relé ${doorNum}`);
     const targetLabel = d.condo_name ? `${d.condo_name} — ${d.name}` : d.name;
-    await logAudit(req, "ABRIR_PORTA", targetLabel, reason || `Acionamento remoto (${d.ip}:${d.port})`);
-    res.json({ success: true, message: `Porta acionada em ${d.name}` });
+    const auditDetail = `${reason || "Acionamento remoto"} (${viaLabel} • ${d.ip}:${d.port})`;
+    await logAudit(req, "ABRIR_PORTA", targetLabel, auditDetail);
+    res.json({
+      success: true,
+      method: result.method,
+      targetId: result.targetId,
+      targetName: viaLabel,
+      message: `Porta acionada em ${d.name} (${viaLabel})`,
+    });
   } catch (err) {
     console.error("POST /api/devices/:id/open-door erro:", err.message);
     res.status(500).json({ error: "Erro ao acionar porta" });

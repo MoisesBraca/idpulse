@@ -57,25 +57,28 @@ export default function LoginScreen({
     });
   }
 
-  useEffect(() => {
-    if (!relayDefault) return;
-    let active = true;
+  async function loadBases() {
     setLoadingBases(true);
-    fetchRelayBases()
-      .then((bases) => {
-        if (!active) return;
-        setRelayBases(bases);
-        if (bases.length > 0 && !serverUrl) {
+    try {
+      const bases = await fetchRelayBases();
+      setRelayBases(bases);
+      if (bases.length > 0) {
+        const matchesCurrent = bases.some((b) => buildRelayBaseUrl(b.slug) === serverUrl);
+        if (!serverUrl || !matchesCurrent) {
           const preferred = bases.find((b) => b.online) || bases[0];
           const url = buildRelayBaseUrl(preferred.slug);
           setSavedRelaySlug(preferred.slug);
           onSelectRelayBase?.(url, preferred);
         }
-      })
-      .finally(() => {
-        if (active) setLoadingBases(false);
-      });
-    return () => { active = false; };
+      }
+    } finally {
+      setLoadingBases(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!relayDefault) return;
+    loadBases();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -154,13 +157,15 @@ export default function LoginScreen({
   return (
     <div className="login-wrap">
       <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-        <div className="brand-mark">
-          <Activity size={26} />
+        <div className="brand-mark brand-mark-full" aria-hidden="true">
+          <svg width="28" height="28" viewBox="0 0 128 128" fill="none">
+            <path d="M18 68h20l12-34 16 62 14-40 10 12h20" stroke="#ffffff" strokeWidth="11" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
         </div>
         <div>
           <h1 className="screen-title">ID Pulse Mobile</h1>
           <p className="screen-subtitle">
-            {relayMode ? "Login Zero-Config • Sem Tailscale" : "Operação em campo via Tailscale"}
+            {relayMode ? "Login Zero-Config • Cloud Relay WSS" : "Operação em campo via Tailscale"}
           </p>
         </div>
       </div>
@@ -169,47 +174,73 @@ export default function LoginScreen({
         <div className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>Ponte Cloud Relay (HTTPS)</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>Bases disponíveis (HTTPS)</div>
               <div className="mono muted truncate" style={{ fontSize: 12 }}>
                 {relayHostLabel}
               </div>
             </div>
-            <span className={`badge ${badgeClass}`}>
-              <span
-                className={`dot ${
-                  !health.checked ? "dot-primary" : !health.ok ? "dot-danger" : !health.baseOnline ? "dot-warning" : "dot-success dot-live"
-                }`}
-              />
-              {!health.checked ? "..." : !health.ok ? "Offline" : !health.baseOnline ? "Base OFF" : `WSS • ${health.latencyMs}ms`}
-            </span>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+              <span className={`badge ${badgeClass}`}>
+                <span
+                  className={`dot ${
+                    !health.checked ? "dot-primary" : !health.ok ? "dot-danger" : !health.baseOnline ? "dot-warning" : "dot-success dot-live"
+                  }`}
+                />
+                {!health.checked ? "..." : !health.ok ? "Offline" : !health.baseOnline ? "Base OFF" : `${health.latencyMs}ms`}
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={loadBases}
+                disabled={loadingBases}
+                aria-label="Atualizar bases"
+                style={{ padding: "5px 8px" }}
+              >
+                <RefreshCw size={13} className={loadingBases ? "spin" : ""} />
+              </button>
+            </div>
           </div>
 
-          <div className="field">
-            <label htmlFor="relay-base-select">Base / Empresa</label>
-            <select
-              id="relay-base-select"
-              className="select"
-              value={relayBases.find((b) => buildRelayBaseUrl(b.slug) === serverUrl)?.slug || ""}
-              onChange={(e) => {
-                const slug = e.target.value;
-                const chosen = relayBases.find((b) => b.slug === slug);
-                if (chosen) {
-                  setSavedRelaySlug(chosen.slug);
-                  onSelectRelayBase?.(buildRelayBaseUrl(chosen.slug), chosen);
-                }
-              }}
-            >
-              {loadingBases && <option value="">Carregando bases...</option>}
-              {!loadingBases && relayBases.length === 0 && (
-                <option value="">Nenhuma base com Relay liberado</option>
-              )}
-              {relayBases.map((b) => (
-                <option key={b.slug} value={b.slug}>
-                  {b.name}{b.hostname ? ` (${b.hostname})` : ""} • {b.online ? "Online" : "Offline"}
-                </option>
-              ))}
-            </select>
-          </div>
+          {loadingBases && relayBases.length === 0 ? (
+            <div className="muted" style={{ fontSize: 12, padding: "6px 0" }}>
+              Buscando bases liberadas no Relay...
+            </div>
+          ) : relayBases.length === 0 ? (
+            <div className="muted" style={{ fontSize: 12, padding: "6px 0" }}>
+              Nenhuma base com Cloud Relay liberado.
+            </div>
+          ) : (
+            <div className="base-card-list">
+              {relayBases.map((b) => {
+                const url = buildRelayBaseUrl(b.slug);
+                const selected = url === serverUrl;
+                return (
+                  <button
+                    key={b.slug}
+                    type="button"
+                    className={`base-card ${selected ? "active" : ""}`}
+                    onClick={() => {
+                      setSavedRelaySlug(b.slug);
+                      onSelectRelayBase?.(url, b);
+                    }}
+                  >
+                    <div style={{ minWidth: 0, textAlign: "left" }}>
+                      <div className="truncate" style={{ fontSize: 13, fontWeight: 600 }}>
+                        {b.name}
+                      </div>
+                      <div className="mono muted truncate" style={{ fontSize: 11.5 }}>
+                        {b.hostname || "Aguardando ativação"}
+                      </div>
+                    </div>
+                    <span className={`badge ${b.online ? "badge-success" : "badge-warning"}`} style={{ flexShrink: 0 }}>
+                      <span className={`dot ${b.online ? "dot-success dot-live" : "dot-warning"}`} />
+                      {b.online ? "Online" : "Base OFF"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {isNativeApp() && (
             <button
               type="button"

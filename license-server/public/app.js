@@ -39,14 +39,18 @@
   let chartMetric = "mrr";
   let chartType = "area";
   let chartRange = 30;
+  let chartPointIdx = null;
   let stFilter = "all";
   let sevFilter = "all";
   let catFilter = "all";
   let selClientId = null;
+  let drawerOpen = false;
   let remoteClientId = null;
   let selAuditId = null;
   let inspTab = "features";
   let legacyRelayNoiseCount = 0;
+  let cmdkActiveIdx = 0;
+  let cmdkItems = [];
 
   let meta = {
     publicKey: "",
@@ -67,6 +71,8 @@
   let refreshTimer = null;
   let pollTimer = null;
   let auditSearchTimer = null;
+  let initialLoaded = false;
+  let syncErrorMsg = "";
 
   const $ = (id) => document.getElementById(id);
 
@@ -77,11 +83,6 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
-  }
-
-  function inits(name) {
-    const parts = String(name || "?").trim().split(/\s+/).filter(Boolean);
-    return parts.length > 1 ? (parts[0][0] + parts[parts.length - 1][0]).toUpperCase() : parts[0].slice(0, 2).toUpperCase();
   }
 
   function fmtDateBr(dateStr) {
@@ -142,6 +143,7 @@
     okBtn.textContent = okLabel;
     okBtn.className = `btn ${danger ? "btn-err" : "btn-primary"}`;
     $("confirmOverlay").classList.remove("hidden");
+    okBtn.focus();
     return new Promise((resolve) => { confirmResolver = resolve; });
   }
 
@@ -178,6 +180,9 @@
 
   function clearSession() {
     token = "";
+    initialLoaded = false;
+    closeClientDrawer();
+    closeCmdk();
     localStorage.removeItem("lic_admin_token");
     if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -192,6 +197,7 @@
   function showApp() {
     $("loginView").classList.add("hidden");
     $("appView").classList.remove("hidden");
+    $("tab-cockpit").classList.toggle("is-loading", !initialLoaded);
     updateGreeting();
     startTimers();
     loadAll();
@@ -199,8 +205,7 @@
 
   function updateGreeting() {
     const now = new Date();
-    const hr = now.getHours();
-    $("heroGreeting").textContent = `${hr < 12 ? "Bom dia" : hr < 18 ? "Boa tarde" : "Boa noite"}, Admin`;
+    $("heroGreeting").textContent = "Visão Geral";
     $("heroDate").textContent = now.toLocaleDateString("pt-BR", { weekday: "long", day: "2-digit", month: "long" });
   }
 
@@ -246,6 +251,7 @@
       } else {
         selClientId = null;
         remoteClientId = null;
+        if (drawerOpen) closeClientDrawer();
       }
 
       if (auditLogs.length > 0 && (!selAuditId || !auditLogs.some((x) => x.id === selAuditId))) {
@@ -255,8 +261,20 @@
       if (remoteClientId) {
         await loadRemoteDetail(remoteClientId);
       }
+
+      initialLoaded = true;
+      syncErrorMsg = "";
+      $("syncErrorBanner").classList.add("hidden");
+      $("tab-cockpit").classList.remove("is-loading");
       renderAll();
+      if (drawerOpen) renderClientDrawer();
     } catch (err) {
+      initialLoaded = true;
+      syncErrorMsg = err?.message || "Erro ao consultar o servidor.";
+      $("syncErrorMsg").textContent = syncErrorMsg;
+      $("syncErrorBanner").classList.remove("hidden");
+      $("tab-cockpit").classList.remove("is-loading");
+      renderAll();
       if (!silent) toast(err.message, "err");
     }
   }
@@ -304,7 +322,7 @@
   function auditAdvice(action) {
     const a = String(action || "").toUpperCase();
     if (a === "RELAY_CONFLITO_2PC") return "Recomendação: crie uma chave dedicada (Posto Extra, R$ 0) para o 2º computador. Enquanto isso, o servidor pausa reconexões duplicadas por 5 min.";
-    if (a === "MACHINE_MISMATCH" || a === "RELAY_MACHINE_MISMATCH") return "Confirme com o cliente se houve troca de computador. Se autorizado, use \"Liberar troca de PC\" na aba Clientes & Licenças.";
+    if (a === "MACHINE_MISMATCH" || a === "RELAY_MACHINE_MISMATCH") return "Confirme com o cliente se houve troca de computador. Se autorizado, use \"Liberar troca de PC\" no painel lateral da licença.";
     if (a === "CHAVE_INVALIDA" || a === "RELAY_AUTH_FALHA") return "Verifique se o cliente digitou a chave corretamente ou se o IP está realizando varredura não autorizada.";
     if (a === "BRUTEFORCE_BLOQUEADO") return "IP bloqueado automaticamente pela proteção anti brute-force (15 min).";
     return "Registro imutável para fins de auditoria operacional e conformidade.";
@@ -316,8 +334,19 @@
     return `<span class="badge b-err">Bloqueada</span>`;
   }
 
+  function setSidebarOpen(open) {
+    $("sidebar").classList.toggle("open", open);
+    $("mobBackdrop").classList.toggle("hidden", !open);
+    $("btnOpenNav").setAttribute("aria-expanded", String(open));
+  }
+
   function renderAll() {
-    document.querySelectorAll(".nav-item[data-nav]").forEach((b) => b.classList.toggle("active", b.dataset.nav === nav));
+    document.querySelectorAll(".nav-item[data-nav]").forEach((b) => {
+      const active = b.dataset.nav === nav;
+      b.classList.toggle("active", active);
+      if (active) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+    });
     ["cockpit", "remote", "clients", "plans", "audit", "infra"].forEach((k) => {
       $(`tab-${k}`).classList.toggle("hidden", k !== nav);
     });
@@ -349,6 +378,116 @@
     renderInfra();
   }
 
+  function formatChartAxis(val) {
+    if (chartMetric === "mrr") {
+      if (val === 0) return "R$ 0";
+      if (val >= 1000) return `R$ ${(val / 1000).toFixed(1)}k`;
+      return `R$ ${val}`;
+    }
+    return String(val);
+  }
+
+  function renderCockpitChart(mrr) {
+    const rawSeries = (meta.telemetry || []).slice(-chartRange);
+    const points = rawSeries.length >= 2
+      ? rawSeries
+      : [
+          { day: "Ontem", validations: 0, mrr_snapshot: mrr },
+          { day: "Hoje", validations: Number(rawSeries[0]?.validations) || 0, mrr_snapshot: mrr },
+        ];
+    const values = points.map((p) => (chartMetric === "mrr" ? Number(p.mrr_snapshot) || 0 : Number(p.validations) || 0));
+    const maxVal = Math.max(10, ...values);
+    const totalVal = chartMetric === "mrr" ? mrr : values.reduce((s, v) => s + v, 0);
+
+    if (chartPointIdx === null || chartPointIdx >= values.length || chartPointIdx < 0) {
+      chartPointIdx = values.length - 1;
+    }
+    const activeDay = points[chartPointIdx]?.day || "Hoje";
+    const activeVal = values[chartPointIdx] || 0;
+    const activeLabel = chartMetric === "mrr"
+      ? `${activeDay}: R$ ${activeVal.toLocaleString("pt-BR")}`
+      : `${activeDay}: ${activeVal.toLocaleString("pt-BR")} syncs`;
+
+    $("chartSubtitle").textContent = chartMetric === "mrr" ? `Receita Recorrente (MRR) • últimos ${chartRange}d` : `Validações Ed25519 • últimos ${chartRange}d`;
+    $("chartHeroVal").textContent = chartMetric === "mrr" ? `R$ ${totalVal.toLocaleString("pt-BR")}` : `${totalVal.toLocaleString("pt-BR")} syncs`;
+    $("chartPointPill").textContent = activeLabel;
+
+    if (chartType === "area") {
+      const w = 680, h = 210, padL = 62, padR = 20, padT = 18, padB = 28;
+      const innerW = w - padL - padR;
+      const innerH = h - padT - padB;
+      const x = (i) => padL + (i * innerW) / Math.max(1, values.length - 1);
+      const y = (v) => padT + innerH - (v / maxVal) * innerH;
+
+      const linePath = values.map((v, i) => {
+        if (i === 0) return `M ${x(0).toFixed(1)} ${y(v).toFixed(1)}`;
+        const cx = ((x(i - 1) + x(i)) / 2).toFixed(1);
+        return `C ${cx} ${y(values[i - 1]).toFixed(1)}, ${cx} ${y(v).toFixed(1)}, ${x(i).toFixed(1)} ${y(v).toFixed(1)}`;
+      }).join(" ");
+      const areaPath = `${linePath} L ${x(values.length - 1).toFixed(1)} ${(padT + innerH).toFixed(1)} L ${x(0).toFixed(1)} ${(padT + innerH).toFixed(1)} Z`;
+
+      const grid = [0, 0.5, 1].map((g) => {
+        const gy = padT + innerH - g * innerH;
+        const gv = Math.round(g * maxVal);
+        return `<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${w - padR}" y2="${gy.toFixed(1)}" stroke="var(--border-strong)" stroke-dasharray="3 4" stroke-width="1"/>
+                <text x="${padL - 10}" y="${(gy + 4).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="12">${esc(formatChartAxis(gv))}</text>`;
+      }).join("");
+
+      const curX = x(chartPointIdx);
+      const crosshair = `<line x1="${curX.toFixed(1)}" y1="${padT}" x2="${curX.toFixed(1)}" y2="${padT + innerH}" stroke="var(--primary)" stroke-opacity="0.38" stroke-dasharray="3 3" stroke-width="1.2"/>`;
+
+      const nodes = values.map((v, i) => {
+        const px = x(i).toFixed(1);
+        const py = y(v).toFixed(1);
+        const isLast = i === values.length - 1;
+        const isSel = i === chartPointIdx;
+        const ariaTxt = chartMetric === "mrr" ? `${points[i]?.day || ""}: R$ ${v.toLocaleString("pt-BR")}` : `${points[i]?.day || ""}: ${v} syncs`;
+        return `<g class="chart-hit" tabindex="0" role="button" aria-label="${esc(ariaTxt)}" data-chart-pt="${i}">
+          <circle cx="${px}" cy="${py}" r="14" fill="transparent"/>
+          ${isLast ? `<circle cx="${px}" cy="${py}" r="8" fill="var(--primary)" class="ping-ring"/>` : ""}
+          <circle cx="${px}" cy="${py}" r="${isSel ? 5.5 : 3.5}" fill="${isSel ? "var(--primary)" : "var(--surface)"}" stroke="var(--primary)" stroke-width="2.2"/>
+        </g>`;
+      }).join("");
+
+      $("chartBox").innerHTML = `
+        <svg viewBox="0 0 ${w} ${h}" class="chart-svg" role="img" aria-label="Gráfico de telemetria">
+          <defs>
+            <linearGradient id="cGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="var(--primary)" stop-opacity="0.22"/>
+              <stop offset="100%" stop-color="var(--primary)" stop-opacity="0"/>
+            </linearGradient>
+          </defs>
+          ${grid}
+          ${crosshair}
+          <path d="${areaPath}" fill="url(#cGrad)"/>
+          <path d="${linePath}" fill="none" stroke="var(--primary)" stroke-width="2.5" stroke-linecap="round"/>
+          ${nodes}
+        </svg>
+        <div class="chart-foot">
+          <span class="mono">${esc(points[0]?.day || "")}</span>
+          <span>Clique ou use Tab nos pontos para inspecionar</span>
+          <span class="mono">${esc(points[points.length - 1]?.day || "Hoje")}</span>
+        </div>
+      `;
+    } else {
+      $("chartBox").innerHTML = `
+        <div class="chart-bars">
+          ${values.map((v, i) => {
+            const pct = Math.max(8, Math.round((v / maxVal) * 100));
+            const tip = chartMetric === "mrr" ? `R$ ${v.toLocaleString("pt-BR")}` : `${v} syncs`;
+            const isSel = i === chartPointIdx;
+            return `<div class="bar-wrap ${isSel ? "active" : ""}" tabindex="0" role="button" aria-label="${esc((points[i]?.day || "") + ": " + tip)}" data-chart-pt="${i}"><span class="bar-tip">${esc(tip)}</span><div class="bar-el ${i >= values.length - 2 ? "peak" : ""}" style="height:${pct}%"></div></div>`;
+          }).join("")}
+        </div>
+        <div class="chart-foot">
+          <span class="mono">${esc(points[0]?.day || "")}</span>
+          <span>Toque, clique ou use Tab para ver valores</span>
+          <span class="mono">${esc(points[points.length - 1]?.day || "Hoje")}</span>
+        </div>
+      `;
+    }
+  }
+
   function renderCockpit(upPct, maxVer, critCount, warnCount) {
     const online24 = licenses.filter(isOnline24h).length;
     const mrr = licenses.filter((l) => l.status !== "disabled").reduce((s, l) => s + (l.monthlyPrice || 0), 0);
@@ -362,10 +501,44 @@
     const relaySum = meta.relaySummary || { onlineCount: 0, conflictCount: 0, totalRequests: 0, conflicts: [] };
 
     $("heroSub").textContent = `${licenses.length} licença(s) • ${devs} dispositivo(s) • ${relaySum.onlineCount} túnel(eis) WSS ativo(s)`;
+    const heroStatus = $("heroStatusBadge");
+    if (syncErrorMsg) {
+      heroStatus.className = "badge b-err";
+      heroStatus.innerHTML = `<span class="status-dot err"></span>Sem sincronização`;
+    } else if (relaySum.conflictCount > 0) {
+      heroStatus.className = "badge b-warn";
+      heroStatus.innerHTML = `<span class="status-dot warn live-pulse"></span>Conflito Relay`;
+    } else {
+      heroStatus.className = "badge b-ok";
+      heroStatus.innerHTML = `<span class="status-dot ok live-pulse"></span>Operacional`;
+    }
+
     $("kpiMrr").textContent = `R$ ${mrr.toLocaleString("pt-BR")}`;
     $("kpiMrrSub").textContent = `${paying} pagante(s) • ${licenses.length - paying} extra(s)/inativa(s)`;
+
+    // Sparkline real gerada a partir de meta.telemetry (nunca curva fake fixa)
+    const sparkVals = (meta.telemetry || []).slice(-14).map((p) => Number(p.mrr_snapshot) || 0);
+    const sparkSlot = $("kpiMrrSpark");
+    if (sparkVals.length >= 2 && sparkVals.some((v) => v > 0)) {
+      const sMin = Math.min(...sparkVals);
+      const sMax = Math.max(...sparkVals);
+      const span = Math.max(1, sMax - sMin);
+      const sPath = sparkVals.map((v, idx) => {
+        const sx = 2 + (idx / (sparkVals.length - 1)) * 60;
+        const sy = sMax === sMin ? 12 : 20 - ((v - sMin) / span) * 16;
+        return `${idx === 0 ? "M" : "L"}${sx.toFixed(1)} ${sy.toFixed(1)}`;
+      }).join(" ");
+      const trendCol = sparkVals[sparkVals.length - 1] >= sparkVals[0] ? "var(--ok-ink)" : "var(--warn-ink)";
+      sparkSlot.innerHTML = `<svg width="64" height="24" viewBox="0 0 64 24" class="spark-svg"><path d="${sPath}" fill="none" stroke="${trendCol}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    } else {
+      sparkSlot.innerHTML = "";
+    }
     $("kpiOnline").textContent = `${online24} / ${licenses.length}`;
     $("kpiOnlineBadge").textContent = licenses.length ? `${Math.round((online24 / licenses.length) * 100)}%` : "0%";
+    $("kpiOnlineDots").innerHTML = licenses.slice(0, 6).map((l) => {
+      const ok = isOnline24h(l);
+      return `<span class="status-dot ${ok ? "ok" : "warn"}" title="${esc(l.clientName)}"></span>`;
+    }).join("");
     $("kpiOnlineSub").textContent = `${warnLic} aviso • ${blkLic} bloqueada(s)`;
     $("kpiDevs").textContent = String(devs);
     $("kpiVerBadge").textContent = maxVer ? `v${maxVer}` : "--";
@@ -378,43 +551,42 @@
     $("kpiNoiseFiltered").textContent = String(legacyRelayNoiseCount);
     $("liveSub").textContent = `${pend} pendente(s) • ${acked} ACK`;
 
-    // Banner de Conflito Relay (2 PCs na mesma chave)
+    // Banner de Conflito Relay
     const banner = $("relayConflictBanner");
     if (relaySum.conflicts && relaySum.conflicts.length > 0) {
       const cf = relaySum.conflicts[0];
       banner.classList.remove("hidden");
       banner.innerHTML = `
         <div class="alert-banner-left">
-          <div class="alert-ico">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-          </div>
+          <div class="alert-ico">!</div>
           <div>
             <strong>Conflito de chave no Cloud Relay — ${esc(cf.clientName)}</strong>
-            <p><span class="mono">${esc(cf.hosts)}</span> disputaram a mesma licença. O servidor pausou a reconexão duplicada por 5 min (zero spam na Auditoria). Mova o 2º PC para uma chave dedicada (<em>Posto Extra, R$ 0</em>).</p>
+            <p><span class="mono">${esc(cf.hosts)}</span> disputaram a mesma licença. Reconexão duplicada pausada por 5 min. Mova o 2º PC para uma chave dedicada (<em>Posto Extra, R$ 0</em>).</p>
           </div>
         </div>
-        <button type="button" class="btn btn-sm btn-primary" data-open-cli-tab="${cf.licenseId}">Resolver licença</button>
+        <button type="button" class="btn btn-sm btn-primary" data-open-drawer="${cf.licenseId}" data-drawer-tab="key">Resolver licença</button>
       `;
     } else {
       banner.classList.add("hidden");
       banner.innerHTML = "";
     }
 
-    // Saúde do Cloud Relay
+    // Radar WSS ao vivo
     $("relayHealthBadge").textContent = `${relaySum.onlineCount} ativo(s)`;
     $("relayHealthBadge").className = `badge ${relaySum.conflictCount > 0 ? "b-warn" : relaySum.onlineCount > 0 ? "b-ok" : "b-muted"}`;
-    const relayRows = licenses.filter((l) => l.mobileRelayEnabled !== false).slice(0, 5);
+    const relayRows = licenses.filter((l) => l.mobileRelayEnabled !== false).slice(0, 6);
     $("relayHealthList").innerHTML = relayRows.length
       ? relayRows.map((l) => {
           const ri = l.relayInfo || {};
           const isConf = Boolean(ri.conflict?.active);
+          const dotCls = isConf ? "warn" : ri.online ? "ok live-pulse" : "warn";
           const bCls = isConf ? "b-warn" : ri.online ? "b-ok" : "b-muted";
-          const bTxt = isConf ? "Conflito" : ri.online ? "Estável" : "Offline";
+          const bTxt = isConf ? "Conflito" : ri.online ? "Online" : "Offline";
           return `
-            <button type="button" class="relay-item" data-open-cli-tab="${l.id}">
+            <button type="button" class="radar-row" data-open-drawer="${l.id}" data-drawer-tab="key">
               <div class="truncate">
-                <strong class="truncate">${esc(l.clientName)}</strong>
-                <small class="mono truncate">${esc(ri.hostname || l.lastHostname || "--")} • ${ri.requestsCount || 0} req</small>
+                <div class="radar-name"><span class="status-dot ${dotCls}"></span><span class="truncate">${esc(l.clientName)}</span></div>
+                <div class="radar-sub mono truncate">${esc(ri.hostname || l.lastHostname || "--")} • ${ri.requestsCount || 0} req</div>
               </div>
               <span class="badge ${bCls}">${bTxt}</span>
             </button>
@@ -422,93 +594,37 @@
         }).join("")
       : `<div class="empty">Nenhuma licença com Relay ativo.</div>`;
 
-    // Gráfico Telemetria
-    const rawSeries = (meta.telemetry || []).slice(-chartRange);
-    const points = rawSeries.length >= 2
-      ? rawSeries
-      : [{ day: "Ontem", validations: 0, mrr_snapshot: mrr }, { day: "Hoje", validations: Number(rawSeries[0]?.validations) || 0, mrr_snapshot: mrr }];
-    const values = points.map((p) => (chartMetric === "mrr" ? Number(p.mrr_snapshot) || 0 : Number(p.validations) || 0));
-    const maxVal = Math.max(1, ...values);
-    const totalVal = chartMetric === "mrr" ? mrr : values.reduce((s, v) => s + v, 0);
+    renderCockpitChart(mrr);
 
-    $("chartSubtitle").textContent = chartMetric === "mrr" ? `Receita Recorrente (MRR) • últimos ${chartRange}d` : `Validações Ed25519 • últimos ${chartRange}d`;
-    $("chartHeroVal").textContent = chartMetric === "mrr" ? `R$ ${totalVal.toLocaleString("pt-BR")}` : `${totalVal.toLocaleString("pt-BR")} syncs`;
-
-    if (chartType === "area") {
-      const w = 680, h = 196, px = 14, py = 18;
-      const x = (i) => px + (i * (w - px * 2)) / Math.max(1, values.length - 1);
-      const y = (v) => h - py - (v / maxVal) * (h - py * 2);
-      const linePath = values.map((v, i) => {
-        if (i === 0) return `M ${x(0)} ${y(v)}`;
-        const cx = (x(i - 1) + x(i)) / 2;
-        return `C ${cx} ${y(values[i - 1])}, ${cx} ${y(v)}, ${x(i)} ${y(v)}`;
-      }).join(" ");
-      const areaPath = `${linePath} L ${x(values.length - 1)} ${h - py} L ${x(0)} ${h - py} Z`;
-      const grid = [0.25, 0.5, 0.75].map((g) => `<line x1="${px}" y1="${h - py - g * (h - py * 2)}" x2="${w - px}" y2="${h - py - g * (h - py * 2)}" stroke="currentColor" stroke-opacity="0.08" stroke-dasharray="4 4"/>`).join("");
-      const dots = values.map((v, i) => `<circle cx="${x(i)}" cy="${y(v)}" r="${i === values.length - 1 ? 4.5 : 2.5}" fill="var(--chart-stroke)"/>`).join("");
-      $("chartBox").innerHTML = `
-        <svg viewBox="0 0 ${w} ${h}" class="chart-svg">
-          <defs>
-            <linearGradient id="cGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" style="stop-color:var(--chart-fill-a)"/>
-              <stop offset="100%" style="stop-color:var(--chart-fill-b)"/>
-            </linearGradient>
-          </defs>
-          ${grid}
-          <path d="${areaPath}" fill="url(#cGrad)"/>
-          <path d="${linePath}" fill="none" stroke="var(--chart-stroke)" stroke-width="2.5" stroke-linecap="round"/>
-          ${dots}
-        </svg>
-        <div class="chart-foot">
-          <span class="mono">${esc(points[0]?.day || "")}</span>
-          <span>Telemetria persistida em SQLite</span>
-          <span class="mono">${esc(points[points.length - 1]?.day || "Hoje")}</span>
-        </div>
-      `;
-    } else {
-      $("chartBox").innerHTML = `
-        <div class="chart-bars">
-          ${values.map((v, i) => {
-            const pct = Math.max(6, Math.round((v / maxVal) * 100));
-            const tip = chartMetric === "mrr" ? `R$ ${v.toLocaleString("pt-BR")}` : `${v} syncs`;
-            return `<div class="bar-wrap"><span class="bar-tip">${esc(tip)}</span><div class="bar-el ${i >= values.length - 2 ? "peak" : ""}" style="height:${pct}%"></div></div>`;
-          }).join("")}
-        </div>
-        <div class="chart-foot">
-          <span class="mono">${esc(points[0]?.day || "")}</span>
-          <span>Passe o mouse para valores</span>
-          <span class="mono">${esc(points[points.length - 1]?.day || "Hoje")}</span>
-        </div>
-      `;
-    }
-
-    // Atividade Recente
+    // Atividade Recente (comandos remotos + auditoria útil, sem duplicar o Radar WSS)
     const liveItems = [];
     for (const q of allCommands.slice(0, 4)) {
       const target = q.payload?.name || q.payload?.deviceName || q.action;
       liveItems.push(`
-        <button type="button" class="feed-item" data-go-remote="${q.licenseId}">
+        <button type="button" class="activity-row" data-go-remote="${q.licenseId}">
           <div class="truncate"><strong class="truncate">${esc(target)}</strong><small class="truncate">${esc(q.clientName || "")} • ${esc(q.commandUid)}</small></div>
           <span class="badge ${q.status === "acked" ? "b-ok" : q.status === "failed" ? "b-err" : "b-warn"}">${q.status === "acked" ? "ACK" : q.status === "failed" ? "ERRO" : "FILA"}</span>
         </button>
       `);
     }
-    for (const l of licenses.slice(0, 4)) {
+    for (const ev of auditLogs.slice(0, Math.max(0, 6 - liveItems.length))) {
+      const sev = auditSeverity(ev.action);
+      const sCls = sev === "critical" ? "b-err" : sev === "warning" ? "b-warn" : "b-info";
       liveItems.push(`
-        <button type="button" class="feed-item" data-open-cli="${l.id}">
-          <div class="truncate"><strong class="truncate">${esc(l.clientName)}</strong><small class="truncate">${esc(l.lastHostname || "--")} ${l.lastVersion ? `• v${esc(l.lastVersion)}` : ""}</small></div>
-          <span class="badge ${isOnlineNow(l) ? "b-ok" : "b-muted"}">${esc(isOnlineNow(l) ? "Online" : fmtRel(l.lastSeenAt))}</span>
+        <button type="button" class="activity-row" data-open-audit-id="${ev.id}">
+          <div class="truncate"><strong class="truncate mono">${esc(ev.action)}</strong><small class="truncate">${esc(ev.target || ev.actor || "--")} • ${esc(fmtRel(ev.created_at))}</small></div>
+          <span class="badge ${sCls}">${sev === "critical" ? "Crítico" : sev === "warning" ? "Aviso" : "Info"}</span>
         </button>
       `);
     }
-    $("liveFeed").innerHTML = liveItems.join("") || `<div class="empty">Aguardando eventos...</div>`;
+    $("liveFeed").innerHTML = liveItems.join("") || `<div class="empty">Nenhum evento recente registrado.</div>`;
   }
 
   function renderRemote() {
     const sel = $("remoteClientSel");
     if (!licenses.length) {
       sel.innerHTML = `<option value="">Nenhum cliente cadastrado</option>`;
-      $("remoteInventory").innerHTML = `<div class="card empty">Cadastre uma licença primeiro para gerenciar dispositivos remotos.</div>`;
+      $("remoteInventory").innerHTML = `<div class="surface empty">Cadastre uma licença primeiro para gerenciar dispositivos remotos.</div>`;
       $("commandQueue").innerHTML = `<div class="empty">Sem comandos.</div>`;
       return;
     }
@@ -528,7 +644,7 @@
 
     if (!condos.length) {
       $("remoteInventory").innerHTML = `
-        <div class="card empty">
+        <div class="surface empty">
           <strong>Inventário ainda não sincronizado</strong>
           <p style="margin:0.35rem 0 0;">Assim que o ID Pulse deste cliente consultar o servidor, os condomínios e aparelhos aparecerão aqui automaticamente.</p>
           <p style="margin:0.35rem 0 0;" class="mono">${remoteDetail.inventoryUpdatedAt ? `Último sync: ${esc(fmtDateTime(remoteDetail.inventoryUpdatedAt))}` : "Aguardando primeiro /remote/sync"}</p>
@@ -538,7 +654,7 @@
       $("remoteInventory").innerHTML = condos.map((cd) => {
         const list = devsByCondo.get(Number(cd.id)) || [];
         return `
-          <div class="card condo-panel">
+          <div class="surface condo-panel">
             <div class="condo-head">
               <div>
                 <div class="condo-title">${esc(cd.name)}</div>
@@ -591,7 +707,7 @@
               ? `<span class="badge b-ok">Aplicado</span>`
               : `<span class="badge b-err">Falhou</span>`;
           return `
-            <div class="subpanel q-card">
+            <div class="q-card">
               <div class="q-top">
                 <span class="mono q-uid">${esc(cmd.commandUid)}</span>
                 ${stBadge}
@@ -611,35 +727,63 @@
   }
 
   function renderClients() {
-    const q = ($("clientSearch").value || $("globalSearch").value || "").trim().toLowerCase();
+    const q = ($("clientSearch").value || "").trim().toLowerCase();
     const list = licenses.filter((l) => {
       if (stFilter !== "all" && l.status !== stFilter) return false;
       if (q && !`${l.clientName} ${l.licenseKey} ${l.contact} ${l.lastHostname} ${l.product}`.toLowerCase().includes(q)) return false;
       return true;
     });
 
-    $("clientList").innerHTML = list.length
+    $("clientTableBody").innerHTML = list.length
       ? list.map((l) => {
-          const isConf = Boolean(l.relayInfo?.conflict?.active);
+          const ri = l.relayInfo || {};
+          const isConf = Boolean(ri.conflict?.active);
+          const relayBadge = isConf
+            ? `<span class="badge b-warn">Conflito 2PC</span>`
+            : l.mobileRelayEnabled === false
+              ? `<span class="badge b-err">Bloqueado</span>`
+              : ri.online
+                ? `<span class="badge b-ok">WSS Online • ${ri.requestsCount || 0} req</span>`
+                : `<span class="badge b-muted">WSS Offline</span>`;
           return `
-            <button type="button" class="cli-row ${l.id === selClientId ? "active" : ""}" data-sel-cli="${l.id}">
-              <div class="cli-row-left">
-                <div class="ava">${esc(inits(l.clientName))}</div>
-                <div class="cli-meta">
-                  <strong class="truncate">${esc(l.clientName)}</strong>
-                  <small class="mono truncate">${esc(l.lastHostname || l.licenseKey)}${isConf ? " • Conflito Relay" : ""}</small>
-                </div>
-              </div>
-              ${isConf ? `<span class="badge b-warn">Conflito</span>` : statusBadge(l.status)}
-            </button>
+            <tr class="clickable ${drawerOpen && l.id === selClientId ? "selected" : ""}" tabindex="0" data-open-drawer="${l.id}">
+              <td>
+                <div class="cell-title">${esc(l.clientName)}</div>
+                <div class="cell-sub mono">${esc(l.lastHostname || "Sem estação")} • ${esc(l.licenseKey)}${l.lastVersion ? ` • v${esc(l.lastVersion)}` : ""}</div>
+              </td>
+              <td>${statusBadge(l.status)}</td>
+              <td>${relayBadge}</td>
+              <td class="mono tabular">${esc(l.inventorySummary?.devices || 0)}</td>
+              <td class="mono tabular text-right"><strong>R$ ${Number(l.monthlyPrice || 0).toLocaleString("pt-BR")}</strong></td>
+              <td class="text-right"><span style="color:var(--primary-soft-ink);font-weight:600;">Inspecionar →</span></td>
+            </tr>
           `;
         }).join("")
-      : `<div class="empty">Nenhum cliente encontrado.</div>`;
+      : `<tr><td colspan="6" class="empty">Nenhum cliente encontrado com este filtro.</td></tr>`;
+  }
 
+  function openClientDrawer(clientId, tabName = null) {
+    selClientId = Number(clientId);
+    if (tabName) inspTab = tabName;
+    drawerOpen = true;
+    $("clientDrawerOverlay").classList.remove("hidden");
+    renderClientDrawer();
+    renderClients();
+    const closeBtn = $("btnCloseDrawer");
+    if (closeBtn) closeBtn.focus();
+  }
+
+  function closeClientDrawer() {
+    drawerOpen = false;
+    $("clientDrawerOverlay").classList.add("hidden");
+    renderClients();
+  }
+
+  function renderClientDrawer() {
     const c = licenses.find((x) => x.id === selClientId);
     const insp = $("clientInspector");
     if (!c) {
-      insp.innerHTML = `<div class="empty">Selecione ou crie uma licença para gerenciar privilégios.</div>`;
+      insp.innerHTML = `<div class="empty">Selecione uma licença.</div>`;
       return;
     }
 
@@ -647,18 +791,18 @@
     if (inspTab === "features") {
       tabBody = `
         <div class="row-between">
-          <span class="lbl-sm">Aplicar preset de plano:</span>
+          <span class="lbl-sm">Preset de plano:</span>
           <div class="row-inline">
             <button type="button" class="btn btn-sm" data-apply-preset="basic">Básico</button>
             <button type="button" class="btn btn-sm btn-soft" data-apply-preset="pro">Pro</button>
             <button type="button" class="btn btn-sm btn-primary" data-apply-preset="enterprise">Enterprise</button>
           </div>
         </div>
-        <div class="toggle-grid">
+        <div class="toggle-list">
           ${FEATURES.map((f) => {
             const on = Boolean(c.features?.[f.key]);
             return `
-              <label class="subpanel toggle-item">
+              <label class="toggle-row">
                 <div class="truncate"><strong>${esc(f.label)}</strong><small>${esc(f.group)}</small></div>
                 <span class="switch">
                   <input type="checkbox" data-feat-toggle="${esc(f.key)}" ${on ? "checked" : ""} />
@@ -669,7 +813,7 @@
           }).join("")}
         </div>
         <div class="row-between">
-          <span class="lbl-sm">Entra em vigor em até 30s no cliente.</span>
+          <span class="lbl-sm">Aplicado em até 30s no cliente.</span>
           <button type="button" id="btnSaveFeats" class="btn btn-primary">Salvar Privilégios</button>
         </div>
       `;
@@ -700,7 +844,7 @@
           </div>
         </div>
         <div>
-          <div class="lbl-sm lbl-mb">Preview no ID Pulse do cliente</div>
+          <div class="lbl-sm" style="margin-bottom:0.4rem;">Preview no ID Pulse do cliente</div>
           ${previewHtml}
         </div>
         <div class="row-inline">
@@ -719,48 +863,49 @@
             <div class="alert-ico">!</div>
             <div>
               <strong>Conflito detectado: <span class="mono">${esc(ri.conflict.hosts)}</span></strong>
-              <p>2 estações tentaram conectar com esta mesma chave (${ri.conflict.count || 1}×). Crie uma nova licença <em>Posto Extra (R$ 0)</em> para o 2º PC.</p>
+              <p>2 estações tentaram conectar com esta mesma chave (${ri.conflict.count || 1}×). Crie uma licença <em>Posto Extra (R$ 0)</em> para o 2º PC.</p>
             </div>
           </div>
         </div>
       ` : "";
       tabBody = `
         ${confHtml}
-        <div class="grid-2">
-          <div class="subpanel tel-card"><div class="tel-lbl">Hostname</div><div class="mono tel-val">${esc(c.lastHostname || "--")}</div></div>
-          <div class="subpanel tel-card"><div class="tel-lbl">IP Remoto</div><div class="mono tel-val">${esc(c.lastIp || "--")}</div></div>
-          <div class="subpanel tel-card"><div class="tel-lbl">Versão</div><div class="mono tel-val">${c.lastVersion ? `v${esc(c.lastVersion)}` : "--"}</div></div>
-          <div class="subpanel tel-card"><div class="tel-lbl">Último Acesso</div><div class="tel-val">${esc(fmtDateTime(c.lastSeenAt))}</div></div>
-        </div>
-        <div class="subpanel kv-card">
-          <div>
-            <div class="kv-lbl">Chave de Licença</div>
-            <div class="mono kv-key">${esc(c.licenseKey)}</div>
-          </div>
-          <div class="row-inline">
-            <button type="button" class="btn btn-sm" data-copy-key="${esc(c.licenseKey)}">Copiar</button>
-            <button type="button" class="btn btn-sm btn-warn" data-regen-key="${c.id}">Regenerar</button>
-          </div>
-        </div>
-        <div class="subpanel kv-card">
-          <div>
-            <div class="kv-lbl">Machine ID</div>
-            <div class="mono kv-machine">${esc(c.machineId || "Aguardando 1ª ativação")}</div>
-          </div>
-          <button type="button" class="btn btn-sm btn-soft" data-reset-pc="${c.id}">Liberar troca de PC</button>
-        </div>
-        <div class="subpanel kv-card">
-          <div>
-            <div class="kv-lbl">Cloud Relay (App Mobile sem Tailscale)</div>
+        <div class="kv-list">
+          <div class="kv-row"><span class="kv-lbl">Hostname</span><strong class="mono">${esc(c.lastHostname || "--")}</strong></div>
+          <div class="kv-row"><span class="kv-lbl">IP Remoto</span><strong class="mono">${esc(c.lastIp || "--")}</strong></div>
+          <div class="kv-row"><span class="kv-lbl">Versão</span><strong class="mono">${c.lastVersion ? `v${esc(c.lastVersion)}` : "--"}</strong></div>
+          <div class="kv-row"><span class="kv-lbl">Último Acesso</span><strong>${esc(fmtDateTime(c.lastSeenAt))}</strong></div>
+          <div class="kv-row">
+            <div>
+              <div class="kv-lbl">Chave de Licença</div>
+              <div class="mono kv-key">${esc(c.licenseKey)}</div>
+            </div>
             <div class="row-inline">
-              <span class="badge ${c.relayOnline ? "b-ok" : "b-warn"}">${c.relayOnline ? "WSS Online" : "WSS Offline"}</span>
-              <span class="badge ${c.mobileRelayEnabled !== false ? "b-info" : "b-err"}">${c.mobileRelayEnabled !== false ? "Liberado" : "Bloqueado"}</span>
-              <span class="badge b-muted mono">${ri.requestsCount || 0} req</span>
+              <button type="button" class="btn btn-sm" data-copy-key="${esc(c.licenseKey)}">Copiar</button>
+              <button type="button" class="btn btn-sm btn-warn" data-regen-key="${c.id}">Regenerar</button>
             </div>
           </div>
-          <div class="row-inline">
-            <button type="button" class="btn btn-sm" data-copy-app="1">Copiar Link App</button>
-            <button type="button" class="btn btn-sm ${c.mobileRelayEnabled !== false ? "btn-err" : "btn-soft"}" data-toggle-relay="${c.id}" data-relay-next="${c.mobileRelayEnabled !== false ? "false" : "true"}">${c.mobileRelayEnabled !== false ? "Bloquear Relay" : "Liberar Relay"}</button>
+          <div class="kv-row">
+            <div style="min-width:0;">
+              <div class="kv-lbl">Machine ID</div>
+              <div class="mono kv-machine">${esc(c.machineId || "Aguardando 1ª ativação")}</div>
+            </div>
+            <button type="button" class="btn btn-sm btn-soft" data-reset-pc="${c.id}">Liberar PC</button>
+          </div>
+          <div class="kv-row" style="align-items:flex-start;flex-direction:column;">
+            <div class="row-between" style="width:100%;">
+              <span class="kv-lbl">Cloud Relay (App Mobile)</span>
+              <div class="row-inline">
+                <span class="badge ${c.relayOnline ? "b-ok" : "b-warn"}">${c.relayOnline ? "WSS Online" : "WSS Offline"}</span>
+                <span class="badge ${c.mobileRelayEnabled !== false ? "b-info" : "b-err"}">${c.mobileRelayEnabled !== false ? "Liberado" : "Bloqueado"}</span>
+                <span class="badge b-muted mono">${ri.requestsCount || 0} req</span>
+              </div>
+            </div>
+            ${!c.relayOnline && ri.lastDisconnectReason ? `<div class="cell-sub">Último motivo: ${esc(ri.lastDisconnectReason)}</div>` : ""}
+            <div class="row-inline" style="margin-top:0.45rem;">
+              <button type="button" class="btn btn-sm" data-copy-app="1">Copiar Link App</button>
+              <button type="button" class="btn btn-sm ${c.mobileRelayEnabled !== false ? "btn-err" : "btn-soft"}" data-toggle-relay="${c.id}" data-relay-next="${c.mobileRelayEnabled !== false ? "false" : "true"}">${c.mobileRelayEnabled !== false ? "Bloquear Relay" : "Liberar Relay"}</button>
+            </div>
           </div>
         </div>
         <div class="insp-footer">
@@ -771,24 +916,24 @@
     }
 
     insp.innerHTML = `
-      <div class="insp-head">
-        <div class="insp-id">
-          <div class="ava lg">${esc(inits(c.clientName))}</div>
-          <div class="truncate">
-            <div class="insp-title-row">
-              <strong class="insp-name">${esc(c.clientName)}</strong>
-              ${statusBadge(c.status)}
-            </div>
-            <div class="insp-sub">${esc(c.product)} • R$ ${esc(c.monthlyPrice || 0)}/mês • ${esc(c.inventorySummary?.devices || 0)} dispositivo(s)</div>
+      <div class="drawer-head">
+        <div style="min-width:0;">
+          <div class="row-inline">
+            <h2 id="drawerClientTitle" class="truncate">${esc(c.clientName)}</h2>
+            ${statusBadge(c.status)}
           </div>
+          <div class="cell-sub">${esc(c.product)} • R$ ${Number(c.monthlyPrice || 0).toLocaleString("pt-BR")}/mês • ${esc(c.inventorySummary?.devices || 0)} disp.</div>
         </div>
-        <button type="button" class="btn btn-sm btn-primary" data-go-remote="${c.id}">Dispositivos Remotos</button>
+        <button type="button" id="btnCloseDrawer" class="icon-btn" aria-label="Fechar painel lateral">✕</button>
       </div>
-      <div class="seg insp-tabs">
-        <button type="button" data-it="features" class="${inspTab === "features" ? "active" : ""}">Privilégios</button>
-        <button type="button" data-it="status" class="${inspTab === "status" ? "active" : ""}">Status &amp; Preview</button>
-        <button type="button" data-it="key" class="${inspTab === "key" ? "active" : ""}">Telemetria &amp; Relay</button>
+      <div class="row-between">
+        <div class="seg drawer-tabs" role="tablist" aria-label="Seções da licença">
+          <button type="button" role="tab" aria-selected="${inspTab === "features"}" data-it="features" class="${inspTab === "features" ? "active" : ""}">Privilégios</button>
+          <button type="button" role="tab" aria-selected="${inspTab === "status"}" data-it="status" class="${inspTab === "status" ? "active" : ""}">Status</button>
+          <button type="button" role="tab" aria-selected="${inspTab === "key"}" data-it="key" class="${inspTab === "key" ? "active" : ""}">Telemetria &amp; Relay</button>
+        </div>
       </div>
+      <button type="button" class="btn btn-soft btn-full" data-go-remote="${c.id}">Abrir Dispositivos Remotos desta licença →</button>
       <div class="insp-stack">${tabBody}</div>
     `;
   }
@@ -802,17 +947,17 @@
     const mrrPct = Math.min(100, Math.round((mrr / mrrTarget) * 100));
 
     const rings = [
-      { title: "Meta de MRR", pct: mrrPct, cur: `R$ ${mrr.toLocaleString("pt-BR")}`, goal: `R$ ${mrrTarget.toLocaleString("pt-BR")}`, col: "#2563eb" },
+      { title: "Meta de MRR", pct: mrrPct, cur: `R$ ${mrr.toLocaleString("pt-BR")}`, goal: `R$ ${mrrTarget.toLocaleString("pt-BR")}`, col: "#2867ec" },
       { title: maxVer ? `Frota em v${maxVer}` : "Frota Atualizada", pct: upPct, cur: `${upPct}%`, goal: "100%", col: "#10b981" },
       { title: "Taxa de ACK Remoto", pct: ackRate, cur: `${ackRate}%`, goal: `${acked} entregues`, col: "#0284c7" },
     ];
     const circ = 2 * Math.PI * 36;
     $("goalRings").innerHTML = rings.map((r) => `
-      <div class="card ring-card">
-        <svg width="86" height="86" viewBox="0 0 86 86" style="flex-shrink:0;">
-          <circle cx="43" cy="43" r="36" fill="none" stroke="rgba(100,116,139,0.2)" stroke-width="8"/>
-          <circle cx="43" cy="43" r="36" fill="none" stroke="${r.col}" stroke-width="8" stroke-linecap="round" stroke-dasharray="${circ}" stroke-dashoffset="${circ - (r.pct / 100) * circ}" transform="rotate(-90 43 43)"/>
-          <text x="43" y="48" text-anchor="middle" fill="currentColor" font-size="14" font-weight="800">${r.pct}%</text>
+      <div class="surface ring-card">
+        <svg width="86" height="86" viewBox="0 0 86 86" style="flex-shrink:0;" aria-hidden="true">
+          <circle cx="43" cy="43" r="36" fill="none" stroke="var(--border-strong)" stroke-width="8"/>
+          <circle cx="43" cy="43" r="36" fill="none" stroke="${r.col}" stroke-width="8" stroke-linecap="round" stroke-dasharray="${circ}" stroke-dashoffset="${circ - (r.pct / 100) * circ}" transform="rotate(-90 43 43)" style="transition:stroke-dashoffset 0.45s ease;"/>
+          <text x="43" y="48" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">${r.pct}%</text>
         </svg>
         <div>
           <strong>${esc(r.title)}</strong>
@@ -823,7 +968,7 @@
     `).join("");
 
     $("plansGrid").innerHTML = Object.entries(PLANS).map(([key, p]) => `
-      <div class="card plan-card">
+      <div class="surface plan-card">
         <div class="row-between">
           <strong class="plan-title">${esc(p.name)}</strong>
           ${key === "pro" ? `<span class="badge b-info">Recomendado</span>` : ""}
@@ -855,11 +1000,14 @@
       : "0 ruído legado";
 
     const cleanBtn = $("btnCleanRelayNoise");
+    const noiseBanner = $("auditNoiseBanner");
     if (legacyRelayNoiseCount > 0) {
       cleanBtn.classList.remove("hidden");
+      noiseBanner.classList.remove("hidden");
       cleanBtn.textContent = `Limpar ruído Relay legado (${legacyRelayNoiseCount})`;
     } else {
       cleanBtn.classList.add("hidden");
+      noiseBanner.classList.add("hidden");
     }
 
     const rows = auditLogs.filter((r) => {
@@ -881,12 +1029,12 @@
           const sLbl = sev === "critical" ? "Crítico" : sev === "warning" ? "Aviso" : "Info";
           const isSel = selected && selected.id === r.id;
           return `
-            <tr class="clickable ${isSel ? "selected" : ""}" data-sel-audit="${r.id}">
+            <tr class="clickable ${isSel ? "selected" : ""}" tabindex="0" data-sel-audit="${r.id}">
               <td class="mono muted nowrap">${esc(fmtDateTime(r.created_at))}</td>
               <td><span class="badge ${sCls}">${sLbl}</span></td>
               <td>
                 <div class="mono" style="font-weight:700;">${esc(r.action)}</div>
-                <div class="muted" style="font-size:0.72rem;">${esc(r.details || "--")}</div>
+                <div class="cell-sub">${esc(r.details || "--")}</div>
               </td>
               <td>${esc(r.target || "--")}</td>
               <td class="mono muted nowrap">${esc(r.ip || "--")}</td>
@@ -902,8 +1050,8 @@
       const sev = auditSeverity(selected.action);
       const sCls = sev === "critical" ? "b-err" : sev === "warning" ? "b-warn" : "b-info";
       insp.innerHTML = `
-        <div class="card-head" style="margin-bottom:0.4rem;">
-          <h3>Detalhe do Evento</h3>
+        <div class="card-head" style="margin-bottom:0.35rem;">
+          <h2>Detalhe do Evento</h2>
           <span class="badge ${sCls} mono">${esc(selected.action)}</span>
         </div>
         <div>
@@ -913,7 +1061,7 @@
           <div class="aud-kv"><span>IP de origem</span><strong class="mono">${esc(selected.ip || "--")}</strong></div>
           <div class="aud-kv"><span>Data/Hora</span><strong class="mono">${esc(fmtDateTime(selected.created_at))}</strong></div>
         </div>
-        <div class="subpanel" style="font-size:0.78rem;">${esc(selected.details || "Sem detalhes adicionais.")}</div>
+        <div class="subpanel" style="font-size:12.5px;">${esc(selected.details || "Sem detalhes adicionais.")}</div>
         <div class="aud-tip">${esc(auditAdvice(selected.action))}</div>
       `;
     }
@@ -929,7 +1077,7 @@
 
     $("backupsList").innerHTML = backups.length
       ? backups.map((b) => `
-          <div class="subpanel bkp-row">
+          <div class="bkp-row">
             <div class="truncate"><div class="mono bkp-name">${esc(b.filename)}</div><div class="bkp-date">${esc(fmtDateTime(b.createdAt))}</div></div>
             <span class="badge b-info mono">${esc(b.sizeKb)} KB</span>
           </div>
@@ -937,10 +1085,55 @@
       : `<div class="empty">Nenhum backup gerado ainda.</div>`;
   }
 
+  // Command Palette (Ctrl+K)
+  function openCmdk() {
+    $("cmdkOverlay").classList.remove("hidden");
+    const inp = $("cmdkInput");
+    inp.value = "";
+    cmdkActiveIdx = 0;
+    renderCmdkList("");
+    inp.focus();
+  }
+
+  function closeCmdk() {
+    $("cmdkOverlay").classList.add("hidden");
+  }
+
+  function buildCmdkCatalog() {
+    return [
+      ...licenses.map((l) => ({
+        label: l.clientName,
+        sub: `${l.lastHostname || l.licenseKey} • ${l.relayInfo?.online ? "WSS ON" : "Licença"}`,
+        run: () => openClientDrawer(l.id, "key"),
+      })),
+      { label: "Ir para Dashboard", sub: "Visão Executiva", run: () => switchNav("cockpit") },
+      { label: "Ir para Clientes & Licenças", sub: "Tabela Executiva", run: () => switchNav("clients") },
+      { label: "Ir para Dispositivos Remotos", sub: "Provisionamento Ed25519", run: () => switchNav("remote") },
+      { label: "Ir para Metas & Planos", sub: "Comercial", run: () => switchNav("plans") },
+      { label: "Ir para Auditoria Zero-Noise", sub: "Governança", run: () => switchNav("audit") },
+      { label: "Ir para Ed25519 & Backups", sub: "Infraestrutura", run: () => switchNav("infra") },
+      { label: "Nova Licença", sub: "Ação rápida", run: () => openLicModal(null, "pro") },
+      { label: "Alternar Tema Visual", sub: theme === "obsidian" ? "Mudar para Claro" : "Mudar para Obsidian", run: () => { applyTheme(theme === "obsidian" ? "enterprise" : "obsidian"); renderAll(); } },
+    ];
+  }
+
+  function renderCmdkList(query) {
+    const q = String(query || "").trim().toLowerCase();
+    cmdkItems = buildCmdkCatalog().filter((it) => !q || `${it.label} ${it.sub}`.toLowerCase().includes(q));
+    if (cmdkActiveIdx >= cmdkItems.length) cmdkActiveIdx = 0;
+    $("cmdkList").innerHTML = cmdkItems.length
+      ? cmdkItems.map((it, idx) => `
+          <button type="button" class="cmdk-item ${idx === cmdkActiveIdx ? "active" : ""}" data-cmdk-idx="${idx}">
+            <span><strong>${esc(it.label)}</strong></span>
+            <small class="mono">${esc(it.sub)}</small>
+          </button>
+        `).join("")
+      : `<div class="empty">Nenhum resultado para "${esc(query)}".</div>`;
+  }
+
   function switchNav(next) {
     nav = next;
-    $("sidebar").classList.remove("open");
-    $("mobBackdrop").classList.add("hidden");
+    setSidebarOpen(false);
     renderAll();
   }
 
@@ -1014,10 +1207,33 @@
 
   // Event bindings
   document.querySelectorAll(".nav-item[data-nav]").forEach((b) => { b.onclick = () => switchNav(b.dataset.nav); });
-  $("btnOpenNav").onclick = () => { $("sidebar").classList.add("open"); $("mobBackdrop").classList.remove("hidden"); };
-  $("btnCloseNav").onclick = $("mobBackdrop").onclick = () => { $("sidebar").classList.remove("open"); $("mobBackdrop").classList.add("hidden"); };
+  $("btnOpenNav").onclick = () => setSidebarOpen(true);
+  $("btnCloseNav").onclick = $("mobBackdrop").onclick = () => setSidebarOpen(false);
+  $("btnOpenCmdk").onclick = openCmdk;
+  $("btnCloseCmdk").onclick = closeCmdk;
+  $("cmdkOverlay").onclick = (e) => { if (e.target.id === "cmdkOverlay") closeCmdk(); };
+  $("cmdkInput").addEventListener("input", (e) => { cmdkActiveIdx = 0; renderCmdkList(e.target.value); });
+  $("cmdkInput").addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" && cmdkItems.length) {
+      e.preventDefault();
+      cmdkActiveIdx = (cmdkActiveIdx + 1) % cmdkItems.length;
+      renderCmdkList(e.target.value);
+    } else if (e.key === "ArrowUp" && cmdkItems.length) {
+      e.preventDefault();
+      cmdkActiveIdx = (cmdkActiveIdx - 1 + cmdkItems.length) % cmdkItems.length;
+      renderCmdkList(e.target.value);
+    } else if (e.key === "Enter" && cmdkItems[cmdkActiveIdx]) {
+      e.preventDefault();
+      const chosen = cmdkItems[cmdkActiveIdx];
+      closeCmdk();
+      chosen.run();
+    }
+  });
+  $("clientDrawerOverlay").onclick = (e) => { if (e.target.id === "clientDrawerOverlay") closeClientDrawer(); };
+
   $("btnTheme").onclick = () => { applyTheme(theme === "obsidian" ? "enterprise" : "obsidian"); renderAll(); };
   $("btnRefreshAll").onclick = () => { loadAll(); toast("Dados sincronizados."); };
+  $("btnRetrySync").onclick = () => { loadAll(); };
   $("btnAlertBell").onclick = () => { sevFilter = "critical"; switchNav("audit"); };
   $("btnDashViewAudit").onclick = () => switchNav("audit");
   $("btnTogglePw").onclick = () => { $("lPass").type = $("lPass").type === "password" ? "text" : "password"; };
@@ -1079,6 +1295,7 @@
   document.querySelectorAll("[data-range]").forEach((b) => {
     b.onclick = () => {
       chartRange = Number(b.dataset.range);
+      chartPointIdx = null;
       document.querySelectorAll("[data-range]").forEach((x) => x.classList.toggle("active", x === b));
       renderAll();
     };
@@ -1086,6 +1303,7 @@
   document.querySelectorAll("[data-metric]").forEach((b) => {
     b.onclick = () => {
       chartMetric = b.dataset.metric;
+      chartPointIdx = null;
       document.querySelectorAll("[data-metric]").forEach((x) => x.classList.toggle("active", x === b));
       renderAll();
     };
@@ -1114,36 +1332,76 @@
   $("auditCategory").onchange = (e) => { catFilter = e.target.value; renderAudit(); };
 
   $("clientSearch").addEventListener("input", renderClients);
-  $("globalSearch").addEventListener("input", () => { if (nav !== "clients") switchNav("clients"); else renderClients(); });
   $("auditSearch").addEventListener("input", () => {
     clearTimeout(auditSearchTimer);
     auditSearchTimer = setTimeout(renderAudit, 180);
   });
 
+  // Teclado para elementos focáveis (gráfico, tabela de clientes e tabela de auditoria)
+  document.body.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const pt = e.target.closest("[data-chart-pt]");
+    if (pt) {
+      e.preventDefault();
+      chartPointIdx = Number(pt.dataset.chartPt);
+      const mrr = licenses.filter((l) => l.status !== "disabled").reduce((s, l) => s + (l.monthlyPrice || 0), 0);
+      renderCockpitChart(mrr);
+      return;
+    }
+    const drw = e.target.closest("tr[data-open-drawer]");
+    if (drw) {
+      e.preventDefault();
+      openClientDrawer(Number(drw.dataset.openDrawer), drw.dataset.drawerTab || null);
+      return;
+    }
+    const aud = e.target.closest("tr[data-sel-audit]");
+    if (aud) {
+      e.preventDefault();
+      selAuditId = Number(aud.dataset.selAudit);
+      renderAudit();
+    }
+  });
+
   // Delegação global para botões dinâmicos
   document.body.addEventListener("click", async (e) => {
+    if (e.target.closest("#btnCloseDrawer")) { closeClientDrawer(); return; }
+    const cmdkOpt = e.target.closest("[data-cmdk-idx]");
+    if (cmdkOpt) {
+      const chosen = cmdkItems[Number(cmdkOpt.dataset.cmdkIdx)];
+      closeCmdk();
+      if (chosen) chosen.run();
+      return;
+    }
+    const chartPtEl = e.target.closest("[data-chart-pt]");
+    if (chartPtEl) {
+      chartPointIdx = Number(chartPtEl.dataset.chartPt);
+      const mrr = licenses.filter((l) => l.status !== "disabled").reduce((s, l) => s + (l.monthlyPrice || 0), 0);
+      renderCockpitChart(mrr);
+      return;
+    }
+    const openDrw = e.target.closest("[data-open-drawer]");
+    if (openDrw) {
+      openClientDrawer(Number(openDrw.dataset.openDrawer), openDrw.dataset.drawerTab || null);
+      return;
+    }
     const goRemote = e.target.closest("[data-go-remote]");
     if (goRemote) {
+      closeClientDrawer();
       remoteClientId = Number(goRemote.dataset.goRemote);
       await loadRemoteDetail(remoteClientId);
       switchNav("remote");
       return;
     }
-    const openCliTab = e.target.closest("[data-open-cli-tab]");
-    if (openCliTab) {
-      selClientId = Number(openCliTab.dataset.openCliTab);
-      inspTab = "key";
-      switchNav("clients");
+    const openAudit = e.target.closest("[data-open-audit-id]");
+    if (openAudit) {
+      selAuditId = Number(openAudit.dataset.openAuditId);
+      switchNav("audit");
       return;
     }
-    const openCli = e.target.closest("[data-open-cli]");
-    if (openCli) { selClientId = Number(openCli.dataset.openCli); switchNav("clients"); return; }
-    const selCli = e.target.closest("[data-sel-cli]");
-    if (selCli) { selClientId = Number(selCli.dataset.selCli); renderClients(); return; }
     const selAud = e.target.closest("[data-sel-audit]");
     if (selAud) { selAuditId = Number(selAud.dataset.selAudit); renderAudit(); return; }
     const it = e.target.closest("[data-it]");
-    if (it) { inspTab = it.dataset.it; renderClients(); return; }
+    if (it) { inspTab = it.dataset.it; renderClientDrawer(); return; }
     const addIn = e.target.closest("[data-add-in-condo]");
     if (addIn) { openDevModal(addIn.dataset.addInCondo); return; }
     const newPlan = e.target.closest("[data-new-plan]");
@@ -1263,6 +1521,7 @@
         const ok = await askConfirm("Excluir licença", `Remover definitivamente "${target.clientName}"?`, "Excluir");
         if (!ok) return;
         await api(`/api/admin/licenses/${target.id}`, { method: "DELETE" });
+        closeClientDrawer();
         toast("Licença excluída.");
         await loadAll();
       }
@@ -1379,11 +1638,15 @@
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
-      $("globalSearch").focus();
+      if (token) openCmdk();
     } else if (e.key === "Escape") {
-      ["licModal", "devModal", "condoModal", "confirmOverlay"].forEach((id) => $(id).classList.add("hidden"));
-      $("sidebar").classList.remove("open");
-      $("mobBackdrop").classList.add("hidden");
+      if (!$("cmdkOverlay").classList.contains("hidden")) { closeCmdk(); return; }
+      if (!$("confirmOverlay").classList.contains("hidden")) { resolveConfirm(false); return; }
+      if (!$("licModal").classList.contains("hidden")) { $("licModal").classList.add("hidden"); return; }
+      if (!$("devModal").classList.contains("hidden")) { $("devModal").classList.add("hidden"); return; }
+      if (!$("condoModal").classList.contains("hidden")) { $("condoModal").classList.add("hidden"); return; }
+      if (drawerOpen) { closeClientDrawer(); return; }
+      setSidebarOpen(false);
     }
   });
 

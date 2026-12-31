@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { ChevronRight, LogOut, Shield, Server, ExternalLink, Moon, Sun, Lock } from "lucide-react";
+import { ChevronRight, LogOut, Shield, Server, ExternalLink, Moon, Sun, Lock, ClipboardCheck } from "lucide-react";
 import { downloadOrSharePdf, pingServer } from "../lib/api";
 import { getAdminPanelUrl, isCloudRelayDefault, isRelayUrl, setAdminPanelUrl } from "../lib/storage";
 
@@ -13,6 +13,7 @@ export default function MaisTab({
   confirmDoor,
   onToggleConfirmDoor,
   onOpenServerModal,
+  onOpenPlantao,
   onLogout,
   showToast,
 }) {
@@ -37,8 +38,15 @@ export default function MaisTab({
 
   async function handlePing() {
     const res = await pingServer(serverUrl);
-    if (res.ok) showToast(`API ID Pulse OK (${res.latencyMs}ms)`, "success");
-    else showToast(res.error || "Sem conexão com o backend", "danger");
+    if (!res.ok) {
+      showToast(res.error || "Sem conexão com o servidor", "danger");
+      return;
+    }
+    if (res.relay && !res.baseOnline) {
+      showToast("Relay online, mas o PC da base está com WSS offline.", "warning");
+      return;
+    }
+    showToast(`Túnel WSS / Backend OK (${res.latencyMs}ms)`, "success");
   }
 
   function handleSaveAdminUrl() {
@@ -56,6 +64,27 @@ export default function MaisTab({
           {user?.name || user?.username} • Perfil {user?.role}
         </p>
       </div>
+
+      {/* Operação */}
+      {onOpenPlantao && (
+        <div className="card-flush">
+          <button
+            type="button"
+            className="row-btn"
+            style={{ borderTop: 0 }}
+            onClick={onOpenPlantao}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <ClipboardCheck size={18} style={{ color: "var(--primary)" }} />
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>Troca de Plantão</div>
+                <div className="muted" style={{ fontSize: 12 }}>Ocorrências, fotos e repasses</div>
+              </div>
+            </div>
+            <ChevronRight size={17} className="muted" />
+          </button>
+        </div>
+      )}
 
       {/* Relatórios 1-Toque */}
       <div className="card-flush">
@@ -182,7 +211,7 @@ export default function MaisTab({
           </div>
 
           <button type="button" className="btn btn-full btn-sm" onClick={handlePing}>
-            Testar Conexão com Backend
+            Testar Túnel WSS / Backend
           </button>
         </div>
       </div>

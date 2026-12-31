@@ -1,10 +1,13 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const dgram = require("dgram");
+const http = require("http");
 
 const {
   testDeviceVoip,
   checkDevice,
+  openDeviceDoor,
+  clearDeviceSession,
   resetDeviceFailureCounters,
   closeVoipSocket,
 } = require("../services/monitor");
@@ -280,4 +283,157 @@ test("appSettings aplica defaults e limites 1..10 para voipFailureThreshold e de
   // parseInt(-5) é truthy em JS, clamp aplica mínimo 1
   assert.equal(clampedLow.voipFailureThreshold, 1);
   assert.equal(clampedLow.deviceFailureThreshold, 1);
+});
+
+function createMockControlIdServer(handler) {
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        let body = {};
+        try { body = raw ? JSON.parse(raw) : {}; } catch { /* ignore */ }
+        handler(req, res, body);
+      });
+    });
+    server.listen(0, "127.0.0.1", () => {
+      resolve({ server, port: server.address().port });
+    });
+  });
+}
+
+test("openDeviceDoor detecta SecBox externa e envia action=sec_box (e suporta 2ª SecBox)", async () => {
+  const calls = [];
+  const { server, port } = await createMockControlIdServer((req, res, body) => {
+    calls.push({ url: req.url, body });
+    res.setHeader("Content-Type", "application/json");
+    if (req.url.startsWith("/login.fcgi")) {
+      res.end(JSON.stringify({ session: "sess-secbox-1" }));
+      return;
+    }
+    if (req.url.startsWith("/load_objects.fcgi")) {
+      res.end(JSON.stringify({
+        sec_boxes: [
+          { id: 65793, name: "SecBox Social" },
+          { id: 65794, name: "SecBox Veicular" },
+        ],
+      }));
+      return;
+    }
+    if (req.url.startsWith("/execute_actions.fcgi")) {
+      res.end(JSON.stringify({}));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+
+  try {
+    clearDeviceSession(950);
+    const dev = { id: 950, ip: "127.0.0.1", port: String(port), login: "admin", senha: "123" };
+
+    const r1 = await openDeviceDoor(dev, 1);
+    assert.equal(r1.success, true);
+    assert.equal(r1.method, "sec_box");
+    assert.equal(r1.targetId, 65793);
+    assert.equal(r1.targetName, "SecBox Social");
+    const exec1 = calls.find((c) => c.url.startsWith("/execute_actions.fcgi"));
+    assert.deepEqual(exec1.body, { actions: [{ action: "sec_box", parameters: "id=65793, reason=3" }] });
+
+    // 2ª chamada usa cache de sec_boxes (não chama load_objects de novo) e door=2 aciona 65794
+    const loadCountBefore = calls.filter((c) => c.url.startsWith("/load_objects.fcgi")).length;
+    const r2 = await openDeviceDoor(dev, 2);
+    const loadCountAfter = calls.filter((c) => c.url.startsWith("/load_objects.fcgi")).length;
+    assert.equal(loadCountAfter, loadCountBefore);
+    assert.equal(r2.success, true);
+    assert.equal(r2.method, "sec_box");
+    assert.equal(r2.targetId, 65794);
+    assert.equal(r2.targetName, "SecBox Veicular");
+    const execCalls = calls.filter((c) => c.url.startsWith("/execute_actions.fcgi"));
+    assert.deepEqual(execCalls[1].body, { actions: [{ action: "sec_box", parameters: "id=65794, reason=3" }] });
+  } finally {
+    clearDeviceSession(950);
+    server.close();
+  }
+});
+
+test("openDeviceDoor cai para action=door quando load_objects não retorna sec_boxes ou retorna 400", async () => {
+  const calls = [];
+  const { server, port } = await createMockControlIdServer((req, res, body) => {
+    calls.push({ url: req.url, body });
+    res.setHeader("Content-Type", "application/json");
+    if (req.url.startsWith("/login.fcgi")) {
+      res.end(JSON.stringify({ session: "sess-door-1" }));
+      return;
+    }
+    if (req.url.startsWith("/load_objects.fcgi")) {
+      res.statusCode = 400;
+      res.end(JSON.stringify({ error: "object not found" }));
+      return;
+    }
+    if (req.url.startsWith("/execute_actions.fcgi")) {
+      res.end(JSON.stringify({}));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+
+  try {
+    clearDeviceSession(951);
+    const dev = { id: 951, ip: "127.0.0.1", port: String(port), login: "admin", senha: "123" };
+    const r = await openDeviceDoor(dev, 1);
+    assert.equal(r.success, true);
+    assert.equal(r.method, "door");
+    assert.equal(r.targetId, 1);
+    assert.equal(r.targetName, "Relé 1");
+    const exec = calls.find((c) => c.url.startsWith("/execute_actions.fcgi"));
+    assert.deepEqual(exec.body, { actions: [{ action: "door", parameters: "door=1" }] });
+  } finally {
+    clearDeviceSession(951);
+    server.close();
+  }
+});
+
+test("openDeviceDoor refaz login em 401 durante descoberta de sec_boxes e abre com sucesso", async () => {
+  let loginCount = 0;
+  let loadAttempts = 0;
+  const { server, port } = await createMockControlIdServer((req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url.startsWith("/login.fcgi")) {
+      loginCount++;
+      res.end(JSON.stringify({ session: loginCount === 1 ? "sess-old" : "sess-new" }));
+      return;
+    }
+    if (req.url.startsWith("/load_objects.fcgi")) {
+      loadAttempts++;
+      if (loadAttempts === 1) {
+        res.statusCode = 401;
+        res.end(JSON.stringify({ error: "expired" }));
+        return;
+      }
+      res.end(JSON.stringify({ sec_boxes: [{ id: 65799, name: "SecBox Retry" }] }));
+      return;
+    }
+    if (req.url.startsWith("/execute_actions.fcgi")) {
+      res.end(JSON.stringify({}));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+
+  try {
+    clearDeviceSession(952);
+    const dev = { id: 952, ip: "127.0.0.1", port: String(port), login: "admin", senha: "123" };
+    const r = await openDeviceDoor(dev, 1);
+    assert.equal(r.success, true);
+    assert.equal(r.method, "sec_box");
+    assert.equal(r.targetId, 65799);
+    assert.equal(loginCount, 2);
+  } finally {
+    clearDeviceSession(952);
+    server.close();
+  }
 });

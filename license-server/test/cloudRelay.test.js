@@ -327,3 +327,77 @@ test("Relay Zero-Noise: não polui auditoria, detecta conflito 2 PCs (4009), lim
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("Relay keepalive JSON ping/pong e motivo de desconexão 4008", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "idpulse-relay-ping-"));
+  const adminUser = "admin";
+  const adminPass = "SenhaForte@2026";
+  const { app, store, attachRelay, relay } = await createLicenseServer({
+    dataDir: tmpDir,
+    adminUser,
+    adminPass,
+    sessionSecret: "segredo-ping-1234567890",
+  });
+
+  const centralServer = http.createServer(app);
+  attachRelay(centralServer);
+  await new Promise((resolve) => centralServer.listen(0, "127.0.0.1", resolve));
+  const centralPort = centralServer.address().port;
+  const centralUrl = `http://127.0.0.1:${centralPort}`;
+  const wsUrl = `ws://127.0.0.1:${centralPort}/api/license/relay/agent`;
+
+  try {
+    const loginRes = await fetch(`${centralUrl}/api/admin/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: adminUser, password: adminPass }),
+    });
+    const { token: adminToken } = await loginRes.json();
+
+    const createRes = await fetch(`${centralUrl}/api/admin/licenses`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ clientName: "FoxPing", product: "idpulse", status: "active", machineLocked: false }),
+    });
+    const { license } = await createRes.json();
+
+    let pongReceived = false;
+    let closeCode = null;
+    const ws = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => {
+      ws.on("error", reject);
+      ws.on("close", (code) => { closeCode = code; });
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString("utf8"));
+        if (msg.type === "auth_ok") resolve();
+        if (msg.type === "pong") pongReceived = true;
+      });
+      ws.on("open", () => {
+        ws.send(JSON.stringify({
+          type: "auth",
+          licenseKey: license.licenseKey,
+          machineId: "pc-ping",
+          hostname: "DESKTOP-PING",
+          appVersion: "3.15.6",
+        }));
+      });
+    });
+
+    ws.send(JSON.stringify({ type: "ping", ts: Date.now() }));
+    await waitFor(() => pongReceived === true);
+    assert.equal(pongReceived, true);
+
+    relay.disconnectLicense(license.id, "Heartbeat timeout", 4008);
+    await waitFor(() => closeCode !== null);
+    assert.equal(closeCode, 4008);
+
+    const info = relay.getLicenseRelayInfo(license.id);
+    assert.equal(info.online, false);
+    assert.equal(info.lastDisconnectReason, "Heartbeat timeout");
+  } finally {
+    relay.closeAll();
+    centralServer.close();
+    store.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

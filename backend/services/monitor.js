@@ -8,6 +8,8 @@ const { notifyTelegramEvent, notifyFlappingTelegram, formatDuration } = require(
 const { decryptSecret } = require("./secrets");
 
 const sessionCache = new Map();
+const secBoxCache = new Map();
+const SEC_BOX_CACHE_TTL_MS = 10 * 60 * 1000;
 const inFlightLogins = new Map();
 const httpFailureCounts = new Map();
 const sipFailureCounts = new Map();
@@ -288,7 +290,9 @@ async function testDeviceVoip(d, options = {}) {
 }
 
 function clearDeviceSession(deviceId) {
-  sessionCache.delete(String(deviceId));
+  const key = String(deviceId);
+  sessionCache.delete(key);
+  secBoxCache.delete(key);
 }
 
 /** Faz login no dispositivo e retorna um session token (com deduplicação de chamadas concorrentes) */
@@ -671,8 +675,50 @@ async function rebootDevice(d) {
   }
 }
 
-async function openDeviceDoor(d, door = 1) {
+async function discoverSecBoxes(baseUrl, sess, deviceId) {
+  const cacheKey = deviceId != null ? String(deviceId) : null;
+  if (cacheKey && secBoxCache.has(cacheKey)) {
+    const cached = secBoxCache.get(cacheKey);
+    if (Date.now() - cached.fetchedAt < SEC_BOX_CACHE_TTL_MS) {
+      return cached.secBoxes;
+    }
+  }
+
+  try {
+    const url = `${baseUrl}/load_objects.fcgi?session=${encodeURIComponent(sess)}`;
+    const res = await axios.post(
+      url,
+      { object: "sec_boxes" },
+      { headers: { "Content-Type": "application/json" }, timeout: 4000 }
+    );
+    const rawList = Array.isArray(res.data?.sec_boxes) ? res.data.sec_boxes : [];
+    const secBoxes = rawList
+      .map((item) => ({
+        id: Number(item?.id),
+        name: typeof item?.name === "string" ? item.name.trim() : "",
+      }))
+      .filter((item) => Number.isFinite(item.id) && item.id > 0);
+    if (cacheKey) {
+      secBoxCache.set(cacheKey, { secBoxes, fetchedAt: Date.now() });
+    }
+    return secBoxes;
+  } catch (err) {
+    const status = err.response?.status;
+    if (status === 401 || status === 403) {
+      throw err;
+    }
+    // Centralizadoras antigas ou firmwares sem suporte ao objeto sec_boxes caem para action="door"
+    if (cacheKey) {
+      secBoxCache.set(cacheKey, { secBoxes: [], fetchedAt: Date.now() });
+    }
+    return [];
+  }
+}
+
+async function openDeviceDoor(d, door = 1, opts = {}) {
   const baseUrl = buildBaseUrl(d);
+  const doorNum = Math.min(8, Math.max(1, Number(door) || 1));
+  const explicitSecBoxId = Number(opts?.secBoxId) || 0;
   let session = d.id != null ? sessionCache.get(String(d.id)) : null;
 
   if (!session) {
@@ -685,16 +731,37 @@ async function openDeviceDoor(d, door = 1) {
 
   const doOpen = async (sess) => {
     const url = `${baseUrl}/execute_actions.fcgi?session=${encodeURIComponent(sess)}`;
+    if (explicitSecBoxId > 0) {
+      await axios.post(
+        url,
+        { actions: [{ action: "sec_box", parameters: `id=${explicitSecBoxId}, reason=3` }] },
+        { headers: { "Content-Type": "application/json" }, timeout: 5000 }
+      );
+      return { method: "sec_box", targetId: explicitSecBoxId, targetName: `SecBox #${explicitSecBoxId}` };
+    }
+
+    const secBoxes = await discoverSecBoxes(baseUrl, sess, d.id);
+    if (secBoxes.length > 0) {
+      const box = secBoxes[doorNum - 1] || secBoxes[0];
+      await axios.post(
+        url,
+        { actions: [{ action: "sec_box", parameters: `id=${box.id}, reason=3` }] },
+        { headers: { "Content-Type": "application/json" }, timeout: 5000 }
+      );
+      return { method: "sec_box", targetId: box.id, targetName: box.name || `SecBox #${box.id}` };
+    }
+
     await axios.post(
       url,
-      { actions: [{ action: "door", parameters: `door=${Number(door) || 1}` }] },
+      { actions: [{ action: "door", parameters: `door=${doorNum}` }] },
       { headers: { "Content-Type": "application/json" }, timeout: 5000 }
     );
+    return { method: "door", targetId: doorNum, targetName: `Relé ${doorNum}` };
   };
 
   try {
-    await doOpen(session);
-    return { success: true };
+    const openInfo = await doOpen(session);
+    return { success: true, ...openInfo };
   } catch (err) {
     const status = err.response?.status;
     if (status === 401 || status === 403) {
@@ -704,8 +771,8 @@ async function openDeviceDoor(d, door = 1) {
         return { success: false, error: `Falha no login: ${relogin.error}` };
       }
       try {
-        await doOpen(relogin.session);
-        return { success: true };
+        const openInfo = await doOpen(relogin.session);
+        return { success: true, ...openInfo };
       } catch (retryErr) {
         return { success: false, error: retryErr.message || "Erro ao acionar porta" };
       }

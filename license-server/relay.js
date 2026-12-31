@@ -60,6 +60,8 @@ function createRelayManager({ store, formatLicenseRow, recordAudit, getClientIp 
         conflictAt: "",
         lastConnectedAt: "",
         lastHostname: "",
+        lastDisconnectReason: "",
+        lastDisconnectAt: "",
       });
     }
     return relayMetrics.get(key);
@@ -84,9 +86,13 @@ function createRelayManager({ store, formatLicenseRow, recordAudit, getClientIp 
   }
 
   function disconnectLicense(licenseId, reason = "Desconectado pelo administrador", closeCode = 4003) {
-    const agent = agents.get(Number(licenseId));
+    const id = Number(licenseId);
+    const m = ensureMetrics(id);
+    m.lastDisconnectReason = String(reason || "").slice(0, 120);
+    m.lastDisconnectAt = new Date().toISOString();
+    const agent = agents.get(id);
     if (!agent) return false;
-    agents.delete(Number(licenseId));
+    agents.delete(id);
     for (const [, p] of agent.pending.entries()) {
       clearTimeout(p.timer);
       p.reject(Object.assign(new Error(reason), { code: "BASE_OFFLINE" }));
@@ -115,6 +121,8 @@ function createRelayManager({ store, formatLicenseRow, recordAudit, getClientIp 
       connectedAt: online ? (agent.connectedAt || "") : (m.lastConnectedAt || ""),
       requestsCount: m.requestsCount || 0,
       lastReqAt: m.lastReqAt || "",
+      lastDisconnectReason: online ? "" : (m.lastDisconnectReason || ""),
+      lastDisconnectAt: online ? "" : (m.lastDisconnectAt || ""),
       conflict: {
         active: conflictActive,
         hosts: m.conflictHosts || "",
@@ -176,6 +184,7 @@ function createRelayManager({ store, formatLicenseRow, recordAudit, getClientIp 
     const ip = getClientIp(req);
     let authedAgent = null;
     let isAlive = true;
+    let missedPongs = 0;
 
     const authTimer = setTimeout(() => {
       if (!authedAgent) {
@@ -190,9 +199,12 @@ function createRelayManager({ store, formatLicenseRow, recordAudit, getClientIp 
 
     ws.on("pong", () => {
       isAlive = true;
+      missedPongs = 0;
     });
 
     ws.on("message", (raw) => {
+      isAlive = true;
+      missedPongs = 0;
       let msg;
       try {
         msg = JSON.parse(raw.toString("utf8"));
@@ -283,6 +295,8 @@ function createRelayManager({ store, formatLicenseRow, recordAudit, getClientIp 
 
         metrics.lastConnectedAt = nowIso;
         metrics.lastHostname = hostname || lic.lastHostname;
+        metrics.lastDisconnectReason = "";
+        metrics.lastDisconnectAt = "";
 
         authedAgent = {
           ws,
@@ -296,12 +310,30 @@ function createRelayManager({ store, formatLicenseRow, recordAudit, getClientIp 
           requestCount: 0,
           pending: new Map(),
           isAlive: () => isAlive,
+          getMissedPongs: () => missedPongs,
+          recordHeartbeatMiss: () => {
+            missedPongs += 1;
+            isAlive = false;
+            return missedPongs;
+          },
           markPing: () => { isAlive = false; },
         };
         agents.set(lic.id, authedAgent);
 
         // Conexões normais do Relay atualizam apenas métricas/saúde (sem poluir a Auditoria!)
         ws.send(JSON.stringify({ type: "auth_ok", slug, clientName: lic.clientName }));
+        return;
+      }
+
+      if (msg?.type === "ping") {
+        try {
+          ws.send(JSON.stringify({ type: "pong", ts: Date.now() }));
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      if (msg?.type === "pong") {
         return;
       }
 
@@ -313,9 +345,13 @@ function createRelayManager({ store, formatLicenseRow, recordAudit, getClientIp 
       }
     });
 
-    ws.on("close", () => {
+    ws.on("close", (_code, reasonBuf) => {
       clearTimeout(authTimer);
       if (authedAgent && agents.get(authedAgent.licenseId) === authedAgent) {
+        const m = ensureMetrics(authedAgent.licenseId);
+        const reason = Buffer.isBuffer(reasonBuf) ? reasonBuf.toString("utf8").trim() : String(reasonBuf || "").trim();
+        m.lastDisconnectReason = (reason || "Conexão encerrada pela estação").slice(0, 120);
+        m.lastDisconnectAt = new Date().toISOString();
         agents.delete(authedAgent.licenseId);
         for (const [, p] of authedAgent.pending.entries()) {
           clearTimeout(p.timer);
@@ -349,16 +385,19 @@ function createRelayManager({ store, formatLicenseRow, recordAudit, getClientIp 
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     heartbeatTimer = setInterval(() => {
       for (const [licId, agent] of agents.entries()) {
-        if (!agent.isAlive()) {
-          disconnectLicense(licId, "Heartbeat timeout");
+        if (!agent.isAlive() && agent.getMissedPongs() >= 2) {
+          disconnectLicense(licId, "Heartbeat timeout", 4008);
           try { agent.ws.terminate(); } catch { /* ignore */ }
           continue;
         }
-        agent.markPing();
+        agent.recordHeartbeatMiss();
         try {
-          if (agent.ws.readyState === WebSocket.OPEN) agent.ws.ping();
+          if (agent.ws.readyState === WebSocket.OPEN) {
+            agent.ws.ping();
+            agent.ws.send(JSON.stringify({ type: "ping", ts: Date.now() }));
+          }
         } catch {
-          disconnectLicense(licId, "Ping error");
+          disconnectLicense(licId, "Ping error", 4008);
         }
       }
     }, HEARTBEAT_MS);

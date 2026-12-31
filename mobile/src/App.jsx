@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
-import { Activity, Lock, Video, ClipboardCheck, MoreHorizontal } from "lucide-react";
+import { Activity, Lock, Video, Phone, MoreHorizontal, ChevronLeft } from "lucide-react";
 import {
   getProfiles,
   saveProfiles,
@@ -18,16 +18,20 @@ import {
   setCachedSnapshot,
   normalizeBaseUrl,
   applyPairingFromLocation,
+  buildRelayBaseUrl,
   isCloudRelayDefault,
   isRelayUrl,
+  setSavedRelaySlug,
 } from "./lib/storage";
-import { apiRequest, setUnauthorizedHandler } from "./lib/api";
+import { apiRequest, fetchRelayBases, setUnauthorizedHandler } from "./lib/api";
+import { isDeviceFailing } from "./lib/format";
 import LoginScreen from "./components/LoginScreen";
 import ServerModal from "./components/ServerModal";
 import DeviceSheet from "./components/DeviceSheet";
 import NewDeviceSheet from "./components/NewDeviceSheet";
 import InicioTab from "./tabs/InicioTab";
 import AcessosTab from "./tabs/AcessosTab";
+import VoipTab from "./tabs/VoipTab";
 import CftvTab from "./tabs/CftvTab";
 import PlantaoTab from "./tabs/PlantaoTab";
 import MaisTab from "./tabs/MaisTab";
@@ -46,6 +50,8 @@ export default function App() {
   const [confirmDoor, setConfirmDoorState] = useState(() => getConfirmDoor());
 
   const [tab, setTab] = useState("inicio");
+  const [accessFilter, setAccessFilter] = useState("all");
+  const [relayBases, setRelayBases] = useState([]);
   const [serverModalOpen, setServerModalOpen] = useState(false);
   const [selectedDevice, setSelectedDevice] = useState(null);
   const [newDeviceOpen, setNewDeviceOpen] = useState(false);
@@ -142,6 +148,14 @@ export default function App() {
     }
   }, [token, serverUrl, activeProfile?.kind]);
 
+  // Carrega bases do Cloud Relay para o switcher rápido na Home
+  useEffect(() => {
+    if (!token || !(isCloudRelayDefault() || isRelayUrl(serverUrl))) return;
+    fetchRelayBases()
+      .then((bases) => setRelayBases(bases))
+      .catch(() => {});
+  }, [token, serverUrl]);
+
   // Carrega dados + polling 20s
   useEffect(() => {
     if (!token) return;
@@ -214,6 +228,28 @@ export default function App() {
   }
 
   const condoMap = new Map(condos.map((c) => [c.id, c]));
+  const outageCount = devices.filter(isDeviceFailing).length;
+  const activeBaseSlug = relayBases.find((b) => buildRelayBaseUrl(b.slug) === serverUrl)?.slug || "";
+
+  function handleNavigateTab(nextTab, filterOpt) {
+    if (nextTab === "acessos" && filterOpt) {
+      setAccessFilter(filterOpt);
+    }
+    setTab(nextTab);
+  }
+
+  function handleSwitchRelayBase(slug) {
+    const nextUrl = buildRelayBaseUrl(slug);
+    if (!nextUrl || nextUrl === serverUrl) return;
+    setSavedRelaySlug(slug);
+    setActiveServerUrl(nextUrl);
+    setServerUrl(nextUrl);
+    clearSession();
+    setTokenState("");
+    setUser(null);
+    setSelectedDevice(null);
+    showToast("Base alterada. Faça login para acessar.", "primary");
+  }
 
   return (
     <>
@@ -256,6 +292,10 @@ export default function App() {
               partners={partners}
               digifortSummary={digifortSummary}
               connectionState={connectionState}
+              relayBases={relayBases}
+              activeBaseSlug={activeBaseSlug}
+              onSwitchRelayBase={handleSwitchRelayBase}
+              onNavigateTab={handleNavigateTab}
               onOpenServerModal={() => setServerModalOpen(true)}
               onSelectDevice={setSelectedDevice}
               onRefreshData={fetchData}
@@ -268,9 +308,14 @@ export default function App() {
               user={user}
               condos={condos}
               devices={devices}
+              initialFilter={accessFilter}
               onSelectDevice={setSelectedDevice}
               onOpenNewDevice={() => setNewDeviceOpen(true)}
             />
+          )}
+
+          {tab === "voip" && (
+            <VoipTab connectionState={connectionState} />
           )}
 
           {tab === "cftv" && (
@@ -281,7 +326,15 @@ export default function App() {
           )}
 
           {tab === "plantao" && (
-            <PlantaoTab user={user} showToast={showToast} />
+            <div>
+              <div style={{ padding: "12px 14px 0", display: "flex" }}>
+                <button type="button" className="btn btn-sm" onClick={() => setTab("inicio")}>
+                  <ChevronLeft size={14} />
+                  Voltar
+                </button>
+              </div>
+              <PlantaoTab user={user} showToast={showToast} />
+            </div>
           )}
 
           {tab === "mais" && (
@@ -299,6 +352,7 @@ export default function App() {
                 setConfirmDoorState(next);
               }}
               onOpenServerModal={() => setServerModalOpen(true)}
+              onOpenPlantao={() => setTab("plantao")}
               onLogout={handleLogout}
               showToast={showToast}
             />
@@ -306,19 +360,22 @@ export default function App() {
 
           <nav className="bottom-nav">
             {[
-              ["inicio", "Início", Activity],
-              ["acessos", "Acessos", Lock],
-              ["cftv", "CFTV", Video],
-              ["plantao", "Plantão", ClipboardCheck],
-              ["mais", "Mais", MoreHorizontal],
-            ].map(([id, label, Icon]) => (
+              ["inicio", "Início", Activity, 0],
+              ["acessos", "Acessos", Lock, outageCount],
+              ["voip", "VoIP", Phone, 0],
+              ["cftv", "CFTV", Video, 0],
+              ["mais", "Mais", MoreHorizontal, 0],
+            ].map(([id, label, Icon, badgeNum]) => (
               <button
                 key={id}
                 type="button"
                 className={`nav-item ${tab === id ? "active" : ""}`}
-                onClick={() => setTab(id)}
+                onClick={() => handleNavigateTab(id)}
               >
-                <Icon size={20} />
+                <span className="nav-icon-wrap">
+                  <Icon size={20} />
+                  {badgeNum > 0 && <span className="nav-badge">{badgeNum > 99 ? "99+" : badgeNum}</span>}
+                </span>
                 <span>{label}</span>
               </button>
             ))}

@@ -1,4 +1,4 @@
-import { getActiveServerUrl, getRelayOrigin, getToken, normalizeBaseUrl } from "./storage";
+import { getActiveServerUrl, getRelayOrigin, getToken, isCloudRelayDefault, isRelayUrl, normalizeBaseUrl } from "./storage";
 
 export async function fetchRelayBases(originOverride) {
   const origin = (originOverride || getRelayOrigin() || "").replace(/\/+$/, "");
@@ -49,10 +49,13 @@ export async function pingServer(baseOverride, timeoutMs = 4500) {
       driver: data?.driver || "",
     };
   } catch (err) {
+    const relay = isCloudRelayDefault() || isRelayUrl(base);
     return {
       ok: false,
       latencyMs: null,
-      error: err?.name === "AbortError" ? "Tempo esgotado (verifique Tailscale)" : "Servidor inacessível",
+      error: err?.name === "AbortError"
+        ? (relay ? "Tempo esgotado (verifique sua internet)" : "Tempo esgotado (verifique Tailscale)")
+        : "Servidor inacessível",
     };
   } finally {
     clearTimeout(timer);
@@ -111,13 +114,14 @@ export async function apiRequest(path, options = {}) {
 
     return { data: payload, latencyMs };
   } catch (err) {
+    const relay = isCloudRelayDefault() || isRelayUrl(url);
     if (err?.name === "AbortError") {
       const timeoutErr = new Error("Tempo esgotado ao conectar no servidor");
       timeoutErr.isNetwork = true;
       throw timeoutErr;
     }
     if (err instanceof TypeError) {
-      const netErr = new Error("Sem conexão com o servidor (verifique o Tailscale)");
+      const netErr = new Error(relay ? "Sem conexão com o servidor (verifique sua internet)" : "Sem conexão com o servidor (verifique o Tailscale)");
       netErr.isNetwork = true;
       throw netErr;
     }
