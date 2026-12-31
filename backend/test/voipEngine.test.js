@@ -12,7 +12,15 @@ const {
 } = require("../services/voipEngine");
 const { encryptSecret } = require("../services/secrets");
 const { featureRequired, resetLicenseStateForTests } = require("../services/license");
-const { parseWavToPcm8k, pcm8kToWavBuffer, generateComfortChimePcm8k } = require("../services/voipAiAudio");
+const {
+  parseWavToPcm8k,
+  pcm8kToWavBuffer,
+  generateComfortChimePcm8k,
+  generateListenBeepPcm8k,
+  computePcm16Rms,
+  pcm16BufferToG711Frames,
+} = require("../services/voipAiAudio");
+const { extractCondoIntentRegex, maskApiKey } = require("../services/voipAiAgent");
 const { generateVoipReportPdf } = require("../services/pdfReport");
 
 function createMockVoipDb(accounts, devices = []) {
@@ -434,7 +442,7 @@ test("VoipEngine: IA pre-atende 2a chamada ocupada, assume sem cair, tabula e re
     await engine.init(db);
     // Usa áudio chime direto para não depender de PowerShell TTS em testes unitários
     engine.aiGreetingPcm = generateComfortChimePcm8k();
-    engine.aiConfig = { ...engine.aiConfig, enabled: true, mode: "busy_instant", audioSource: "custom_wav" };
+    engine.aiConfig = { ...engine.aiConfig, enabled: true, scope: "all", mode: "busy_instant", audioSource: "custom_wav" };
     await new Promise((r) => setTimeout(r, 100));
 
     const sendInvite = (callId, fromUser) => {
@@ -1042,6 +1050,248 @@ test("VoipEngine: REFER envia BYE real, 200 OK retransmite até ACK (sem duplica
     );
   } finally {
     await engine.stopAll();
+    pabx.close();
+  }
+});
+
+test("voipAiAgent regex e helpers de áudio da IA conversacional", () => {
+  const res1 = extractCondoIntentRegex("Boa noite, vim fazer uma entrega do iFood para o apartamento 304 do bloco B", "Solar das Flores");
+  assert.equal(res1.intent, "Entrega");
+  assert.equal(res1.bloco, "B");
+  assert.equal(res1.apto, "304");
+  assert.ok(res1.summary.includes("Bloco B"));
+  assert.ok(res1.summary.includes("Apto 304"));
+  assert.ok(res1.reply.includes("entrega"));
+
+  const res2 = extractCondoIntentRegex("Sou técnico da internet, vim fazer manutenção na casa 12");
+  assert.equal(res2.intent, "Prestador");
+  assert.equal(res2.apto, "12");
+
+  assert.equal(maskApiKey(""), "");
+  assert.equal(maskApiKey("short"), "****");
+  assert.equal(maskApiKey("gsk_1234567890abcdef"), "gsk_...cdef");
+
+  const beep = generateListenBeepPcm8k();
+  assert.ok(beep.length > 0);
+  const rmsBeep = computePcm16Rms(beep);
+  assert.ok(rmsBeep > 500, `RMS esperado > 500, obtido ${rmsBeep}`);
+  assert.equal(computePcm16Rms(Buffer.alloc(320)), 0);
+
+  const frames = pcm16BufferToG711Frames(beep, 0, pcm16ToG711);
+  assert.ok(frames.length >= 5);
+  assert.equal(frames[0].length, 160);
+});
+
+test("VoipEngine: trava de IA por condomínio (selected vs all) bloqueia não selecionados e desconhecidos", () => {
+  const engine = new VoipEngine();
+  engine.aiConfig = {
+    ...engine.aiConfig,
+    enabled: true,
+    scope: "selected",
+    allowedCondoIds: [5],
+  };
+
+  assert.equal(engine._isAiAllowedForCall({ condoId: 5 }), true);
+  assert.equal(engine._isAiAllowedForCall({ condoId: "5" }), true);
+  assert.equal(engine._isAiAllowedForCall({ condoId: 9 }), false);
+  assert.equal(engine._isAiAllowedForCall({ condoId: null }), false);
+
+  engine.aiConfig.allowedCondoIds = [];
+  assert.equal(engine._isAiAllowedForCall({ condoId: 5 }), false);
+
+  engine.aiConfig.scope = "all";
+  assert.equal(engine._isAiAllowedForCall({ condoId: 9 }), true);
+  assert.equal(engine._isAiAllowedForCall({ condoId: null }), true);
+
+  engine.aiConfig.enabled = false;
+  assert.equal(engine._isAiAllowedForCall({ condoId: 5 }), false);
+});
+
+test("VoipEngine: IA conversacional ouve visitante via RTP VAD, gera chat/resumo e preserva ao assumir", async () => {
+  const pabx = dgram.createSocket("udp4");
+  const rtpListener = dgram.createSocket("udp4");
+  const engine = new VoipEngine();
+  try {
+    await new Promise((r) => rtpListener.bind(0, "127.0.0.1", r));
+    const rtpPort = rtpListener.address().port;
+
+    pabx.on("message", (buf, rinfo) => {
+      const text = buf.toString("utf8");
+      if (text === "\r\n\r\n") return;
+      const msg = parseSipMessage(text);
+      if (!msg) return;
+      if (!msg.isResponse && (msg.method === "REGISTER" || msg.method === "BYE")) {
+        const res = [
+          "SIP/2.0 200 OK",
+          `Via: ${msg.headers.via}`,
+          `From: ${msg.headers.from}`,
+          `To: ${msg.headers.to};tag=srv`,
+          `Call-ID: ${msg.callId}`,
+          `CSeq: ${msg.headers.cseq}`,
+          "Content-Length: 0",
+          "",
+          "",
+        ].join("\r\n");
+        pabx.send(Buffer.from(res), rinfo.port, rinfo.address);
+      }
+    });
+    await new Promise((r) => pabx.bind(0, "127.0.0.1", r));
+    const pabxPort = pabx.address().port;
+
+    const db = createMockVoipDb(
+      [
+        {
+          id: 1,
+          label: "Atend. 01",
+          partner: "FoxProtege",
+          server: "127.0.0.1",
+          port: pabxPort,
+          transport: "UDP",
+          username: "6439449417",
+          auth_user: "6439449417",
+          password: encryptSecret("pw"),
+          display_name: "Atend. 01",
+          color: "#10b981",
+          enabled: true,
+        },
+      ],
+      [
+        {
+          id: 10,
+          name: "Base FoxProtege",
+          ip: "10.0.0.10",
+          sip_ramal: "111",
+          status: "online",
+          rtsp_url: "",
+          condo_id: 5,
+          condo_name: "Cond. FoxProtege",
+          condo_partner: "FoxProtege",
+        },
+      ]
+    );
+
+    await engine.init(db);
+    // Saudação curta (20ms) + resposta curta para o teste finalizar em < 1s
+    engine.aiGreetingPcm = Buffer.alloc(320);
+    engine.aiAckPcm = Buffer.alloc(320);
+    let processedCalls = 0;
+    engine._aiProcessFn = async ({ pcm8k, condoName }) => {
+      processedCalls += 1;
+      assert.ok(pcm8k.length > 320);
+      assert.equal(condoName, "Cond. FoxProtege");
+      return {
+        transcript: "Vim fazer entrega para o bloco B apartamento 304",
+        intent: "Entrega",
+        visitorName: "",
+        bloco: "B",
+        apto: "304",
+        summary: "Entrega para Bloco B, Apto 304 (Cond. FoxProtege)",
+        reply: "Entendido! Já avisei o operador sobre entrega para Bloco B, Apto 304.",
+      };
+    };
+    engine._aiSynthesizeFn = async () => ({
+      pcm: Buffer.alloc(320),
+      voiceName: "Mock Neural",
+      fallback: false,
+      engine: "edge_neural",
+    });
+    engine.aiConfig = {
+      ...engine.aiConfig,
+      enabled: true,
+      scope: "selected",
+      allowedCondoIds: [5],
+      mode: "always_delay",
+      audioSource: "neural",
+      conversationalEnabled: true,
+      listenMaxSec: 6,
+      silenceTimeoutMs: 1000,
+      greetingText: "Olá, portaria {condominio}. Diga o que deseja.",
+    };
+
+    const sdp = [
+      "v=0",
+      "o=px 1 1 IN IP4 127.0.0.1",
+      "s=Call",
+      "c=IN IP4 127.0.0.1",
+      "t=0 0",
+      `m=audio ${rtpPort} RTP/AVP 0`,
+      "a=rtpmap:0 PCMU/8000",
+      "",
+    ].join("\r\n");
+    const invite = [
+      `INVITE sip:6439449417@127.0.0.1 SIP/2.0`,
+      "Via: SIP/2.0/UDP 127.0.0.1:5060;branch=z9hG4bKconv1",
+      `From: <sip:111@127.0.0.1>;tag=tconv1`,
+      "To: <sip:6439449417@127.0.0.1>",
+      "Call-ID: conv-call-1",
+      "CSeq: 1 INVITE",
+      "Content-Type: application/sdp",
+      `Content-Length: ${Buffer.byteLength(sdp)}`,
+      "",
+      sdp,
+    ].join("\r\n");
+
+    const rt = engine.accounts.get(1);
+    await engine._handleSipRequest(rt, parseSipMessage(invite));
+    await engine.answerCallByAi("conv-call-1");
+    const callObj = engine.calls.get("conv-call-1");
+    assert.ok(callObj && callObj.state === "ai_held");
+
+    // Aguarda saudação curta + bipe passarem para fase "listening"
+    const waitPhase = async (targetPhase, maxMs = 2000) => {
+      const start = Date.now();
+      while (Date.now() - start < maxMs) {
+        if (callObj.aiPhase === targetPhase) return true;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      return false;
+    };
+    assert.equal(await waitPhase("listening", 1500), true, "deve entrar em listening após saudação e bipe");
+
+    // Envia 10 frames RTP com voz (senoide 400Hz amplitude ~6000) + 58 frames de silêncio (1.16s >= 1.0s)
+    const voicePcm = Buffer.alloc(320);
+    for (let i = 0; i < 160; i++) {
+      voicePcm.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 400 * i) / 8000) * 6000), i * 2);
+    }
+    const voiceG711 = pcm16ToG711(voicePcm, 0);
+    const silentG711 = pcm16ToG711(Buffer.alloc(320), 0);
+    let seq = 1;
+    const sendMockRtp = (payload) => {
+      const hdr = Buffer.alloc(12);
+      hdr[0] = 0x80;
+      hdr[1] = 0;
+      hdr.writeUInt16BE(seq++, 2);
+      hdr.writeUInt32BE(seq * 160, 4);
+      hdr.writeUInt32BE(12345, 8);
+      rtpListener.send(Buffer.concat([hdr, payload]), callObj.rtpPort, "127.0.0.1");
+    };
+    for (let i = 0; i < 10; i++) sendMockRtp(voiceG711);
+    for (let i = 0; i < 58; i++) sendMockRtp(silentG711);
+
+    await waitPhase("waiting", 2500);
+    assert.equal(processedCalls, 1, "VAD deve disparar processamento da fala após silêncio");
+
+    const snapAi = engine.getSnapshot();
+    const aiCallSnap = snapAi.calls.find((c) => c.callId === "conv-call-1");
+    assert.ok(aiCallSnap);
+    assert.equal(aiCallSnap.aiSummary.intent, "Entrega");
+    assert.equal(aiCallSnap.aiSummary.bloco, "B");
+    assert.equal(aiCallSnap.aiSummary.apto, "304");
+    assert.ok(aiCallSnap.aiChat.some((m) => m.role === "visitor" && m.text.includes("304")));
+    assert.ok(aiCallSnap.aiChat.some((m) => m.role === "ai" && m.text.includes("Entendido")));
+    assert.ok(aiCallSnap.note.includes("[IA]"));
+
+    // Assumir chamada preserva aiChat e aiSummary
+    await engine.assumeAiCall("conv-call-1");
+    const snapActive = engine.getSnapshot();
+    const activeSnap = snapActive.calls.find((c) => c.callId === "conv-call-1");
+    assert.equal(activeSnap.state, "active");
+    assert.equal(activeSnap.aiSummary.apto, "304");
+    assert.ok(activeSnap.aiChat.length >= 3);
+    assert.equal(snapActive.aiConfig.hasGroqApiKey, false);
+  } finally {
+    await engine.stopAll();
+    rtpListener.close();
     pabx.close();
   }
 });

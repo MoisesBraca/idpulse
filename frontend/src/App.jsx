@@ -546,6 +546,7 @@ export default function App() {
             role={user.role}
             addToast={addToast}
             token={token}
+            condos={condos}
           />
         </ErrorBoundary>
         <VoipIncomingPopup
@@ -990,6 +991,7 @@ export default function App() {
                   role={user.role}
                   addToast={addToast}
                   token={token}
+                  condos={condos}
                 />
               </ErrorBoundary>
             </div>

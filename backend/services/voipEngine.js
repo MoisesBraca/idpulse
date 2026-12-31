@@ -4,18 +4,26 @@ const dns = require("dns");
 const os = require("os");
 const crypto = require("crypto");
 const { EventEmitter } = require("events");
-const { decryptSecret } = require("./secrets");
+const { decryptSecret, encryptSecret } = require("./secrets");
 const { isLicenseActive, hasFeature } = require("./license");
 const {
+  EDGE_PT_BR_VOICES,
   parseWavToPcm8k,
   pcm8kToWavBuffer,
   generateComfortChimePcm8k,
-  synthesizePtBrTtsToPcm8k,
+  generateListenBeepPcm8k,
+  computePcm16Rms,
+  pcm16BufferToG711Frames,
+  synthesizeAiSpeechToPcm8k,
   buildAiLoopFrames,
 } = require("./voipAiAudio");
+const { processVisitorUtterance, maskApiKey } = require("./voipAiAgent");
 
 const DEFAULT_AI_GREETING =
   "Olá! Todos os nossos operadores estão em atendimento no momento. Aguarde só um minutinho que você já será atendido.";
+
+const DEFAULT_AI_ACK =
+  "Entendido! Já passei sua solicitação para o operador. Por favor, aguarde um instante.";
 
 const DEFAULT_QUICK_DIRECTORY = [
   { name: "Posto 2", ext: "1002" },
@@ -429,9 +437,20 @@ class VoipEngine extends EventEmitter {
       mode: "busy_delay", // busy_delay | always_delay | busy_instant
       delaySec: 5,
       repeatSec: 25,
+      scope: "selected", // selected | all
+      allowedCondoIds: [],
       greetingText: DEFAULT_AI_GREETING,
-      audioSource: "neural", // neural | custom_wav
+      audioSource: "neural", // neural | windows | custom_wav
+      voiceId: "pt-BR-FranciscaNeural",
+      conversationalEnabled: false,
+      listenMaxSec: 12,
+      silenceTimeoutMs: 1800,
+      ackText: DEFAULT_AI_ACK,
     };
+    this.aiGroqApiKey = "";
+    this.aiAckPcm = null;
+    this._aiProcessFn = processVisitorUtterance;
+    this._aiSynthesizeFn = synthesizeAiSpeechToPcm8k;
     this.autoAnswerEnabled = false;
     this.quickDirectory = DEFAULT_QUICK_DIRECTORY.map((d) => ({ ...d }));
     this.aiVoiceName = "";
@@ -483,9 +502,13 @@ class VoipEngine extends EventEmitter {
     if (!this.db) return;
     try {
       const res = await this.db.query(
-        "SELECT key, value FROM settings WHERE key IN ('voip_ai_config', 'voip_ai_custom_wav_b64', 'voip_auto_answer', 'voip_quick_directory')"
+        "SELECT key, value FROM settings WHERE key IN ('voip_ai_config', 'voip_ai_groq_key', 'voip_ai_custom_wav_b64', 'voip_auto_answer', 'voip_quick_directory')"
       );
       const map = new Map((res.rows || []).map((r) => [r.key, r.value]));
+
+      if (map.has("voip_ai_groq_key")) {
+        this.aiGroqApiKey = String(decryptSecret(map.get("voip_ai_groq_key") || "") || "").trim();
+      }
 
       if (map.has("voip_auto_answer")) {
         this.autoAnswerEnabled = map.get("voip_auto_answer") === "true";
@@ -511,13 +534,30 @@ class VoipEngine extends EventEmitter {
         try {
           const parsed = JSON.parse(map.get("voip_ai_config"));
           if (parsed && typeof parsed === "object") {
+            const scope = parsed.scope === "all" || parsed.scope === "selected"
+              ? parsed.scope
+              : (parsed.enabled ? "all" : "selected");
+            const allowedCondoIds = Array.isArray(parsed.allowedCondoIds)
+              ? Array.from(new Set(parsed.allowedCondoIds.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0)))
+              : [];
+            const audioSource = ["neural", "windows", "custom_wav"].includes(parsed.audioSource)
+              ? parsed.audioSource
+              : "neural";
+            const voiceId = EDGE_PT_BR_VOICES[parsed.voiceId] ? parsed.voiceId : "pt-BR-FranciscaNeural";
             this.aiConfig = {
               enabled: Boolean(parsed.enabled),
               mode: ["busy_delay", "always_delay", "busy_instant"].includes(parsed.mode) ? parsed.mode : "busy_delay",
               delaySec: Math.min(20, Math.max(2, Number(parsed.delaySec) || 5)),
               repeatSec: Math.min(60, Math.max(10, Number(parsed.repeatSec) || 25)),
+              scope,
+              allowedCondoIds,
               greetingText: String(parsed.greetingText || DEFAULT_AI_GREETING).trim().slice(0, 600) || DEFAULT_AI_GREETING,
-              audioSource: parsed.audioSource === "custom_wav" ? "custom_wav" : "neural",
+              audioSource,
+              voiceId,
+              conversationalEnabled: Boolean(parsed.conversationalEnabled),
+              listenMaxSec: Math.min(20, Math.max(6, Number(parsed.listenMaxSec) || 12)),
+              silenceTimeoutMs: Math.min(4000, Math.max(1000, Number(parsed.silenceTimeoutMs) || 1800)),
+              ackText: String(parsed.ackText || DEFAULT_AI_ACK).trim().slice(0, 300) || DEFAULT_AI_ACK,
             };
           }
         } catch { /* mantém default */ }
@@ -533,15 +573,30 @@ class VoipEngine extends EventEmitter {
         } catch {
           this.aiGreetingPcm = null;
         }
-      } else if (this.aiConfig.enabled && this.aiConfig.audioSource === "neural") {
-        // Pré-gera áudio neural em segundo plano sem bloquear startup
-        synthesizePtBrTtsToPcm8k(this.aiConfig.greetingText)
+      } else if (this.aiConfig.enabled && this.aiConfig.audioSource !== "custom_wav") {
+        // Pré-gera áudio neural (ou local Windows) em segundo plano sem bloquear startup
+        this._aiSynthesizeFn(this.aiConfig.greetingText, {
+          audioSource: this.aiConfig.audioSource,
+          voiceId: this.aiConfig.voiceId,
+        })
           .then((resTts) => {
             this.aiGreetingPcm = resTts.pcm;
             this.aiVoiceName = resTts.voiceName;
             this.aiVoiceFallback = Boolean(resTts.fallback);
             this.aiLoopCache.clear();
             this._emitState();
+          })
+          .catch(() => {});
+      }
+
+      if (this.aiConfig.enabled && this.aiConfig.conversationalEnabled && this.aiConfig.ackText) {
+        const synthSrc = this.aiConfig.audioSource === "custom_wav" ? "neural" : this.aiConfig.audioSource;
+        this._aiSynthesizeFn(this.aiConfig.ackText, {
+          audioSource: synthSrc,
+          voiceId: this.aiConfig.voiceId,
+        })
+          .then((resTts) => {
+            this.aiAckPcm = resTts.pcm;
           })
           .catch(() => {});
       }
@@ -707,6 +762,14 @@ class VoipEngine extends EventEmitter {
     if (call.rtpWatchdogTimer.unref) call.rtpWatchdogTimer.unref();
   }
 
+  _isAiAllowedForCall(call) {
+    if (!this.aiConfig.enabled) return false;
+    if (this.aiConfig.scope === "all") return true;
+    const cid = call?.condoId != null ? Number(call.condoId) : NaN;
+    if (!Number.isInteger(cid) || cid <= 0) return false;
+    return Array.isArray(this.aiConfig.allowedCondoIds) && this.aiConfig.allowedCondoIds.includes(cid);
+  }
+
   _scheduleInboundAutomation(call) {
     if (!call || call.state !== "ringing" || this.operatorStatus !== "available") return;
     const isBusy = Boolean(this.activeCallId);
@@ -724,8 +787,8 @@ class VoipEngine extends EventEmitter {
       if (call.autoAnswerTimer.unref) call.autoAnswerTimer.unref();
     }
 
-    // 2. Pré-Atendimento Automático com IA
-    if (this.aiConfig.enabled) {
+    // 2. Pré-Atendimento Automático com IA (respeita trava por condomínio)
+    if (this._isAiAllowedForCall(call)) {
       const mode = this.aiConfig.mode || "busy_delay";
       const delayMs = Math.min(20, Math.max(2, Number(this.aiConfig.delaySec) || 5)) * 1000;
 
@@ -1711,12 +1774,39 @@ class VoipEngine extends EventEmitter {
         this._emitState();
       }
 
-      // Só entrega áudio ao headset se esta for a chamada ativa!
-      if (this.activeCallId !== call.callId || call.state !== "active") return;
       const csrcCount = pkt[0] & 0x0f;
       const headerLen = 12 + csrcCount * 4;
       if (pkt.length <= headerLen) return;
       const payload = pkt.subarray(headerLen);
+
+      // Escuta conversacional da IA (VAD por energia RMS enquanto aguarda fala do visitante)
+      if (call.state === "ai_held" && call.aiPhase === "listening" && !call.aiConvDone) {
+        const aiPcm = g711ToPcm16(payload, pt);
+        if (!Array.isArray(call.aiCaptureChunks)) call.aiCaptureChunks = [];
+        const maxChunks = Math.max(50, (Number(this.aiConfig.listenMaxSec) || 12) * 50);
+        if (call.aiCaptureChunks.length < maxChunks) {
+          call.aiCaptureChunks.push(aiPcm);
+        }
+        const rms = computePcm16Rms(aiPcm);
+        if (rms >= 420) {
+          call.aiSpeechFrames = (call.aiSpeechFrames || 0) + 1;
+          if (call.aiSpeechFrames >= 6) {
+            call.aiSpeechDetected = true;
+            call.aiSilentFrames = 0;
+          }
+        } else if (call.aiSpeechDetected && rms < 300) {
+          call.aiSilentFrames = (call.aiSilentFrames || 0) + 1;
+        }
+        const silenceMs = (call.aiSilentFrames || 0) * 20;
+        const silenceLimit = Math.min(4000, Math.max(1000, Number(this.aiConfig.silenceTimeoutMs) || 1800));
+        if ((call.aiSpeechDetected && silenceMs >= silenceLimit) || call.aiCaptureChunks.length >= maxChunks) {
+          this._finalizeAiListening(call).catch(() => {});
+        }
+        return;
+      }
+
+      // Só entrega áudio ao headset se esta for a chamada ativa!
+      if (this.activeCallId !== call.callId || call.state !== "active") return;
       const pcm = g711ToPcm16(payload, pt);
       for (const ws of this.audioClients) {
         if (ws.readyState === 1 && (ws.bufferedAmount || 0) <= WS_AUDIO_BACKPRESSURE_BYTES) {
@@ -1787,12 +1877,55 @@ class VoipEngine extends EventEmitter {
     call.handledByAi = true;
     call.aiStartMs = Date.now();
     call.aiPhase = "speaking";
+    const renderedGreeting = String(this.aiConfig.greetingText || DEFAULT_AI_GREETING)
+      .replace(/\{condominio\}/gi, call.condoName || "portaria")
+      .trim();
+    call.aiChat = [{ role: "ai", text: renderedGreeting, at: Date.now() }];
+    call.aiSummary = null;
+    call.aiCaptureChunks = [];
+    call.aiSpeechDetected = false;
+    call.aiSpeechFrames = 0;
+    call.aiSilentFrames = 0;
+    call.aiListenStartMs = null;
+    call.aiOneShotFrames = null;
+    call.aiOneShotIdx = 0;
+    call.aiConvDone = false;
+
+    const useConv = Boolean(
+      this.aiConfig.conversationalEnabled &&
+      (this.aiGroqApiKey || this._aiProcessFn !== processVisitorUtterance)
+    );
+    const greetPcm = this.aiGreetingPcm || generateComfortChimePcm8k();
+    const convGreetingFrames = useConv
+      ? [
+          ...pcm16BufferToG711Frames(greetPcm, call.payloadType, pcm16ToG711),
+          ...pcm16BufferToG711Frames(generateListenBeepPcm8k(), call.payloadType, pcm16ToG711),
+        ]
+      : null;
+    const silenceFrame = pcm16ToG711(Buffer.alloc(320), call.payloadType);
+
     this._rolloverAiCounter();
     this.aiHeldTodayCount += 1;
     this._dismissSiblingRingingCalls(call);
 
     // Pacer RTP 20ms independente do headset do operador
     let frameIdx = 0;
+    let waitIdx = 0;
+    const sendRtpFrame = (g711) => {
+      if (!call.remoteRtpIp || !call.remoteRtpPort || !g711) return;
+      const header = Buffer.alloc(12);
+      header[0] = 0x80;
+      header[1] = call.payloadType & 0x7f;
+      header.writeUInt16BE(call.rtpSeq & 0xffff, 2);
+      header.writeUInt32BE(call.rtpTs >>> 0, 4);
+      header.writeUInt32BE(call.rtpSsrc >>> 0, 8);
+      call.rtpSeq = (call.rtpSeq + 1) & 0xffff;
+      call.rtpTs = (call.rtpTs + g711.length) >>> 0;
+      try {
+        call.rtpSocket.send(Buffer.concat([header, g711]), call.remoteRtpPort, call.remoteRtpIp);
+      } catch { /* ignora */ }
+    };
+
     call.aiPacerTimer = setInterval(() => {
       if (call.state !== "ai_held" || !call.rtpSocket) {
         if (call.aiPacerTimer) {
@@ -1801,36 +1934,153 @@ class VoipEngine extends EventEmitter {
         }
         return;
       }
-      const loop = this._getAiLoopFrames(call.payloadType);
-      if (!loop.frames.length) return;
 
-      const idx = frameIdx % loop.frames.length;
-      const nextPhase = idx < loop.greetingFrameCount ? "speaking" : "waiting";
-      if (nextPhase !== call.aiPhase) {
-        call.aiPhase = nextPhase;
-        this._emitState();
+      if (!useConv) {
+        const loop = this._getAiLoopFrames(call.payloadType);
+        if (!loop.frames.length) return;
+        const idx = frameIdx % loop.frames.length;
+        const nextPhase = idx < loop.greetingFrameCount ? "speaking" : "waiting";
+        if (nextPhase !== call.aiPhase) {
+          call.aiPhase = nextPhase;
+          this._emitState();
+        }
+        frameIdx += 1;
+        sendRtpFrame(loop.frames[idx]);
+        return;
       }
 
-      const g711 = loop.frames[idx];
-      frameIdx += 1;
-      if (call.remoteRtpIp && call.remoteRtpPort) {
-        const header = Buffer.alloc(12);
-        header[0] = 0x80;
-        header[1] = call.payloadType & 0x7f;
-        header.writeUInt16BE(call.rtpSeq & 0xffff, 2);
-        header.writeUInt32BE(call.rtpTs >>> 0, 4);
-        header.writeUInt32BE(call.rtpSsrc >>> 0, 8);
-        call.rtpSeq = (call.rtpSeq + 1) & 0xffff;
-        call.rtpTs = (call.rtpTs + g711.length) >>> 0;
-        try {
-          call.rtpSocket.send(Buffer.concat([header, g711]), call.remoteRtpPort, call.remoteRtpIp);
-        } catch { /* ignora */ }
+      // Modo Conversacional: speaking -> listening -> processing -> acknowledging -> waiting
+      if (call.aiPhase === "speaking") {
+        if (frameIdx < convGreetingFrames.length) {
+          sendRtpFrame(convGreetingFrames[frameIdx++]);
+        } else {
+          call.aiPhase = "listening";
+          call.aiListenStartMs = Date.now();
+          this._emitState();
+          sendRtpFrame(silenceFrame);
+        }
+      } else if (call.aiPhase === "listening") {
+        sendRtpFrame(silenceFrame);
+        const maxListenMs = ((Number(this.aiConfig.listenMaxSec) || 12) + 1) * 1000;
+        if (!call.aiConvDone && call.aiListenStartMs && Date.now() - call.aiListenStartMs >= maxListenMs) {
+          this._finalizeAiListening(call).catch(() => {});
+        }
+      } else if (call.aiPhase === "processing") {
+        sendRtpFrame(silenceFrame);
+      } else if (call.aiPhase === "acknowledging") {
+        const replyFrames = call.aiOneShotFrames || [];
+        if (call.aiOneShotIdx < replyFrames.length) {
+          sendRtpFrame(replyFrames[call.aiOneShotIdx++]);
+        } else {
+          call.aiPhase = "waiting";
+          waitIdx = 0;
+          this._emitState();
+          sendRtpFrame(silenceFrame);
+        }
+      } else {
+        const loop = this._getAiLoopFrames(call.payloadType);
+        const waitStart = loop.greetingFrameCount || 0;
+        const waitLen = Math.max(1, loop.frames.length - waitStart);
+        sendRtpFrame(loop.frames[waitStart + (waitIdx++ % waitLen)]);
       }
     }, 20);
     if (call.aiPacerTimer.unref) call.aiPacerTimer.unref();
 
     this._emitState();
     return this.getSnapshot();
+  }
+
+  async _finalizeAiListening(call) {
+    if (!call || call.aiConvDone) return;
+    call.aiConvDone = true;
+    const chunks = Array.isArray(call.aiCaptureChunks) ? call.aiCaptureChunks : [];
+    call.aiCaptureChunks = [];
+    if (!Array.isArray(call.aiChat)) call.aiChat = [];
+
+    if (!call.aiSpeechDetected || chunks.length < 10) {
+      call.aiChat.push({
+        role: "system",
+        text: "Visitante não falou durante a escuta. Chamada mantida em espera.",
+        at: Date.now(),
+      });
+      if (call.state === "ai_held") call.aiPhase = "waiting";
+      this._emitState();
+      return;
+    }
+
+    call.aiPhase = "processing";
+    this._emitState();
+
+    try {
+      const pcm8k = Buffer.concat(chunks);
+      const res = await this._aiProcessFn({
+        pcm8k,
+        condoName: call.condoName || "",
+        apiKey: this.aiGroqApiKey,
+        ackFallbackText: this.aiConfig.ackText || DEFAULT_AI_ACK,
+      });
+
+      const transcript = String(res?.transcript || "").trim();
+      const reply = String(res?.reply || this.aiConfig.ackText || DEFAULT_AI_ACK).trim();
+      if (transcript) {
+        call.aiChat.push({ role: "visitor", text: transcript, at: Date.now() });
+      }
+      call.aiSummary = {
+        intent: String(res?.intent || "Solicitação").trim(),
+        visitorName: String(res?.visitorName || "").trim(),
+        bloco: String(res?.bloco || "").trim(),
+        apto: String(res?.apto || "").trim(),
+        summary: String(res?.summary || transcript).trim(),
+        transcript,
+      };
+      if (!call.note && call.aiSummary.summary) {
+        call.note = `[IA] ${call.aiSummary.summary}`.slice(0, 300);
+      }
+
+      if (call.state !== "ai_held") {
+        this._emitState();
+        return;
+      }
+
+      call.aiChat.push({ role: "ai", text: reply, at: Date.now() });
+
+      let replyPcm = null;
+      if (reply === this.aiConfig.ackText && this.aiAckPcm) {
+        replyPcm = this.aiAckPcm;
+      } else {
+        try {
+          const synthSrc = this.aiConfig.audioSource === "custom_wav" ? "neural" : this.aiConfig.audioSource;
+          const synth = await this._aiSynthesizeFn(reply, {
+            audioSource: synthSrc,
+            voiceId: this.aiConfig.voiceId,
+          });
+          replyPcm = synth?.pcm || null;
+        } catch {
+          replyPcm = null;
+        }
+      }
+      if (!replyPcm) {
+        replyPcm = this.aiAckPcm || generateComfortChimePcm8k();
+      }
+
+      if (call.state !== "ai_held") {
+        this._emitState();
+        return;
+      }
+
+      call.aiOneShotFrames = pcm16BufferToG711Frames(replyPcm, call.payloadType, pcm16ToG711);
+      call.aiOneShotIdx = 0;
+      call.aiPhase = "acknowledging";
+      this._emitState();
+    } catch (err) {
+      call.aiChat.push({
+        role: "system",
+        text: `Não foi possível transcrever agora (${err?.message || "erro de rede"}). Chamada mantida em espera.`,
+        at: Date.now(),
+      });
+      if (call.state === "ai_held") call.aiPhase = "waiting";
+      this._emitState();
+    }
   }
 
   async assumeAiCall(callId) {
@@ -1874,6 +2124,7 @@ class VoipEngine extends EventEmitter {
 
       call.state = "active";
       call.aiPhase = null;
+      call.aiCaptureChunks = [];
       call.answerStartMs = Date.now();
       this.activeCallId = call.callId;
       this._dismissSiblingRingingCalls(call);
@@ -1963,29 +2214,88 @@ class VoipEngine extends EventEmitter {
   async updateAiConfig(partial = {}) {
     const prevGreeting = this.aiConfig.greetingText;
     const prevSource = this.aiConfig.audioSource;
+    const prevVoice = this.aiConfig.voiceId;
+    const prevAck = this.aiConfig.ackText;
+
+    const nextScope = partial.scope === "all" || partial.scope === "selected"
+      ? partial.scope
+      : this.aiConfig.scope;
+    const nextAllowed = Array.isArray(partial.allowedCondoIds)
+      ? Array.from(new Set(partial.allowedCondoIds.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0)))
+      : this.aiConfig.allowedCondoIds;
+    const nextSource = ["neural", "windows", "custom_wav"].includes(partial.audioSource)
+      ? partial.audioSource
+      : this.aiConfig.audioSource;
+    const nextVoice = partial.voiceId !== undefined && EDGE_PT_BR_VOICES[partial.voiceId]
+      ? partial.voiceId
+      : this.aiConfig.voiceId;
 
     const next = {
       enabled: partial.enabled !== undefined ? Boolean(partial.enabled) : this.aiConfig.enabled,
       mode: ["busy_delay", "always_delay", "busy_instant"].includes(partial.mode) ? partial.mode : this.aiConfig.mode,
       delaySec: partial.delaySec !== undefined ? Math.min(20, Math.max(2, Number(partial.delaySec) || 5)) : this.aiConfig.delaySec,
       repeatSec: partial.repeatSec !== undefined ? Math.min(60, Math.max(10, Number(partial.repeatSec) || 25)) : this.aiConfig.repeatSec,
+      scope: nextScope,
+      allowedCondoIds: nextAllowed,
       greetingText: partial.greetingText !== undefined
         ? (String(partial.greetingText || "").trim().slice(0, 600) || DEFAULT_AI_GREETING)
         : this.aiConfig.greetingText,
-      audioSource: partial.audioSource === "custom_wav" || partial.audioSource === "neural"
-        ? partial.audioSource
-        : this.aiConfig.audioSource,
+      audioSource: nextSource,
+      voiceId: nextVoice,
+      conversationalEnabled: partial.conversationalEnabled !== undefined
+        ? Boolean(partial.conversationalEnabled)
+        : this.aiConfig.conversationalEnabled,
+      listenMaxSec: partial.listenMaxSec !== undefined
+        ? Math.min(20, Math.max(6, Number(partial.listenMaxSec) || 12))
+        : this.aiConfig.listenMaxSec,
+      silenceTimeoutMs: partial.silenceTimeoutMs !== undefined
+        ? Math.min(4000, Math.max(1000, Number(partial.silenceTimeoutMs) || 1800))
+        : this.aiConfig.silenceTimeoutMs,
+      ackText: partial.ackText !== undefined
+        ? (String(partial.ackText || "").trim().slice(0, 300) || DEFAULT_AI_ACK)
+        : this.aiConfig.ackText,
     };
+
+    if (partial.clearGroqApiKey === true) {
+      this.aiGroqApiKey = "";
+      await this._upsertSetting("voip_ai_groq_key", "");
+    } else if (typeof partial.groqApiKey === "string" && partial.groqApiKey.trim()) {
+      this.aiGroqApiKey = partial.groqApiKey.trim();
+      await this._upsertSetting("voip_ai_groq_key", encryptSecret(this.aiGroqApiKey));
+    }
 
     this.aiConfig = next;
     await this._upsertSetting("voip_ai_config", JSON.stringify(next));
 
-    // Re-gera áudio TTS se estiver no modo neural e texto/origem mudou ou não há cache ainda
-    if (next.audioSource === "neural" && (!this.aiGreetingPcm || next.greetingText !== prevGreeting || prevSource !== "neural")) {
-      const tts = await synthesizePtBrTtsToPcm8k(next.greetingText);
+    // Re-gera áudio TTS se estiver em modo neural/windows e texto/origem/voz mudou ou não há cache ainda
+    if (
+      next.audioSource !== "custom_wav" &&
+      (!this.aiGreetingPcm || next.greetingText !== prevGreeting || next.audioSource !== prevSource || next.voiceId !== prevVoice)
+    ) {
+      const tts = await this._aiSynthesizeFn(next.greetingText, {
+        audioSource: next.audioSource,
+        voiceId: next.voiceId,
+      });
       this.aiGreetingPcm = tts.pcm;
       this.aiVoiceName = tts.voiceName;
       this.aiVoiceFallback = Boolean(tts.fallback);
+    }
+
+    // Pré-gera áudio da frase de confirmação se IA conversacional estiver ativa
+    if (
+      next.conversationalEnabled &&
+      (!this.aiAckPcm || next.ackText !== prevAck || next.audioSource !== prevSource || next.voiceId !== prevVoice)
+    ) {
+      const synthSrc = next.audioSource === "custom_wav" ? "neural" : next.audioSource;
+      try {
+        const ackTts = await this._aiSynthesizeFn(next.ackText, {
+          audioSource: synthSrc,
+          voiceId: next.voiceId,
+        });
+        this.aiAckPcm = ackTts?.pcm || null;
+      } catch {
+        this.aiAckPcm = null;
+      }
     }
 
     this.aiLoopCache.clear();
@@ -2008,8 +2318,11 @@ class VoipEngine extends EventEmitter {
 
   async getAiPreviewWav() {
     if (!this.aiGreetingPcm) {
-      if (this.aiConfig.audioSource === "neural") {
-        const tts = await synthesizePtBrTtsToPcm8k(this.aiConfig.greetingText);
+      if (this.aiConfig.audioSource !== "custom_wav") {
+        const tts = await this._aiSynthesizeFn(this.aiConfig.greetingText, {
+          audioSource: this.aiConfig.audioSource,
+          voiceId: this.aiConfig.voiceId,
+        });
         this.aiGreetingPcm = tts.pcm;
         this.aiVoiceName = tts.voiceName;
         this.aiVoiceFallback = Boolean(tts.fallback);
@@ -2546,6 +2859,8 @@ class VoipEngine extends EventEmitter {
       aiStartMs: c.aiStartMs || null,
       aiPhase: c.aiPhase || null,
       aiScheduledAtMs: c.aiScheduledAtMs || null,
+      aiChat: Array.isArray(c.aiChat) ? c.aiChat : [],
+      aiSummary: c.aiSummary || null,
       rtpJitterMs: Number(c.rtpJitterMs) || 0,
       rtpLossPct: Number(c.rtpLossPct) || 0,
       waitStartMs: c.waitStartMs,
@@ -2556,7 +2871,11 @@ class VoipEngine extends EventEmitter {
       operatorStatus: this.operatorStatus,
       activeCallId: this.activeCallId,
       autoAnswer: this.autoAnswerEnabled,
-      aiConfig: { ...this.aiConfig },
+      aiConfig: {
+        ...this.aiConfig,
+        hasGroqApiKey: Boolean(this.aiGroqApiKey),
+        groqApiKeyMask: maskApiKey(this.aiGroqApiKey),
+      },
       aiVoiceName: this.aiVoiceName,
       aiVoiceFallback: Boolean(this.aiVoiceFallback),
       aiHeldTodayCount: this.aiHeldTodayCount,

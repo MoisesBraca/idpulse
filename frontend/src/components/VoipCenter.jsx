@@ -21,6 +21,24 @@ const DISP_LABEL_MAP = Object.fromEntries(DISPOSITIONS.map((d) => [d.id, `${d.ic
 const DEFAULT_AI_GREETING =
   'Olá! Todos os nossos operadores estão em atendimento no momento. Aguarde só um minutinho que você já será atendido.';
 
+const DEFAULT_AI_ACK =
+  'Entendido! Já passei sua solicitação para o operador. Por favor, aguarde um instante.';
+
+function getAiBadgeLabel(cfg) {
+  if (!cfg?.enabled) return 'IA: OFF';
+  if (cfg.scope === 'all') return 'IA: ON (Todos)';
+  const count = Array.isArray(cfg.allowedCondoIds) ? cfg.allowedCondoIds.length : 0;
+  return `IA: ON (${count} cond.)`;
+}
+
+function getAiPhaseDisplay(phase) {
+  if (phase === 'listening') return { text: '🎙️ Ouvindo visitante...', cls: 'is-listening' };
+  if (phase === 'processing') return { text: '🧠 Entendendo solicitação...', cls: 'is-processing' };
+  if (phase === 'acknowledging') return { text: '🗣️ IA respondendo ao visitante...', cls: '' };
+  if (phase === 'waiting') return { text: '🎵 Em espera ativa pela IA', cls: '' };
+  return { text: '🗣️ IA falando saudação...', cls: '' };
+}
+
 function fmtDuration(sec) {
   const s = Math.max(0, Math.floor(sec || 0));
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
@@ -80,6 +98,7 @@ export default function VoipCenter({
   role,
   addToast,
   token,
+  condos = [],
 }) {
   const [subTab, setSubTab] = useState('live');
   const [dialInput, setDialInput] = useState('');
@@ -107,6 +126,11 @@ export default function VoipCenter({
   const [aiDraft, setAiDraft] = useState(null);
   const [savingAi, setSavingAi] = useState(false);
   const [previewingAi, setPreviewingAi] = useState(false);
+  const [aiCondoSearch, setAiCondoSearch] = useState('');
+  const [aiGroqKeyInput, setAiGroqKeyInput] = useState('');
+  const [testingGroq, setTestingGroq] = useState(false);
+  const [groqTestResult, setGroqTestResult] = useState(null);
+  const [localCondos, setLocalCondos] = useState([]);
   const previewAudioRef = useRef(null);
   const previewUrlRef = useRef(null);
 
@@ -159,13 +183,35 @@ export default function VoipCenter({
     mode: 'busy_delay',
     delaySec: 5,
     repeatSec: 25,
+    scope: 'selected',
+    allowedCondoIds: [],
     greetingText: DEFAULT_AI_GREETING,
     audioSource: 'neural',
+    voiceId: 'pt-BR-FranciscaNeural',
+    conversationalEnabled: false,
+    listenMaxSec: 12,
+    silenceTimeoutMs: 1800,
+    ackText: DEFAULT_AI_ACK,
+    hasGroqApiKey: false,
+    groqApiKeyMask: '',
   };
+  const availableCondos = condos.length > 0 ? condos : localCondos;
   const autoAnswer = Boolean(voipState?.autoAnswer);
   const quickDirectory = voipState?.quickDirectory || [];
   const currentAiDraft = aiDraft || aiConfig;
   const currentDirDraft = dirDraft || quickDirectory;
+
+  useEffect(() => {
+    if (condos.length > 0) return;
+    let cancelled = false;
+    api.get('/condos')
+      .then(({ data }) => {
+        if (!cancelled && Array.isArray(data)) setLocalCondos(data);
+        else if (!cancelled && Array.isArray(data?.condos)) setLocalCondos(data.condos);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [condos.length]);
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 1000);
@@ -566,14 +612,68 @@ export default function VoipCenter({
     e.preventDefault();
     setSavingAi(true);
     try {
-      const { data } = await api.put('/voip/ai-config', currentAiDraft);
+      const payload = { ...currentAiDraft };
+      delete payload.hasGroqApiKey;
+      delete payload.groqApiKeyMask;
+      if (aiGroqKeyInput.trim()) {
+        payload.groqApiKey = aiGroqKeyInput.trim();
+      }
+      const { data } = await api.put('/voip/ai-config', payload);
       if (data?.accounts) setVoipState(data);
       setAiDraft(null);
+      setAiGroqKeyInput('');
+      setGroqTestResult(null);
       addToast?.('success', 'Configuração da IA salva e áudio em cache atualizado!');
     } catch (err) {
       addToast?.('error', err.response?.data?.error || 'Erro ao salvar configuração da IA.');
     } finally {
       setSavingAi(false);
+    }
+  };
+
+  const handleTestGroqKey = async () => {
+    setTestingGroq(true);
+    setGroqTestResult(null);
+    try {
+      const { data } = await api.post('/voip/ai-config/test-groq', {
+        apiKey: aiGroqKeyInput.trim() || undefined,
+      });
+      setGroqTestResult(data);
+      if (data?.ok) {
+        addToast?.('success', 'Conexão Groq OK! Whisper e Llama disponíveis.');
+      } else {
+        addToast?.('error', data?.error || 'Falha ao validar chave Groq.');
+      }
+    } catch (err) {
+      const msg = err.response?.data?.error || 'Erro ao testar chave Groq.';
+      setGroqTestResult({ ok: false, error: msg });
+      addToast?.('error', msg);
+    } finally {
+      setTestingGroq(false);
+    }
+  };
+
+  const handleClearGroqKey = async () => {
+    try {
+      const { data } = await api.put('/voip/ai-config', { clearGroqApiKey: true });
+      if (data?.accounts) setVoipState(data);
+      setAiGroqKeyInput('');
+      setGroqTestResult(null);
+      addToast?.('success', 'Chave API Groq removida.');
+    } catch (err) {
+      addToast?.('error', err.response?.data?.error || 'Erro ao remover chave Groq.');
+    }
+  };
+
+  const handleOpenDoorForCall = async (targetCall) => {
+    if (!targetCall?.deviceId) return;
+    try {
+      await api.post(`/devices/${targetCall.deviceId}/open-door`, {
+        reason: 'Acionamento rápido via card da IA',
+      });
+      addToast?.('success', `Porta acionada em ${targetCall.condoName || targetCall.deviceName}!`);
+    } catch (err) {
+      addToast?.('error', err.response?.data?.error || 'Não foi possível abrir a porta.');
     }
   };
 
@@ -834,7 +934,7 @@ export default function VoipCenter({
               type="button"
               className={`voip-compact-hbtn ${aiConfig.enabled ? 'is-pri' : ''}`}
               onClick={handleToggleAiHeader}
-              title="Pré-atendimento IA"
+              title={`Pré-atendimento IA — ${getAiBadgeLabel(aiConfig)}`}
             >
               IA
             </button>
@@ -1350,9 +1450,9 @@ export default function VoipCenter({
               type="button"
               className={`voip-toggle-pill ${aiConfig.enabled ? 'is-ai-on' : ''}`}
               onClick={handleToggleAiHeader}
-              title="Atende automaticamente e segura na espera com aviso de voz em português"
+              title="Atende automaticamente e segura na espera com aviso de voz em português (respeita filtro por condomínio)"
             >
-              <Bot size={13} /> IA: {aiConfig.enabled ? 'ON' : 'OFF'}
+              <Bot size={13} /> {getAiBadgeLabel(aiConfig)}
             </button>
 
             <button
@@ -1520,26 +1620,64 @@ export default function VoipCenter({
                   <span className="voip-ai-badge">{aiHeldCalls.length} em espera</span>
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
-                  {aiHeldCalls.map((c) => (
-                    <div key={c.callId} className="voip-ai-card">
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                        <span className="voip-ai-badge">🤖 Atendido pelo sistema de IA</span>
-                        <span style={{ fontFamily: 'monospace', fontSize: '0.72rem', fontWeight: 700, color: '#ddd6fe' }}>
-                          {fmtDuration((nowMs - c.waitStartMs) / 1000)}
-                        </span>
+                  {aiHeldCalls.map((c) => {
+                    const phaseInfo = getAiPhaseDisplay(c.aiPhase);
+                    const chat = Array.isArray(c.aiChat) ? c.aiChat : [];
+                    const summary = c.aiSummary || null;
+                    return (
+                      <div key={c.callId} className="voip-ai-card">
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                          <span className="voip-ai-badge">🤖 Atendido pelo sistema de IA</span>
+                          <span style={{ fontFamily: 'monospace', fontSize: '0.72rem', fontWeight: 700, color: '#ddd6fe' }}>
+                            {fmtDuration((nowMs - c.waitStartMs) / 1000)}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '0.86rem', fontWeight: 700, color: 'var(--text)' }}>{c.condoName}</div>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>
+                          {c.deviceName} • Ramal <strong>{c.callerId}</strong> • {c.accountLabel}
+                        </div>
+                        <div className={`voip-ai-phase ${phaseInfo.cls}`}>
+                          <span>{phaseInfo.text}</span>
+                        </div>
+                        {summary && (
+                          <div className="voip-ai-chips">
+                            {summary.intent && <span className="voip-ai-chip is-intent">{summary.intent}</span>}
+                            {summary.bloco && <span className="voip-ai-chip">Bloco {summary.bloco}</span>}
+                            {summary.apto && <span className="voip-ai-chip">Apto {summary.apto}</span>}
+                            {summary.visitorName && <span className="voip-ai-chip">{summary.visitorName}</span>}
+                          </div>
+                        )}
+                        {chat.length > 0 && (
+                          <div className="voip-ai-chat">
+                            {chat.map((msg, idx) => (
+                              <div
+                                key={`${c.callId}-chat-${idx}`}
+                                className={`voip-ai-bubble ${msg.role === 'visitor' ? 'is-visitor' : msg.role === 'system' ? 'is-system' : 'is-ai'}`}
+                              >
+                                <strong>{msg.role === 'visitor' ? '👤 Visitante: ' : msg.role === 'system' ? 'ℹ️ ' : '🤖 IA: '}</strong>
+                                <span>{msg.text}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        <div style={{ display: 'flex', gap: '0.45rem' }}>
+                          <button type="button" className="voip-assume-btn" style={{ flex: 1 }} onClick={() => handleAssumeAi(c.callId)}>
+                            <Headphones size={13} /> Assumir Atendimento
+                          </button>
+                          {c.deviceId && canOpenDoor && (
+                            <button
+                              type="button"
+                              className="secondary-btn"
+                              style={{ fontSize: '0.74rem', padding: '0.42rem 0.65rem', whiteSpace: 'nowrap' }}
+                              onClick={() => handleOpenDoorForCall(c)}
+                            >
+                              <DoorOpen size={13} /> Abrir
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <div style={{ fontSize: '0.86rem', fontWeight: 700, color: 'var(--text)' }}>{c.condoName}</div>
-                      <div style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>
-                        {c.deviceName} • Ramal <strong>{c.callerId}</strong> • {c.accountLabel}
-                      </div>
-                      <div className="voip-ai-phase">
-                        <span>{c.aiPhase === 'speaking' ? '🗣️ IA falando saudação...' : '🎵 Em espera ativa pela IA'}</span>
-                      </div>
-                      <button type="button" className="voip-assume-btn" onClick={() => handleAssumeAi(c.callId)}>
-                        <Headphones size={13} /> Assumir Atendimento
-                      </button>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -1738,6 +1876,28 @@ export default function VoipCenter({
                     <PhoneOff size={14} /> Encerrar (F4)
                   </button>
                 </div>
+
+                {/* Resumo da IA preservado após assumir a chamada */}
+                {(activeCall.aiSummary || (Array.isArray(activeCall.aiChat) && activeCall.aiChat.length > 0)) && (
+                  <div className="voip-ai-summary-bar">
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                      <span className="voip-ai-badge">🤖 Resumo da IA</span>
+                      {activeCall.aiSummary && (
+                        <div className="voip-ai-chips">
+                          {activeCall.aiSummary.intent && <span className="voip-ai-chip is-intent">{activeCall.aiSummary.intent}</span>}
+                          {activeCall.aiSummary.bloco && <span className="voip-ai-chip">Bloco {activeCall.aiSummary.bloco}</span>}
+                          {activeCall.aiSummary.apto && <span className="voip-ai-chip">Apto {activeCall.aiSummary.apto}</span>}
+                          {activeCall.aiSummary.visitorName && <span className="voip-ai-chip">{activeCall.aiSummary.visitorName}</span>}
+                        </div>
+                      )}
+                    </div>
+                    {activeCall.aiSummary?.transcript && (
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text)', lineHeight: 1.4 }}>
+                        <strong>Visitante:</strong> “{activeCall.aiSummary.transcript}”
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Split View RTSP adaptativo */}
                 {(() => {
@@ -2106,10 +2266,25 @@ export default function VoipCenter({
                   value={currentAiDraft.audioSource}
                   onChange={(e) => setAiDraft({ ...currentAiDraft, audioSource: e.target.value })}
                 >
-                  <option value="neural">Voz Neural PT-BR (cache local)</option>
+                  <option value="neural">Voz Neural Natural PT-BR (Grátis)</option>
+                  <option value="windows">Voz Local do Windows (Offline)</option>
                   <option value="custom_wav">Áudio .WAV personalizado</option>
                 </select>
               </div>
+              {currentAiDraft.audioSource === 'neural' && (
+                <div className="form-group" style={{ marginBottom: 0, gridColumn: '1 / -1' }}>
+                  <label>Voz Neural PT-BR</label>
+                  <select
+                    className="voip-select"
+                    value={currentAiDraft.voiceId || 'pt-BR-FranciscaNeural'}
+                    onChange={(e) => setAiDraft({ ...currentAiDraft, voiceId: e.target.value })}
+                  >
+                    <option value="pt-BR-FranciscaNeural">Francisca (Feminina, natural PT-BR)</option>
+                    <option value="pt-BR-AntonioNeural">Antônio (Masculina, natural PT-BR)</option>
+                    <option value="pt-BR-ThalitaMultilingualNeural">Thalita (Feminina jovem, PT-BR)</option>
+                  </select>
+                </div>
+              )}
               <div className="form-group" style={{ marginBottom: 0 }}>
                 <label style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span>Atraso antes da IA atender</span>
@@ -2136,8 +2311,111 @@ export default function VoipCenter({
               </div>
             </div>
 
+            {/* Bloco: Condomínios atendidos pela IA */}
+            {(() => {
+              const selectedIds = Array.isArray(currentAiDraft.allowedCondoIds) ? currentAiDraft.allowedCondoIds.map(Number) : [];
+              const q = aiCondoSearch.trim().toLowerCase();
+              const filteredCondos = availableCondos.filter((c) => {
+                if (!q) return true;
+                return String(c.name || '').toLowerCase().includes(q) || String(c.partner || '').toLowerCase().includes(q);
+              });
+              const scope = currentAiDraft.scope === 'all' ? 'all' : 'selected';
+              return (
+                <div className="voip-ai-condo-box">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <strong style={{ fontSize: '0.78rem', color: 'var(--text)' }}>Condomínios atendidos pela IA</strong>
+                    <span className={`voip-pill ${scope === 'all' || selectedIds.length === 0 ? 'voip-pill-warn' : 'voip-pill-ok'}`}>
+                      {scope === 'all' ? 'Todos' : `${selectedIds.length} selecionado(s)`}
+                    </span>
+                  </div>
+                  <div className="voip-ai-scope-grid">
+                    <button
+                      type="button"
+                      className={`voip-ai-scope-btn ${scope === 'selected' ? 'is-active' : ''}`}
+                      onClick={() => setAiDraft({ ...currentAiDraft, scope: 'selected' })}
+                    >
+                      Apenas selecionados<br />
+                      <span style={{ fontSize: '0.68rem', fontWeight: 400, opacity: 0.85 }}>Recomendado (piloto)</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`voip-ai-scope-btn ${scope === 'all' ? 'is-warn' : ''}`}
+                      onClick={() => setAiDraft({ ...currentAiDraft, scope: 'all' })}
+                    >
+                      Todos os condomínios<br />
+                      <span style={{ fontSize: '0.68rem', fontWeight: 400, opacity: 0.85 }}>Modo global</span>
+                    </button>
+                  </div>
+                  {scope === 'selected' ? (
+                    <>
+                      <div style={{ display: 'flex', gap: '0.4rem' }}>
+                        <input
+                          type="text"
+                          className="voip-input"
+                          placeholder="Buscar condomínio ou parceiro..."
+                          value={aiCondoSearch}
+                          onChange={(e) => setAiCondoSearch(e.target.value)}
+                          style={{ flex: 1, fontSize: '0.74rem', padding: '0.35rem 0.55rem' }}
+                        />
+                        <button
+                          type="button"
+                          className="secondary-btn"
+                          style={{ fontSize: '0.72rem', padding: '0.32rem 0.55rem' }}
+                          onClick={() => setAiDraft({ ...currentAiDraft, allowedCondoIds: [] })}
+                        >
+                          Limpar
+                        </button>
+                      </div>
+                      {selectedIds.length === 0 && (
+                        <div className="voip-ai-warn-box">
+                          <strong>Nenhum condomínio selecionado</strong> — a IA não atenderá nenhuma chamada automaticamente até você marcar pelo menos 1.
+                        </div>
+                      )}
+                      <div className="voip-ai-condo-list">
+                        {filteredCondos.length === 0 ? (
+                          <div style={{ padding: '0.6rem', fontSize: '0.72rem', color: 'var(--muted)', textAlign: 'center' }}>
+                            Nenhum condomínio encontrado.
+                          </div>
+                        ) : filteredCondos.map((c) => {
+                          const cid = Number(c.id);
+                          const isChecked = selectedIds.includes(cid);
+                          return (
+                            <label key={cid} className="voip-ai-condo-item">
+                              <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={(e) => {
+                                    const nextIds = e.target.checked
+                                      ? Array.from(new Set([...selectedIds, cid]))
+                                      : selectedIds.filter((id) => id !== cid);
+                                    setAiDraft({ ...currentAiDraft, scope: 'selected', allowedCondoIds: nextIds });
+                                  }}
+                                />
+                                <span style={{ minWidth: 0 }}>
+                                  <strong style={{ display: 'block', color: 'var(--text)', fontSize: '0.75rem' }}>{c.name}</strong>
+                                  {c.partner && <span style={{ fontSize: '0.68rem', color: 'var(--muted)' }}>{c.partner}</span>}
+                                </span>
+                              </span>
+                              <span style={{ fontFamily: 'monospace', fontSize: '0.68rem', color: isChecked ? '#34d399' : 'var(--muted)' }}>
+                                {isChecked ? 'IA ON' : 'Manual'}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="voip-ai-warn-box">
+                      <strong>Modo global ativo</strong> — todos os condomínios cadastrados (e ramais não vinculados) poderão ser atendidos pela IA.
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             <div className="form-group" style={{ marginBottom: 0 }}>
-              <label>Frase da IA (PT-BR)</label>
+              <label>Frase de saudação da IA (PT-BR — use {'{condominio}'} se quiser)</label>
               <textarea
                 rows={3}
                 className="voip-input"
@@ -2150,14 +2428,113 @@ export default function VoipCenter({
                   Áudio em cache: <strong>{voipState.aiVoiceName}</strong>
                 </div>
               )}
-              {voipState?.aiVoiceFallback && currentAiDraft.audioSource === 'neural' && (
+              {voipState?.aiVoiceFallback && currentAiDraft.audioSource !== 'custom_wav' && (
                 <div style={{
                   marginTop: 6, padding: '0.5rem 0.7rem', borderRadius: 9,
                   background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.4)',
                   fontSize: '0.72rem', color: '#fecaca', lineHeight: 1.4,
                 }}>
-                  <strong>Voz PT-BR do Windows não detectada neste PC</strong> — usando tom de espera (chime). Para voz falada, instale o pacote de voz PT-BR do Windows ou envie um arquivo <strong>.WAV</strong> pronto abaixo.
+                  <strong>Voz PT-BR indisponível neste momento</strong> — usando tom de espera (chime). Verifique a internet para Voz Neural ou envie um arquivo <strong>.WAV</strong> pronto abaixo.
                 </div>
+              )}
+            </div>
+
+            {/* Bloco: IA Conversacional (Escuta + Chat via Groq Grátis) */}
+            <div className="voip-ai-condo-box">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <strong style={{ fontSize: '0.78rem', color: 'var(--text)' }}>IA Conversacional (Escuta + Chat)</strong>
+                <span className={`voip-pill ${aiConfig.hasGroqApiKey ? 'voip-pill-ok' : ''}`}>
+                  {aiConfig.hasGroqApiKey ? `Groq: ${aiConfig.groqApiKeyMask}` : 'Sem chave Groq'}
+                </span>
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.76rem', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(currentAiDraft.conversationalEnabled)}
+                  onChange={(e) => setAiDraft({ ...currentAiDraft, conversationalEnabled: e.target.checked })}
+                />
+                <span>Ativar IA Conversacional (ouve o visitante após a saudação e mostra o resumo no Chat)</span>
+              </label>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label style={{ fontSize: '0.72rem' }}>
+                  Chave API Groq gratuita (console.groq.com)
+                </label>
+                <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                  <input
+                    type="password"
+                    className="voip-input"
+                    placeholder={aiConfig.hasGroqApiKey ? 'Deixe em branco para manter a chave salva' : 'gsk_...'}
+                    value={aiGroqKeyInput}
+                    onChange={(e) => setAiGroqKeyInput(e.target.value)}
+                    style={{ flex: 1, minWidth: 160, fontSize: '0.74rem', padding: '0.35rem 0.55rem' }}
+                  />
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    disabled={testingGroq}
+                    style={{ fontSize: '0.72rem', padding: '0.32rem 0.6rem' }}
+                    onClick={handleTestGroqKey}
+                  >
+                    {testingGroq ? 'Testando...' : 'Testar Groq'}
+                  </button>
+                  {aiConfig.hasGroqApiKey && (
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      style={{ fontSize: '0.72rem', padding: '0.32rem 0.55rem', color: '#fca5a5' }}
+                      onClick={handleClearGroqKey}
+                    >
+                      Remover
+                    </button>
+                  )}
+                </div>
+                {groqTestResult && (
+                  <div style={{ fontSize: '0.7rem', marginTop: 4, color: groqTestResult.ok ? '#34d399' : '#fca5a5' }}>
+                    {groqTestResult.ok
+                      ? `OK! Whisper: ${groqTestResult.hasWhisper ? '✓' : '—'} • Llama: ${groqTestResult.hasLlama ? '✓' : '—'}`
+                      : `Erro: ${groqTestResult.error}`}
+                  </div>
+                )}
+              </div>
+              {currentAiDraft.conversationalEnabled && (
+                <>
+                  <div className="form-grid-2">
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem' }}>
+                        <span>Tempo máx. escuta</span>
+                        <strong style={{ fontFamily: 'monospace' }}>{currentAiDraft.listenMaxSec || 12}s</strong>
+                      </label>
+                      <input
+                        type="range" min={6} max={20} step={1}
+                        value={currentAiDraft.listenMaxSec || 12}
+                        onChange={(e) => setAiDraft({ ...currentAiDraft, listenMaxSec: Number(e.target.value) })}
+                        style={{ width: '100%', accentColor: 'var(--primary)', cursor: 'pointer' }}
+                      />
+                    </div>
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem' }}>
+                        <span>Silêncio p/ encerrar fala</span>
+                        <strong style={{ fontFamily: 'monospace' }}>{((currentAiDraft.silenceTimeoutMs || 1800) / 1000).toFixed(1)}s</strong>
+                      </label>
+                      <input
+                        type="range" min={1000} max={4000} step={200}
+                        value={currentAiDraft.silenceTimeoutMs || 1800}
+                        onChange={(e) => setAiDraft({ ...currentAiDraft, silenceTimeoutMs: Number(e.target.value) })}
+                        style={{ width: '100%', accentColor: 'var(--primary)', cursor: 'pointer' }}
+                      />
+                    </div>
+                  </div>
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label style={{ fontSize: '0.72rem' }}>Frase de confirmação (fallback se o LLM não gerar)</label>
+                    <input
+                      type="text"
+                      className="voip-input"
+                      maxLength={300}
+                      value={currentAiDraft.ackText || DEFAULT_AI_ACK}
+                      onChange={(e) => setAiDraft({ ...currentAiDraft, ackText: e.target.value })}
+                    />
+                  </div>
+                </>
               )}
             </div>
 

@@ -17,6 +17,7 @@
     "express-rate-limit": "^8.5.2",
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.3",
+    "mpg123-decoder": "^1.0.3",
     "pdfkit": "^0.21.0",
     "pg": "^8.20.0",
     "pg-mem": "^3.0.14",

@@ -5,6 +5,7 @@ const { authRequired, verifyJwtUser } = require("../middleware/auth");
 const { encryptSecret } = require("../services/secrets");
 const { isLicenseActive, hasFeature } = require("../services/license");
 const { voipEngine } = require("../services/voipEngine");
+const { testGroqApiKey } = require("../services/voipAiAgent");
 const { getAppSettings } = require("../services/appSettings");
 const { generateVoipReportPdf } = require("../services/pdfReport");
 const { logAudit } = require("../services/audit");
@@ -290,6 +291,20 @@ router.get("/ai-config/preview", authRequired("operator"), async (_req, res) => 
   } catch (err) {
     console.error("[VoIP] GET /ai-config/preview erro:", err.message);
     res.status(500).json({ error: safeErrorMessage(err, "Erro ao gerar prévia de áudio.") });
+  }
+});
+
+router.post("/ai-config/test-groq", authRequired("operator"), async (req, res) => {
+  try {
+    const rawKey = String(req.body?.apiKey || "").trim();
+    const keyToTest = rawKey || voipEngine.aiGroqApiKey;
+    if (!keyToTest) {
+      return res.status(400).json({ ok: false, error: "Informe ou salve uma chave API Groq primeiro." });
+    }
+    const result = await testGroqApiKey(keyToTest);
+    return res.json(result);
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: safeErrorMessage(err, "Erro ao testar chave Groq.") });
   }
 });
 
