@@ -238,7 +238,8 @@ router.post("/:id/open-door", authRequired("operator"), featureRequired("rtsp_po
       return res.status(400).json({ error: "Abertura de porta disponível apenas para faciais e controladoras." });
     }
     const doorNum = Math.min(8, Math.max(1, Number(req.body?.door) || 1));
-    const secBoxId = Number(req.body?.secBoxId) || 0;
+    const rawSecBoxId = req.body?.secBoxId != null ? String(req.body.secBoxId).trim() : "";
+    const secBoxId = /^[1-9]\d*$/.test(rawSecBoxId) ? rawSecBoxId : "";
     const result = await openDeviceDoor(d, doorNum, { secBoxId });
     if (!result.success) {
       return res.status(502).json({ error: result.error || "Não foi possível acionar a porta" });

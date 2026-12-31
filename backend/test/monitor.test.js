@@ -303,7 +303,7 @@ function createMockControlIdServer(handler) {
   });
 }
 
-test("openDeviceDoor detecta SecBox externa e envia action=sec_box (e suporta 2ª SecBox)", async () => {
+test("openDeviceDoor usa doors_state.fcgi preservando ID 64-bit e faz cache", async () => {
   const calls = [];
   const { server, port } = await createMockControlIdServer((req, res, body) => {
     calls.push({ url: req.url, body });
@@ -312,13 +312,9 @@ test("openDeviceDoor detecta SecBox externa e envia action=sec_box (e suporta 2�
       res.end(JSON.stringify({ session: "sess-secbox-1" }));
       return;
     }
-    if (req.url.startsWith("/load_objects.fcgi")) {
-      res.end(JSON.stringify({
-        sec_boxes: [
-          { id: 65793, name: "SecBox Social" },
-          { id: 65794, name: "SecBox Veicular" },
-        ],
-      }));
+    if (req.url.startsWith("/doors_state.fcgi")) {
+      // Raw JSON para preservar todos os dígitos do ID 64-bit sem arredondamento do JS
+      res.end('{"sec_boxes":[{"id":122641794705017745,"open":false},{"id":65793,"open":false}]}');
       return;
     }
     if (req.url.startsWith("/execute_actions.fcgi")) {
@@ -336,29 +332,116 @@ test("openDeviceDoor detecta SecBox externa e envia action=sec_box (e suporta 2�
     const r1 = await openDeviceDoor(dev, 1);
     assert.equal(r1.success, true);
     assert.equal(r1.method, "sec_box");
-    assert.equal(r1.targetId, 65793);
-    assert.equal(r1.targetName, "SecBox Social");
+    assert.equal(r1.targetId, "122641794705017745");
+    assert.equal(r1.targetName, "SecBox #122641794705017745");
     const exec1 = calls.find((c) => c.url.startsWith("/execute_actions.fcgi"));
-    assert.deepEqual(exec1.body, { actions: [{ action: "sec_box", parameters: "id=65793, reason=3" }] });
+    assert.deepEqual(exec1.body, { actions: [{ action: "sec_box", parameters: "id=122641794705017745, reason=3" }] });
 
-    // 2ª chamada usa cache de sec_boxes (não chama load_objects de novo) e door=2 aciona 65794
-    const loadCountBefore = calls.filter((c) => c.url.startsWith("/load_objects.fcgi")).length;
+    // 2ª chamada usa cache de doors_state.fcgi (não chama de novo) e door=2 aciona 65793
+    const stateCountBefore = calls.filter((c) => c.url.startsWith("/doors_state.fcgi")).length;
     const r2 = await openDeviceDoor(dev, 2);
-    const loadCountAfter = calls.filter((c) => c.url.startsWith("/load_objects.fcgi")).length;
-    assert.equal(loadCountAfter, loadCountBefore);
+    const stateCountAfter = calls.filter((c) => c.url.startsWith("/doors_state.fcgi")).length;
+    assert.equal(stateCountAfter, stateCountBefore);
     assert.equal(r2.success, true);
     assert.equal(r2.method, "sec_box");
-    assert.equal(r2.targetId, 65794);
-    assert.equal(r2.targetName, "SecBox Veicular");
+    assert.equal(r2.targetId, 65793);
+    assert.equal(r2.targetName, "SecBox #65793");
     const execCalls = calls.filter((c) => c.url.startsWith("/execute_actions.fcgi"));
-    assert.deepEqual(execCalls[1].body, { actions: [{ action: "sec_box", parameters: "id=65794, reason=3" }] });
+    assert.deepEqual(execCalls[1].body, { actions: [{ action: "sec_box", parameters: "id=65793, reason=3" }] });
   } finally {
     clearDeviceSession(950);
     server.close();
   }
 });
 
-test("openDeviceDoor cai para action=door quando load_objects não retorna sec_boxes ou retorna 400", async () => {
+test("openDeviceDoor faz fallback para load_objects.fcgi com object=sec_boxs quando doors_state retorna 404", async () => {
+  const calls = [];
+  const { server, port } = await createMockControlIdServer((req, res, body) => {
+    calls.push({ url: req.url, body });
+    res.setHeader("Content-Type", "application/json");
+    if (req.url.startsWith("/login.fcgi")) {
+      res.end(JSON.stringify({ session: "sess-secboxs-1" }));
+      return;
+    }
+    if (req.url.startsWith("/doors_state.fcgi")) {
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: "not found" }));
+      return;
+    }
+    if (req.url.startsWith("/load_objects.fcgi")) {
+      res.end(JSON.stringify({
+        sec_boxs: [
+          { id: 65792, name: "Desabilitada", enabled: false },
+          { id: 65793, name: "SecBox Social", enabled: true },
+        ],
+      }));
+      return;
+    }
+    if (req.url.startsWith("/execute_actions.fcgi")) {
+      res.end(JSON.stringify({}));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+
+  try {
+    clearDeviceSession(953);
+    const dev = { id: 953, ip: "127.0.0.1", port: String(port), login: "admin", senha: "123" };
+    const r = await openDeviceDoor(dev, 1);
+    assert.equal(r.success, true);
+    assert.equal(r.method, "sec_box");
+    assert.equal(r.targetId, 65793);
+    assert.equal(r.targetName, "SecBox Social");
+    const loadCall = calls.find((c) => c.url.startsWith("/load_objects.fcgi"));
+    assert.deepEqual(loadCall.body, { object: "sec_boxs" });
+    const execCall = calls.find((c) => c.url.startsWith("/execute_actions.fcgi"));
+    assert.deepEqual(execCall.body, { actions: [{ action: "sec_box", parameters: "id=65793, reason=3" }] });
+  } finally {
+    clearDeviceSession(953);
+    server.close();
+  }
+});
+
+test("openDeviceDoor usa action=door direto quando doors_state retorna doors sem consultar load_objects", async () => {
+  const calls = [];
+  const { server, port } = await createMockControlIdServer((req, res, body) => {
+    calls.push({ url: req.url, body });
+    res.setHeader("Content-Type", "application/json");
+    if (req.url.startsWith("/login.fcgi")) {
+      res.end(JSON.stringify({ session: "sess-doors-only" }));
+      return;
+    }
+    if (req.url.startsWith("/doors_state.fcgi")) {
+      res.end(JSON.stringify({ doors: [{ id: 1, open: false }] }));
+      return;
+    }
+    if (req.url.startsWith("/execute_actions.fcgi")) {
+      res.end(JSON.stringify({}));
+      return;
+    }
+    res.statusCode = 404;
+    res.end("{}");
+  });
+
+  try {
+    clearDeviceSession(954);
+    const dev = { id: 954, ip: "127.0.0.1", port: String(port), login: "admin", senha: "123" };
+    const r = await openDeviceDoor(dev, 1);
+    assert.equal(r.success, true);
+    assert.equal(r.method, "door");
+    assert.equal(r.targetId, 1);
+    assert.equal(r.targetName, "Relé 1");
+    assert.equal(calls.filter((c) => c.url.startsWith("/load_objects.fcgi")).length, 0);
+    const exec = calls.find((c) => c.url.startsWith("/execute_actions.fcgi"));
+    assert.deepEqual(exec.body, { actions: [{ action: "door", parameters: "door=1" }] });
+  } finally {
+    clearDeviceSession(954);
+    server.close();
+  }
+});
+
+test("openDeviceDoor cai para action=door quando doors_state e load_objects retornam 400", async () => {
   const calls = [];
   const { server, port } = await createMockControlIdServer((req, res, body) => {
     calls.push({ url: req.url, body });
@@ -367,7 +450,7 @@ test("openDeviceDoor cai para action=door quando load_objects não retorna sec_b
       res.end(JSON.stringify({ session: "sess-door-1" }));
       return;
     }
-    if (req.url.startsWith("/load_objects.fcgi")) {
+    if (req.url.startsWith("/doors_state.fcgi") || req.url.startsWith("/load_objects.fcgi")) {
       res.statusCode = 400;
       res.end(JSON.stringify({ error: "object not found" }));
       return;
@@ -396,9 +479,9 @@ test("openDeviceDoor cai para action=door quando load_objects não retorna sec_b
   }
 });
 
-test("openDeviceDoor refaz login em 401 durante descoberta de sec_boxes e abre com sucesso", async () => {
+test("openDeviceDoor refaz login em 401 durante doors_state.fcgi e abre com sucesso", async () => {
   let loginCount = 0;
-  let loadAttempts = 0;
+  let stateAttempts = 0;
   const { server, port } = await createMockControlIdServer((req, res) => {
     res.setHeader("Content-Type", "application/json");
     if (req.url.startsWith("/login.fcgi")) {
@@ -406,9 +489,9 @@ test("openDeviceDoor refaz login em 401 durante descoberta de sec_boxes e abre c
       res.end(JSON.stringify({ session: loginCount === 1 ? "sess-old" : "sess-new" }));
       return;
     }
-    if (req.url.startsWith("/load_objects.fcgi")) {
-      loadAttempts++;
-      if (loadAttempts === 1) {
+    if (req.url.startsWith("/doors_state.fcgi")) {
+      stateAttempts++;
+      if (stateAttempts === 1) {
         res.statusCode = 401;
         res.end(JSON.stringify({ error: "expired" }));
         return;

@@ -675,6 +675,42 @@ async function rebootDevice(d) {
   }
 }
 
+function normalizePositiveIdString(value) {
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value) || value <= 0) return null;
+    return String(value);
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (/^[1-9]\d*$/.test(trimmed)) return trimmed;
+  }
+  return null;
+}
+
+function parseControlIdJsonSafe(raw) {
+  if (raw && typeof raw === "object") return raw;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    // Preserva IDs de 64 bits da Control iD (ex.: 122641794705017745) sem arredondamento IEEE-754
+    const safe = trimmed.replace(/"id"\s*:\s*(\d{15,})/g, '"id":"$1"');
+    return JSON.parse(safe);
+  } catch {
+    return null;
+  }
+}
+
+function toTargetId(idStr) {
+  try {
+    const bi = BigInt(idStr);
+    if (bi <= BigInt(Number.MAX_SAFE_INTEGER)) return Number(idStr);
+  } catch {
+    // fallback para string
+  }
+  return idStr;
+}
+
 async function discoverSecBoxes(baseUrl, sess, deviceId) {
   const cacheKey = deviceId != null ? String(deviceId) : null;
   if (cacheKey && secBoxCache.has(cacheKey)) {
@@ -684,20 +720,80 @@ async function discoverSecBoxes(baseUrl, sess, deviceId) {
     }
   }
 
+  // Tier 1: consulta em tempo real via doors_state.fcgi (somente leitura)
+  try {
+    const url = `${baseUrl}/doors_state.fcgi?session=${encodeURIComponent(sess)}`;
+    const res = await axios.post(
+      url,
+      {},
+      {
+        headers: { "Content-Type": "application/json" },
+        timeout: 4000,
+        transformResponse: [(d) => d],
+      }
+    );
+    const data = parseControlIdJsonSafe(res.data);
+    if (Array.isArray(data?.sec_boxes)) {
+      const secBoxes = data.sec_boxes
+        .map((item) => {
+          const id = normalizePositiveIdString(item?.id);
+          if (!id) return null;
+          return {
+            id,
+            name: typeof item?.name === "string" ? item.name.trim() : "",
+          };
+        })
+        .filter(Boolean);
+      if (secBoxes.length > 0) {
+        if (cacheKey) {
+          secBoxCache.set(cacheKey, { secBoxes, fetchedAt: Date.now() });
+        }
+        return secBoxes;
+      }
+    }
+    if (Array.isArray(data?.doors) && data.doors.length > 0) {
+      if (cacheKey) {
+        secBoxCache.set(cacheKey, { secBoxes: [], fetchedAt: Date.now() });
+      }
+      return [];
+    }
+  } catch (err) {
+    const status = err.response?.status;
+    if (status === 401 || status === 403) {
+      throw err;
+    }
+    // Segue para Tier 2 se firmware não suportar doors_state.fcgi
+  }
+
+  // Tier 2: fallback via tabela de objetos sec_boxs (grafia oficial Control iD, sem o "e")
   try {
     const url = `${baseUrl}/load_objects.fcgi?session=${encodeURIComponent(sess)}`;
     const res = await axios.post(
       url,
-      { object: "sec_boxes" },
-      { headers: { "Content-Type": "application/json" }, timeout: 4000 }
+      { object: "sec_boxs" },
+      {
+        headers: { "Content-Type": "application/json" },
+        timeout: 4000,
+        transformResponse: [(d) => d],
+      }
     );
-    const rawList = Array.isArray(res.data?.sec_boxes) ? res.data.sec_boxes : [];
+    const data = parseControlIdJsonSafe(res.data);
+    const rawList = Array.isArray(data?.sec_boxs)
+      ? data.sec_boxs
+      : Array.isArray(data?.sec_boxes)
+        ? data.sec_boxes
+        : [];
     const secBoxes = rawList
-      .map((item) => ({
-        id: Number(item?.id),
-        name: typeof item?.name === "string" ? item.name.trim() : "",
-      }))
-      .filter((item) => Number.isFinite(item.id) && item.id > 0);
+      .filter((item) => item?.enabled !== false)
+      .map((item) => {
+        const id = normalizePositiveIdString(item?.id);
+        if (!id) return null;
+        return {
+          id,
+          name: typeof item?.name === "string" ? item.name.trim() : "",
+        };
+      })
+      .filter(Boolean);
     if (cacheKey) {
       secBoxCache.set(cacheKey, { secBoxes, fetchedAt: Date.now() });
     }
@@ -707,7 +803,7 @@ async function discoverSecBoxes(baseUrl, sess, deviceId) {
     if (status === 401 || status === 403) {
       throw err;
     }
-    // Centralizadoras antigas ou firmwares sem suporte ao objeto sec_boxes caem para action="door"
+    // Centralizadoras antigas ou firmwares sem suporte ao objeto sec_boxs caem para action="door"
     if (cacheKey) {
       secBoxCache.set(cacheKey, { secBoxes: [], fetchedAt: Date.now() });
     }
@@ -718,7 +814,7 @@ async function discoverSecBoxes(baseUrl, sess, deviceId) {
 async function openDeviceDoor(d, door = 1, opts = {}) {
   const baseUrl = buildBaseUrl(d);
   const doorNum = Math.min(8, Math.max(1, Number(door) || 1));
-  const explicitSecBoxId = Number(opts?.secBoxId) || 0;
+  const explicitSecBoxId = normalizePositiveIdString(opts?.secBoxId);
   let session = d.id != null ? sessionCache.get(String(d.id)) : null;
 
   if (!session) {
@@ -731,13 +827,13 @@ async function openDeviceDoor(d, door = 1, opts = {}) {
 
   const doOpen = async (sess) => {
     const url = `${baseUrl}/execute_actions.fcgi?session=${encodeURIComponent(sess)}`;
-    if (explicitSecBoxId > 0) {
+    if (explicitSecBoxId) {
       await axios.post(
         url,
         { actions: [{ action: "sec_box", parameters: `id=${explicitSecBoxId}, reason=3` }] },
         { headers: { "Content-Type": "application/json" }, timeout: 5000 }
       );
-      return { method: "sec_box", targetId: explicitSecBoxId, targetName: `SecBox #${explicitSecBoxId}` };
+      return { method: "sec_box", targetId: toTargetId(explicitSecBoxId), targetName: `SecBox #${explicitSecBoxId}` };
     }
 
     const secBoxes = await discoverSecBoxes(baseUrl, sess, d.id);
@@ -748,7 +844,7 @@ async function openDeviceDoor(d, door = 1, opts = {}) {
         { actions: [{ action: "sec_box", parameters: `id=${box.id}, reason=3` }] },
         { headers: { "Content-Type": "application/json" }, timeout: 5000 }
       );
-      return { method: "sec_box", targetId: box.id, targetName: box.name || `SecBox #${box.id}` };
+      return { method: "sec_box", targetId: toTargetId(box.id), targetName: box.name || `SecBox #${box.id}` };
     }
 
     await axios.post(
