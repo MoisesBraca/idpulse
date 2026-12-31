@@ -71,6 +71,18 @@ function parseCondoBody(body) {
   };
 }
 
+router.get("/", authRequired("viewer"), async (_req, res) => {
+  try {
+    const result = await db.query(
+      "SELECT id, name, city, partner FROM condos ORDER BY name ASC"
+    );
+    res.json({ condos: result.rows || [] });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Erro ao listar condomínios" });
+  }
+});
+
 router.post("/", authRequired("admin"), async (req, res) => {
   const parsed = parseCondoBody(req.body);
   if (parsed.error) return res.status(400).json({ error: parsed.error });

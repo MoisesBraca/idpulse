@@ -20,7 +20,7 @@ const {
 const { processVisitorUtterance, maskApiKey } = require("./voipAiAgent");
 
 const DEFAULT_AI_GREETING =
-  "Olá! Todos os nossos operadores estão em atendimento no momento. Aguarde só um minutinho que você já será atendido.";
+  "Olá! Portaria remota {condominio}. Por favor, diga em poucas palavras e pausadamente o que o senhor deseja, informando bloco e apartamento.";
 
 const DEFAULT_AI_ACK =
   "Entendido! Já passei sua solicitação para o operador. Por favor, aguarde um instante.";
@@ -434,8 +434,8 @@ class VoipEngine extends EventEmitter {
     // Automação: Pré-atendimento IA, Auto-Atender & Diretório Rápido
     this.aiConfig = {
       enabled: false,
-      mode: "busy_delay", // busy_delay | always_delay | busy_instant
-      delaySec: 5,
+      mode: "always_delay", // busy_delay | always_delay | busy_instant
+      delaySec: 8,
       repeatSec: 25,
       scope: "selected", // selected | all
       allowedCondoIds: [],
@@ -449,6 +449,7 @@ class VoipEngine extends EventEmitter {
     };
     this.aiGroqApiKey = "";
     this.aiAckPcm = null;
+    this.aiGreetingCache = new Map();
     this._aiProcessFn = processVisitorUtterance;
     this._aiSynthesizeFn = synthesizeAiSpeechToPcm8k;
     this.autoAnswerEnabled = false;
@@ -546,8 +547,8 @@ class VoipEngine extends EventEmitter {
             const voiceId = EDGE_PT_BR_VOICES[parsed.voiceId] ? parsed.voiceId : "pt-BR-FranciscaNeural";
             this.aiConfig = {
               enabled: Boolean(parsed.enabled),
-              mode: ["busy_delay", "always_delay", "busy_instant"].includes(parsed.mode) ? parsed.mode : "busy_delay",
-              delaySec: Math.min(20, Math.max(2, Number(parsed.delaySec) || 5)),
+              mode: ["busy_delay", "always_delay", "busy_instant"].includes(parsed.mode) ? parsed.mode : "always_delay",
+              delaySec: Math.min(30, Math.max(2, Number(parsed.delaySec) || 8)),
               repeatSec: Math.min(60, Math.max(10, Number(parsed.repeatSec) || 25)),
               scope,
               allowedCondoIds,
@@ -575,7 +576,9 @@ class VoipEngine extends EventEmitter {
         }
       } else if (this.aiConfig.enabled && this.aiConfig.audioSource !== "custom_wav") {
         // Pré-gera áudio neural (ou local Windows) em segundo plano sem bloquear startup
-        this._aiSynthesizeFn(this.aiConfig.greetingText, {
+        const genericGreeting = String(this.aiConfig.greetingText || DEFAULT_AI_GREETING)
+          .replace(/\{condominio\}/gi, "do condomínio");
+        this._aiSynthesizeFn(genericGreeting, {
           audioSource: this.aiConfig.audioSource,
           voiceId: this.aiConfig.voiceId,
         })
@@ -788,9 +791,22 @@ class VoipEngine extends EventEmitter {
     }
 
     // 2. Pré-Atendimento Automático com IA (respeita trava por condomínio)
-    if (this._isAiAllowedForCall(call)) {
-      const mode = this.aiConfig.mode || "busy_delay";
-      const delayMs = Math.min(20, Math.max(2, Number(this.aiConfig.delaySec) || 5)) * 1000;
+    call.aiSkipReason = null;
+    if (this.aiConfig.enabled) {
+      if (!this._isAiAllowedForCall(call)) {
+        call.aiSkipReason = call.condoId ? "condo_not_selected" : "no_condo_match";
+        console.log(`[VoIP AI] Chamada ${call.callerId} (${call.condoName}) ignorada: ${call.aiSkipReason}`);
+        return;
+      }
+
+      const mode = this.aiConfig.mode || "always_delay";
+      const delayMs = Math.min(30, Math.max(2, Number(this.aiConfig.delaySec) || 8)) * 1000;
+
+      if ((mode === "busy_delay" || mode === "busy_instant") && !isBusy) {
+        call.aiSkipReason = "operator_free";
+        console.log(`[VoIP AI] Chamada ${call.callerId} (${call.condoName}) ignorada: operator_free (modo ${mode})`);
+        return;
+      }
 
       if (mode === "busy_instant" && isBusy) {
         call.aiScheduledAtMs = Date.now() + 300;
@@ -1873,13 +1889,47 @@ class VoipEngine extends EventEmitter {
       call._answering = false;
     }
 
+    const renderedGreeting = String(this.aiConfig.greetingText || DEFAULT_AI_GREETING)
+      .replace(/\{condominio\}/gi, call.condoName || "do condomínio")
+      .trim();
+
+    let dynamicGreetingPcm = null;
+    if (
+      this.aiConfig.audioSource !== "custom_wav" &&
+      /\{condominio\}/i.test(this.aiConfig.greetingText || "") &&
+      renderedGreeting
+    ) {
+      if (this.aiGreetingCache.has(renderedGreeting)) {
+        dynamicGreetingPcm = this.aiGreetingCache.get(renderedGreeting);
+      } else {
+        try {
+          const raceTimeout = new Promise((resolve) => setTimeout(() => resolve(null), 2500));
+          const synthResult = await Promise.race([
+            this._aiSynthesizeFn(renderedGreeting, {
+              audioSource: this.aiConfig.audioSource,
+              voiceId: this.aiConfig.voiceId,
+            }),
+            raceTimeout,
+          ]);
+          if (synthResult?.pcm) {
+            dynamicGreetingPcm = synthResult.pcm;
+            if (this.aiGreetingCache.size >= 30) {
+              const firstKey = this.aiGreetingCache.keys().next().value;
+              this.aiGreetingCache.delete(firstKey);
+            }
+            this.aiGreetingCache.set(renderedGreeting, dynamicGreetingPcm);
+          }
+        } catch {
+          dynamicGreetingPcm = null;
+        }
+      }
+    }
+
     call.state = "ai_held";
     call.handledByAi = true;
     call.aiStartMs = Date.now();
     call.aiPhase = "speaking";
-    const renderedGreeting = String(this.aiConfig.greetingText || DEFAULT_AI_GREETING)
-      .replace(/\{condominio\}/gi, call.condoName || "portaria")
-      .trim();
+    call.aiSkipReason = null;
     call.aiChat = [{ role: "ai", text: renderedGreeting, at: Date.now() }];
     call.aiSummary = null;
     call.aiCaptureChunks = [];
@@ -1895,7 +1945,7 @@ class VoipEngine extends EventEmitter {
       this.aiConfig.conversationalEnabled &&
       (this.aiGroqApiKey || this._aiProcessFn !== processVisitorUtterance)
     );
-    const greetPcm = this.aiGreetingPcm || generateComfortChimePcm8k();
+    const greetPcm = dynamicGreetingPcm || this.aiGreetingPcm || generateComfortChimePcm8k();
     const convGreetingFrames = useConv
       ? [
           ...pcm16BufferToG711Frames(greetPcm, call.payloadType, pcm16ToG711),
@@ -2233,7 +2283,7 @@ class VoipEngine extends EventEmitter {
     const next = {
       enabled: partial.enabled !== undefined ? Boolean(partial.enabled) : this.aiConfig.enabled,
       mode: ["busy_delay", "always_delay", "busy_instant"].includes(partial.mode) ? partial.mode : this.aiConfig.mode,
-      delaySec: partial.delaySec !== undefined ? Math.min(20, Math.max(2, Number(partial.delaySec) || 5)) : this.aiConfig.delaySec,
+      delaySec: partial.delaySec !== undefined ? Math.min(30, Math.max(2, Number(partial.delaySec) || 8)) : this.aiConfig.delaySec,
       repeatSec: partial.repeatSec !== undefined ? Math.min(60, Math.max(10, Number(partial.repeatSec) || 25)) : this.aiConfig.repeatSec,
       scope: nextScope,
       allowedCondoIds: nextAllowed,
@@ -2268,11 +2318,16 @@ class VoipEngine extends EventEmitter {
     await this._upsertSetting("voip_ai_config", JSON.stringify(next));
 
     // Re-gera áudio TTS se estiver em modo neural/windows e texto/origem/voz mudou ou não há cache ainda
+    if (next.greetingText !== prevGreeting || next.audioSource !== prevSource || next.voiceId !== prevVoice) {
+      this.aiGreetingCache.clear();
+    }
     if (
       next.audioSource !== "custom_wav" &&
       (!this.aiGreetingPcm || next.greetingText !== prevGreeting || next.audioSource !== prevSource || next.voiceId !== prevVoice)
     ) {
-      const tts = await this._aiSynthesizeFn(next.greetingText, {
+      const genericGreeting = String(next.greetingText || DEFAULT_AI_GREETING)
+        .replace(/\{condominio\}/gi, "do condomínio");
+      const tts = await this._aiSynthesizeFn(genericGreeting, {
         audioSource: next.audioSource,
         voiceId: next.voiceId,
       });
@@ -2309,6 +2364,7 @@ class VoipEngine extends EventEmitter {
     this.aiVoiceName = "Áudio .WAV personalizado";
     this.aiVoiceFallback = false;
     this.aiConfig = { ...this.aiConfig, audioSource: "custom_wav" };
+    this.aiGreetingCache.clear();
     this.aiLoopCache.clear();
     await this._upsertSetting("voip_ai_custom_wav_b64", wavBuf.toString("base64"));
     await this._upsertSetting("voip_ai_config", JSON.stringify(this.aiConfig));
@@ -2319,7 +2375,9 @@ class VoipEngine extends EventEmitter {
   async getAiPreviewWav() {
     if (!this.aiGreetingPcm) {
       if (this.aiConfig.audioSource !== "custom_wav") {
-        const tts = await this._aiSynthesizeFn(this.aiConfig.greetingText, {
+        const genericGreeting = String(this.aiConfig.greetingText || DEFAULT_AI_GREETING)
+          .replace(/\{condominio\}/gi, "do condomínio");
+        const tts = await this._aiSynthesizeFn(genericGreeting, {
           audioSource: this.aiConfig.audioSource,
           voiceId: this.aiConfig.voiceId,
         });
@@ -2859,6 +2917,7 @@ class VoipEngine extends EventEmitter {
       aiStartMs: c.aiStartMs || null,
       aiPhase: c.aiPhase || null,
       aiScheduledAtMs: c.aiScheduledAtMs || null,
+      aiSkipReason: c.aiSkipReason || null,
       aiChat: Array.isArray(c.aiChat) ? c.aiChat : [],
       aiSummary: c.aiSummary || null,
       rtpJitterMs: Number(c.rtpJitterMs) || 0,

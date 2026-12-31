@@ -19,7 +19,7 @@ const DISPOSITIONS = [
 const DISP_LABEL_MAP = Object.fromEntries(DISPOSITIONS.map((d) => [d.id, `${d.icon} ${d.label}`]));
 
 const DEFAULT_AI_GREETING =
-  'Olá! Todos os nossos operadores estão em atendimento no momento. Aguarde só um minutinho que você já será atendido.';
+  'Olá! Portaria remota {condominio}. Por favor, diga em poucas palavras e pausadamente o que o senhor deseja, informando bloco e apartamento.';
 
 const DEFAULT_AI_ACK =
   'Entendido! Já passei sua solicitação para o operador. Por favor, aguarde um instante.';
@@ -180,8 +180,8 @@ export default function VoipCenter({
   const effectiveAccId = selectedAccId || (enabledAccounts[0]?.id ? String(enabledAccounts[0].id) : '');
   const aiConfig = voipState?.aiConfig || {
     enabled: false,
-    mode: 'busy_delay',
-    delaySec: 5,
+    mode: 'always_delay',
+    delaySec: 8,
     repeatSec: 25,
     scope: 'selected',
     allowedCondoIds: [],
@@ -202,7 +202,7 @@ export default function VoipCenter({
   const currentDirDraft = dirDraft || quickDirectory;
 
   useEffect(() => {
-    if (condos.length > 0) return;
+    if (condos.length > 0 || localCondos.length > 0) return;
     let cancelled = false;
     api.get('/condos')
       .then(({ data }) => {
@@ -211,7 +211,7 @@ export default function VoipCenter({
       })
       .catch(() => {});
     return () => { cancelled = true; };
-  }, [condos.length]);
+  }, [condos.length, localCondos.length, subTab]);
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 1000);
@@ -1717,9 +1717,19 @@ export default function VoipCenter({
                         <div style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>
                           {c.deviceName} • Ramal <strong>{c.callerId}</strong>
                         </div>
-                        {aiLeft !== null && (
+                        {aiLeft !== null ? (
                           <div style={{ fontSize: '0.7rem', color: '#c4b5fd', fontWeight: 600 }}>
                             🤖 IA assume automaticamente em {aiLeft}s
+                          </div>
+                        ) : aiConfig.enabled && c.aiSkipReason && (
+                          <div style={{ fontSize: '0.69rem', color: 'var(--muted)' }}>
+                            {c.aiSkipReason === 'condo_not_selected'
+                              ? 'ℹ️ IA desativada p/ este condomínio'
+                              : c.aiSkipReason === 'no_condo_match'
+                                ? 'ℹ️ IA ignorou (ramal sem condomínio vinculado)'
+                                : c.aiSkipReason === 'operator_free'
+                                  ? 'ℹ️ IA em modo "só quando ocupado"'
+                                  : ''}
                           </div>
                         )}
                         <div style={{ display: 'flex', gap: '0.45rem', marginTop: '0.2rem' }}>
@@ -2254,10 +2264,15 @@ export default function VoipCenter({
                   value={currentAiDraft.mode}
                   onChange={(e) => setAiDraft({ ...currentAiDraft, mode: e.target.value })}
                 >
+                  <option value="always_delay">Sempre após X segundos tocando (Recomendado)</option>
                   <option value="busy_delay">Quando operador ocupado (após X seg)</option>
-                  <option value="always_delay">Sempre após X segundos tocando</option>
                   <option value="busy_instant">Imediatamente quando ocupado</option>
                 </select>
+                {(currentAiDraft.mode === 'busy_delay' || currentAiDraft.mode === 'busy_instant') && (
+                  <div style={{ fontSize: '0.69rem', color: '#fde68a', marginTop: 4, lineHeight: 1.35 }}>
+                    Neste modo a IA só atende se você já estiver em outra ligação. Para atender após 8s mesmo livre, use <strong>Sempre após X segundos tocando</strong>.
+                  </div>
+                )}
               </div>
               <div className="form-group" style={{ marginBottom: 0 }}>
                 <label>Origem do Áudio</label>
@@ -2291,7 +2306,7 @@ export default function VoipCenter({
                   <strong style={{ fontFamily: 'monospace' }}>{currentAiDraft.delaySec}s</strong>
                 </label>
                 <input
-                  type="range" min={2} max={20} step={1}
+                  type="range" min={2} max={30} step={1}
                   value={currentAiDraft.delaySec}
                   onChange={(e) => setAiDraft({ ...currentAiDraft, delaySec: Number(e.target.value) })}
                   style={{ width: '100%', accentColor: 'var(--primary)', cursor: 'pointer' }}
@@ -2415,7 +2430,17 @@ export default function VoipCenter({
             })()}
 
             <div className="form-group" style={{ marginBottom: 0 }}>
-              <label>Frase de saudação da IA (PT-BR — use {'{condominio}'} se quiser)</label>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>
+                <label style={{ marginBottom: 0 }}>Frase de saudação da IA (PT-BR — use {'{condominio}'} se quiser)</label>
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  style={{ fontSize: '0.68rem', padding: '0.2rem 0.5rem' }}
+                  onClick={() => setAiDraft({ ...currentAiDraft, greetingText: DEFAULT_AI_GREETING })}
+                >
+                  Usar frase p/ conversação
+                </button>
+              </div>
               <textarea
                 rows={3}
                 className="voip-input"

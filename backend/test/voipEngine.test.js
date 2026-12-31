@@ -1107,6 +1107,48 @@ test("VoipEngine: trava de IA por condomínio (selected vs all) bloqueia não se
   assert.equal(engine._isAiAllowedForCall({ condoId: 5 }), false);
 });
 
+test("VoipEngine: padrao always_delay 8s agenda IA com operador livre e expoe aiSkipReason", () => {
+  const engine = new VoipEngine();
+  assert.equal(engine.aiConfig.mode, "always_delay");
+  assert.equal(engine.aiConfig.delaySec, 8);
+
+  engine.operatorStatus = "available";
+  engine.activeCallId = null;
+  engine.aiConfig = {
+    ...engine.aiConfig,
+    enabled: true,
+    scope: "selected",
+    allowedCondoIds: [5],
+  };
+
+  // 1. Condomínio selecionado + operador livre -> agenda IA em 8s
+  const c1 = { callId: "c1", state: "ringing", callerId: "111", condoId: 5, condoName: "Fox", aiTriggerTimer: null };
+  engine._scheduleInboundAutomation(c1);
+  assert.ok(c1.aiTriggerTimer, "deve agendar timer da IA mesmo com operador livre no modo always_delay");
+  assert.equal(c1.aiSkipReason, null);
+  assert.ok(c1.aiScheduledAtMs > Date.now() + 6500 && c1.aiScheduledAtMs <= Date.now() + 8500);
+  clearTimeout(c1.aiTriggerTimer);
+
+  // 2. Condomínio fora da lista -> aiSkipReason condo_not_selected
+  const c2 = { callId: "c2", state: "ringing", callerId: "222", condoId: 9, condoName: "Outro", aiTriggerTimer: null };
+  engine._scheduleInboundAutomation(c2);
+  assert.equal(c2.aiTriggerTimer, null);
+  assert.equal(c2.aiSkipReason, "condo_not_selected");
+
+  // 3. Ramal sem condomínio -> aiSkipReason no_condo_match
+  const c3 = { callId: "c3", state: "ringing", callerId: "333", condoId: null, condoName: "Ramal 333", aiTriggerTimer: null };
+  engine._scheduleInboundAutomation(c3);
+  assert.equal(c3.aiTriggerTimer, null);
+  assert.equal(c3.aiSkipReason, "no_condo_match");
+
+  // 4. Modo busy_delay com operador livre -> aiSkipReason operator_free
+  engine.aiConfig.mode = "busy_delay";
+  const c4 = { callId: "c4", state: "ringing", callerId: "111", condoId: 5, condoName: "Fox", aiTriggerTimer: null };
+  engine._scheduleInboundAutomation(c4);
+  assert.equal(c4.aiTriggerTimer, null);
+  assert.equal(c4.aiSkipReason, "operator_free");
+});
+
 test("VoipEngine: IA conversacional ouve visitante via RTP VAD, gera chat/resumo e preserva ao assumir", async () => {
   const pabx = dgram.createSocket("udp4");
   const rtpListener = dgram.createSocket("udp4");
