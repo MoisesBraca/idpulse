@@ -61,8 +61,17 @@ export default function VoipTab({ connectionState }) {
   const accounts = Array.isArray(stateData?.accounts) ? stateData.accounts : [];
   const logs = Array.isArray(historyData?.logs) ? historyData.logs : [];
   const metrics = historyData?.metrics || {};
-  const activeCount = stateData?.activeCall ? 1 : 0;
-  const ringingCount = Array.isArray(stateData?.ringingQueue) ? stateData.ringingQueue.length : 0;
+  const calls = Array.isArray(stateData?.calls) ? stateData.calls : [];
+  const activeCall = calls.find((c) => c.callId === stateData?.activeCallId) || null;
+  const ringingCalls = calls.filter((c) => c.state === "ringing");
+  const aiHeldCalls = calls.filter((c) => c.state === "ai_held");
+  const activeCount = activeCall ? 1 : 0;
+  const ringingCount = ringingCalls.length;
+  const liveCalls = [
+    ...(activeCall ? [{ ...activeCall, _liveLabel: "Ativa", _liveCls: "badge-success" }] : []),
+    ...aiHeldCalls.map((c) => ({ ...c, _liveLabel: c.aiPhase === "listening" ? "IA ouvindo" : c.aiPhase === "processing" ? "IA analisando" : "Retida IA", _liveCls: "badge-primary" })),
+    ...ringingCalls.map((c) => ({ ...c, _liveLabel: "Tocando", _liveCls: "badge-warning" })),
+  ];
 
   return (
     <div className="screen-scroll">
@@ -120,6 +129,43 @@ export default function VoipTab({ connectionState }) {
             )}
           </div>
 
+          {/* Chamadas em Andamento / Retidas IA */}
+          {liveCalls.length > 0 && (
+            <div className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <span className="card-title">Em Andamento agora</span>
+                <span className="badge badge-primary">{liveCalls.length}</span>
+              </div>
+              {liveCalls.map((c) => (
+                <div key={c.callId} className="stat-mini" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <span className="truncate" style={{ fontSize: 13, fontWeight: 600 }}>
+                      {c.condoName || c.callerId || "Chamada"}
+                    </span>
+                    <span className={`badge ${c._liveCls}`}>{c._liveLabel}</span>
+                  </div>
+                  <div className="muted" style={{ fontSize: 11.5 }}>
+                    {c.deviceName || "Ramal"} • R.{c.callerId || "—"}
+                  </div>
+                  {c.aiSummary && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                        {c.aiSummary.intent && <span className="badge badge-success">{c.aiSummary.intent}</span>}
+                        {c.aiSummary.bloco && <span className="badge badge-primary">Bl. {c.aiSummary.bloco}</span>}
+                        {c.aiSummary.apto && <span className="badge badge-primary">Ap. {c.aiSummary.apto}</span>}
+                      </div>
+                      {c.aiSummary.transcript && (
+                        <div style={{ fontSize: 12, color: "var(--text)", fontStyle: "italic" }}>
+                          “{c.aiSummary.transcript}”
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* SLA & KPIs do dia */}
           <div className="kpi-grid">
             <div className="kpi-card">
@@ -138,8 +184,8 @@ export default function VoipTab({ connectionState }) {
               </div>
               <div className="kpi-val">{metrics.total ? `${Math.round(metrics.avgWaitSec ?? 0)}s` : "—"}</div>
               <div className="kpi-foot">
-                {activeCount > 0 || ringingCount > 0
-                  ? `${activeCount} ativa • ${ringingCount} tocando`
+                {activeCount > 0 || ringingCount > 0 || aiHeldCalls.length > 0
+                  ? `${activeCount} ativa • ${ringingCount} tocando${aiHeldCalls.length ? ` • ${aiHeldCalls.length} IA` : ""}`
                   : "Fila livre agora"}
               </div>
             </div>
@@ -186,7 +232,12 @@ export default function VoipTab({ connectionState }) {
                     <div key={l.id} className="row-btn" style={{ cursor: "default" }}>
                       <div style={{ minWidth: 0 }}>
                         <div className="truncate" style={{ fontSize: 13, fontWeight: 600 }}>
-                          {l.condo_name || l.remote_name || l.remote_number || "Desconhecido"}
+                          {l.via_ai && (
+                            <span className="badge badge-primary" style={{ marginRight: 6, fontSize: 10, padding: "1px 5px" }}>
+                              IA
+                            </span>
+                          )}
+                          {l.condo_name || l.caller_name || l.caller_id || "Desconhecido"}
                         </div>
                         <div className="muted truncate" style={{ fontSize: 12 }}>
                           {fmtTime(l.ended_at || l.started_at)}
@@ -195,7 +246,7 @@ export default function VoipTab({ connectionState }) {
                         </div>
                       </div>
                       <span className={`badge ${answered ? "badge-success" : "badge-danger"}`}>
-                        {answered ? fmtDur(l.duration_sec) : "Perdida"}
+                        {answered ? fmtDur(l.duration_seconds ?? l.duration_sec) : "Perdida"}
                       </span>
                     </div>
                   );

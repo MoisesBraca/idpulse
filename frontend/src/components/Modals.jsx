@@ -307,6 +307,7 @@ export function DeviceModal({ device, activeCondoId, onClose, onSave }) {
           sip_ramal: device.sip_ramal || '',
           rtsp_url: device.rtsp_url || '',
           rtsp_popup_enabled: Boolean(device.rtsp_popup_enabled),
+          hide_open_door: Boolean(device.hide_open_door),
           suppress_condo_alerts: device.suppress_condo_alerts !== false,
         }
       : {
@@ -320,6 +321,7 @@ export function DeviceModal({ device, activeCondoId, onClose, onSave }) {
           sip_ramal: '',
           rtsp_url: '',
           rtsp_popup_enabled: false,
+          hide_open_door: false,
           suppress_condo_alerts: true,
         }
   );
@@ -375,6 +377,7 @@ export function DeviceModal({ device, activeCondoId, onClose, onSave }) {
       sip_enabled: (isVpn || isNvr || isVoip) ? false : form.sip_enabled,
       rtsp_url: form.type === 'facial' ? (form.rtsp_url || '').trim() : '',
       rtsp_popup_enabled: form.type === 'facial' ? Boolean(form.rtsp_popup_enabled) : false,
+      hide_open_door: (form.type === 'facial' || form.type === 'centralizadora') ? Boolean(form.hide_open_door) : false,
       suppress_condo_alerts: (isVpn || isVoip) ? form.suppress_condo_alerts !== false : false,
       condo_id: form.condo_id || activeCondoId,
     });
@@ -619,6 +622,19 @@ export function DeviceModal({ device, activeCondoId, onClose, onSave }) {
                 <span className="toggle-slider"></span>
                 <span className={`toggle-label ${form.rtsp_popup_enabled ? 'active' : ''}`}>
                   Abrir pop-up com vídeo ao vivo quando esta facial ligar
+                </span>
+              </label>
+            </div>
+            <div className="form-group sip-toggle-container" style={{ marginTop: '0.45rem' }}>
+              <label className="custom-toggle">
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.hide_open_door)}
+                  onChange={handle('hide_open_door')}
+                />
+                <span className="toggle-slider"></span>
+                <span className={`toggle-label ${form.hide_open_door ? 'active' : ''}`}>
+                  Ocultar botão Abrir Porta (equipamento só leitura, ex.: placa veicular KC1)
                 </span>
               </label>
             </div>

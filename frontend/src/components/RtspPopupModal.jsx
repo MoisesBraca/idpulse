@@ -70,7 +70,7 @@ export default function RtspPopupModal({ device, condoName, isAutoCall, token, r
   const [doorState, setDoorState] = useState('idle'); // idle | confirm | opening | opened | error
   const [doorFeedback, setDoorFeedback] = useState('');
 
-  const canOpenDoor = role === 'admin' || role === 'operator';
+  const canOpenDoor = (role === 'admin' || role === 'operator') && !device?.hide_open_door;
 
   const handleDoorClick = async () => {
     if (!canOpenDoor || !device?.id) return;

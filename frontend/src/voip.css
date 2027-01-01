@@ -992,6 +992,32 @@
   line-height: 1.38;
 }
 
+.voip-compact-aisummary {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.48rem 0.58rem;
+  border-radius: 8px;
+  background: rgba(139, 92, 246, 0.12);
+  border: 1px solid rgba(139, 92, 246, 0.38);
+  font-size: 0.72rem;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.voip-unsaved-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0.32rem 0.6rem;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.15);
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  color: #fde68a;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
 /* Semáforo SLA na fila */
 .voip-sla-ok {
   border-color: rgba(16, 185, 129, 0.45);

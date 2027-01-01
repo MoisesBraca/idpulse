@@ -7,7 +7,7 @@ function fmtSec(sec) {
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
-export default function VoipIncomingPopup({ voipState, setVoipState, onOpenVoip, addToast, isVoipView = false }) {
+export default function VoipIncomingPopup({ voipState, setVoipState, onOpenVoip, addToast, isVoipView = false, suppressed = false }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const notifiedIdsRef = useRef(new Set());
   const activeNotifsRef = useRef(new Map());
@@ -24,6 +24,15 @@ export default function VoipIncomingPopup({ voipState, setVoipState, onOpenVoip,
 
   // Dispara notificação nativa do Windows (no canto do relógio) + flash na barra de tarefas para cada nova chamada
   useEffect(() => {
+    if (suppressed) {
+      for (const notif of activeNotifsRef.current.values()) {
+        try { notif.close(); } catch { /* ignora */ }
+      }
+      activeNotifsRef.current.clear();
+      notifiedIdsRef.current.clear();
+      return;
+    }
+
     const currentIds = new Set(ringingCalls.map((c) => c.callId));
     for (const id of Array.from(notifiedIdsRef.current)) {
       if (!currentIds.has(id)) {
@@ -68,7 +77,7 @@ export default function VoipIncomingPopup({ voipState, setVoipState, onOpenVoip,
         }
       }
     });
-  }, [ringingCalls, onOpenVoip]);
+  }, [ringingCalls, onOpenVoip, suppressed]);
 
   useEffect(() => {
     const activeNotifs = activeNotifsRef.current;
@@ -80,7 +89,7 @@ export default function VoipIncomingPopup({ voipState, setVoipState, onOpenVoip,
     };
   }, []);
 
-  if (isVoipView || ringingCalls.length === 0) return null;
+  if (suppressed || isVoipView || ringingCalls.length === 0) return null;
 
   const handleAnswer = async (callId) => {
     try {

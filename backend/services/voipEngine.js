@@ -1354,7 +1354,7 @@ class VoipEngine extends EventEmitter {
     if (now - this.deviceLookupCache.ts > 15000) {
       try {
         const res = await this.db.query(`
-          SELECT d.id, d.name, d.ip, d.sip_ramal, d.status, d.rtsp_url,
+          SELECT d.id, d.name, d.ip, d.sip_ramal, d.status, d.rtsp_url, d.hide_open_door,
                  c.id AS condo_id, c.name AS condo_name, c.partner AS condo_partner,
                  c.voip_instructions, c.voip_contacts_json
           FROM devices d
@@ -1610,6 +1610,7 @@ class VoipEngine extends EventEmitter {
         deviceName: matched?.name || "Interfone / Facial",
         deviceId: matched?.id || null,
         hasRtsp: Boolean(matched?.rtsp_url || matched?.ip),
+        hideOpenDoor: Boolean(matched?.hide_open_door),
         partner: matched?.condo_partner || rt.cfg.partner || rt.cfg.label,
         remoteUri: fromParsed.uri,
         remoteContact: contactParsed.uri || fromParsed.uri,
@@ -2085,6 +2086,20 @@ class VoipEngine extends EventEmitter {
       };
       if (!call.note && call.aiSummary.summary) {
         call.note = `[IA] ${call.aiSummary.summary}`.slice(0, 300);
+      }
+      // Auto-tabulação automática pela IA (operador ainda pode alterar depois)
+      if (!call.disposition) {
+        const intentMap = {
+          entrega: "entrega",
+          visitante: "visitante",
+          prestador: "prestador",
+          morador: "morador",
+          outro: "outro",
+        };
+        const mapped = intentMap[String(call.aiSummary.intent || "").toLowerCase()] || "";
+        if (mapped && ALLOWED_DISPOSITIONS.has(mapped)) {
+          call.disposition = mapped;
+        }
       }
 
       if (call.state !== "ai_held") {
@@ -2908,6 +2923,7 @@ class VoipEngine extends EventEmitter {
       deviceName: c.deviceName,
       deviceId: c.deviceId,
       hasRtsp: c.hasRtsp,
+      hideOpenDoor: Boolean(c.hideOpenDoor),
       partner: c.partner,
       muted: c.muted,
       dtmfHistory: c.dtmfHistory,

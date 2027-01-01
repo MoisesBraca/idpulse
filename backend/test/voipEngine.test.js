@@ -1329,6 +1329,8 @@ test("VoipEngine: IA conversacional ouve visitante via RTP VAD, gera chat/resumo
     const activeSnap = snapActive.calls.find((c) => c.callId === "conv-call-1");
     assert.equal(activeSnap.state, "active");
     assert.equal(activeSnap.aiSummary.apto, "304");
+    assert.equal(activeSnap.disposition, "entrega", "IA deve auto-tabular chamada como entrega");
+    assert.equal(activeSnap.hideOpenDoor, false);
     assert.ok(activeSnap.aiChat.length >= 3);
     assert.equal(snapActive.aiConfig.hasGroqApiKey, false);
   } finally {

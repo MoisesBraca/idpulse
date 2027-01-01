@@ -6,7 +6,6 @@ import {
 } from 'lucide-react';
 
 import './App.css';
-import './custom.css';
 import './voip.css';
 import api from './api/client';
 import useAuth from './hooks/useAuth';
@@ -228,7 +227,7 @@ export default function App() {
   // Pop-up automático de vídeo RTSP quando uma facial com rtsp_popup_enabled entra em chamada SIP (acumula até 3 lado a lado)
   const rtspAllowed = feat.rtsp_popup !== false;
   useEffect(() => {
-    if (isVoipStandalone || viewMode === 'voip' || !rtspAllowed) return;
+    if (isVoipStandalone || viewMode === 'voip' || voipAudio.standaloneActiveElsewhere || !rtspAllowed) return;
     const currentInCall = new Set(devices.filter(d => d.in_call).map(d => d.id));
 
     // Limpa lista de "fechados manualmente" quando a ligação daquela facial termina
@@ -258,7 +257,7 @@ export default function App() {
     }
 
     prevInCallIdsRef.current = currentInCall;
-  }, [isVoipStandalone, viewMode, devices, condos, openVideoPopup, rtspAllowed]);
+  }, [isVoipStandalone, viewMode, voipAudio.standaloneActiveElsewhere, devices, condos, openVideoPopup, rtspAllowed]);
 
   // Auto-fechamento rápido (~1,5s): enquanto houver pop-up aberto por chamada, consulta apenas os 1-3 aparelhos ativos
   const autoPopupIdsKey = videoPopups
@@ -655,7 +654,7 @@ export default function App() {
                 className={`condo-item ${viewMode === 'calls' ? 'active' : ''}`}
                 onClick={() => nav(() => setViewMode('calls'))}
               >
-                <div className="condo-item-inner"><PhoneCall size={14} /> Atendimentos (Picos)</div>
+                <div className="condo-item-inner"><PhoneCall size={14} /> Picos das Faciais</div>
               </li>
             )}
             {hasFeat('agents') && (
@@ -734,7 +733,7 @@ export default function App() {
                 {viewMode === 'users'
                   ? 'Gerenciar Funcionários'
                   : viewMode === 'calls'
-                    ? 'Picos de Atendimento'
+                    ? 'Picos das Faciais'
                     : viewMode === 'agents'
                       ? 'Mesas de Atendimento (TIP 125i)'
                       : activeCondo
@@ -1336,6 +1335,7 @@ export default function App() {
           voipState={voipAudio.voipState}
           setVoipState={voipAudio.setVoipState}
           isVoipView={viewMode === 'voip'}
+          suppressed={Boolean(voipAudio.standaloneActiveElsewhere)}
           onOpenVoip={openVoipStandaloneWindow}
           addToast={addToast}
         />

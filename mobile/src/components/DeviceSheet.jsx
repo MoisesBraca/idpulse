@@ -46,7 +46,7 @@ export default function DeviceSheet({
   if (!device) return null;
 
   const isAdmin = userRole === "admin";
-  const canOpenDoor = (userRole === "operator" || isAdmin) && (device.type === "facial" || device.type === "centralizadora");
+  const canOpenDoor = (userRole === "operator" || isAdmin) && (device.type === "facial" || device.type === "centralizadora") && !device.hide_open_door;
   const canStream = device.type === "facial" || device.type === "centralizadora";
   const streamUrl = canStream
     ? relayMode
@@ -84,12 +84,13 @@ export default function DeviceSheet({
     }
     setDoorLoading(true);
     try {
-      await apiRequest(`/api/devices/${device.id}/open-door`, {
+      const res = await apiRequest(`/api/devices/${device.id}/open-door`, {
         method: "POST",
         body: { reason: "Acionamento via ID Pulse Mobile" },
       });
       setDoorStep(0);
-      showToast(`Porta acionada em ${device.name} (auditado)`, "success");
+      const via = res?.data?.targetName ? ` (${res.data.targetName})` : "";
+      showToast(`Porta acionada em ${device.name}${via}`, "success");
     } catch (err) {
       showToast(err.message || "Não foi possível abrir a porta", "danger");
     } finally {

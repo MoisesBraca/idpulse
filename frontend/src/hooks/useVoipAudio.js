@@ -461,6 +461,8 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
     voipState,
     setVoipState,
     wsConnected,
+    audioOwnedHere,
+    standaloneActiveElsewhere,
     audioDevices,
     micId,
     speakerId,

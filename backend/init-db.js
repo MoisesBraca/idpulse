@@ -106,6 +106,7 @@ async function initDatabase() {
       sip_ramal      VARCHAR(20),
       rtsp_url       VARCHAR(255) DEFAULT '',
       rtsp_popup_enabled BOOLEAN DEFAULT FALSE,
+      hide_open_door BOOLEAN DEFAULT FALSE,
       status         VARCHAR(20) DEFAULT 'checking',
       latency        INTEGER DEFAULT NULL,
       sip_registered        BOOLEAN DEFAULT NULL,
@@ -296,6 +297,7 @@ async function initDatabase() {
         ["offline_since", "DATETIME DEFAULT NULL"],
         ["rtsp_url", "VARCHAR(255) DEFAULT ''"],
         ["rtsp_popup_enabled", "BOOLEAN DEFAULT 0"],
+        ["hide_open_door", "BOOLEAN DEFAULT 0"],
       ]);
       await ensureSqliteColumns("events", [
         ["event_type", "VARCHAR(10) DEFAULT 'HTTP'"],
@@ -346,7 +348,8 @@ async function initDatabase() {
         ADD COLUMN IF NOT EXISTS suppress_condo_alerts BOOLEAN DEFAULT TRUE,
         ADD COLUMN IF NOT EXISTS offline_since TIMESTAMP DEFAULT NULL,
         ADD COLUMN IF NOT EXISTS rtsp_url VARCHAR(255) DEFAULT '',
-        ADD COLUMN IF NOT EXISTS rtsp_popup_enabled BOOLEAN DEFAULT FALSE;
+        ADD COLUMN IF NOT EXISTS rtsp_popup_enabled BOOLEAN DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS hide_open_door BOOLEAN DEFAULT FALSE;
       `);
       await db.query(`
         ALTER TABLE events

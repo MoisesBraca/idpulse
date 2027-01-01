@@ -49,6 +49,7 @@ function validateDeviceInput(body, isCreate) {
     ? body.rtsp_url.trim().slice(0, 255)
     : "";
   const rtsp_popup_enabled = type === "facial" ? Boolean(body.rtsp_popup_enabled) : false;
+  const hide_open_door = (type === "facial" || type === "centralizadora") ? Boolean(body.hide_open_door) : false;
   const suppress_condo_alerts = (isVpn || isVoip) ? body.suppress_condo_alerts !== false : false;
 
   if (!name || name.length > 100) {
@@ -80,6 +81,7 @@ function validateDeviceInput(body, isCreate) {
       sip_ramal,
       rtsp_url,
       rtsp_popup_enabled,
+      hide_open_door,
       suppress_condo_alerts,
     },
   };
@@ -89,12 +91,12 @@ router.post("/", authRequired("admin"), async (req, res) => {
   const parsed = validateDeviceInput(req.body, true);
   if (parsed.error) return res.status(400).json({ error: parsed.error });
 
-  const { condo_id, name, type, ip, port, login, senha, sip_enabled, sip_ramal, rtsp_url, rtsp_popup_enabled, suppress_condo_alerts } = parsed.data;
+  const { condo_id, name, type, ip, port, login, senha, sip_enabled, sip_ramal, rtsp_url, rtsp_popup_enabled, hide_open_door, suppress_condo_alerts } = parsed.data;
   try {
     const result = await db.query(
-      `INSERT INTO devices (condo_id, name, type, ip, port, login, senha, sip_enabled, sip_ramal, rtsp_url, rtsp_popup_enabled, suppress_condo_alerts)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
-      [condo_id, name, type, ip, port, login, (type === "vpn" || type === "nvr" || type === "voip") ? "" : encryptSecret(senha || "admin"), sip_enabled, sip_ramal, rtsp_url, rtsp_popup_enabled, suppress_condo_alerts]
+      `INSERT INTO devices (condo_id, name, type, ip, port, login, senha, sip_enabled, sip_ramal, rtsp_url, rtsp_popup_enabled, hide_open_door, suppress_condo_alerts)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+      [condo_id, name, type, ip, port, login, (type === "vpn" || type === "nvr" || type === "voip") ? "" : encryptSecret(senha || "admin"), sip_enabled, sip_ramal, rtsp_url, rtsp_popup_enabled, hide_open_door, suppress_condo_alerts]
     );
     await logAudit(req, "CRIAR_DISPOSITIVO", name, `${type.toUpperCase()} • ${ip}`);
     res.json({ success: true, device: sanitizeDevice(result.rows[0]) });
@@ -108,20 +110,20 @@ router.put("/:id", authRequired("admin"), async (req, res) => {
   const parsed = validateDeviceInput(req.body, false);
   if (parsed.error) return res.status(400).json({ error: parsed.error });
 
-  const { name, type, ip, port, login, senha, sip_enabled, sip_ramal, rtsp_url, rtsp_popup_enabled, suppress_condo_alerts } = parsed.data;
+  const { name, type, ip, port, login, senha, sip_enabled, sip_ramal, rtsp_url, rtsp_popup_enabled, hide_open_door, suppress_condo_alerts } = parsed.data;
   try {
     let result;
     if (senha) {
       result = await db.query(
-        `UPDATE devices SET name=$1, type=$2, ip=$3, port=$4, login=$5, senha=$6, sip_enabled=$7, sip_ramal=$8, rtsp_url=$9, rtsp_popup_enabled=$10, suppress_condo_alerts=$11
-         WHERE id=$12 RETURNING *`,
-        [name, type, ip, port, login, encryptSecret(senha), sip_enabled, sip_ramal, rtsp_url, rtsp_popup_enabled, suppress_condo_alerts, req.params.id]
+        `UPDATE devices SET name=$1, type=$2, ip=$3, port=$4, login=$5, senha=$6, sip_enabled=$7, sip_ramal=$8, rtsp_url=$9, rtsp_popup_enabled=$10, hide_open_door=$11, suppress_condo_alerts=$12
+         WHERE id=$13 RETURNING *`,
+        [name, type, ip, port, login, encryptSecret(senha), sip_enabled, sip_ramal, rtsp_url, rtsp_popup_enabled, hide_open_door, suppress_condo_alerts, req.params.id]
       );
     } else {
       result = await db.query(
-        `UPDATE devices SET name=$1, type=$2, ip=$3, port=$4, login=$5, sip_enabled=$6, sip_ramal=$7, rtsp_url=$8, rtsp_popup_enabled=$9, suppress_condo_alerts=$10
-         WHERE id=$11 RETURNING *`,
-        [name, type, ip, port, login, sip_enabled, sip_ramal, rtsp_url, rtsp_popup_enabled, suppress_condo_alerts, req.params.id]
+        `UPDATE devices SET name=$1, type=$2, ip=$3, port=$4, login=$5, sip_enabled=$6, sip_ramal=$7, rtsp_url=$8, rtsp_popup_enabled=$9, hide_open_door=$10, suppress_condo_alerts=$11
+         WHERE id=$12 RETURNING *`,
+        [name, type, ip, port, login, sip_enabled, sip_ramal, rtsp_url, rtsp_popup_enabled, hide_open_door, suppress_condo_alerts, req.params.id]
       );
     }
 
@@ -236,6 +238,9 @@ router.post("/:id/open-door", authRequired("operator"), featureRequired("rtsp_po
     const d = deviceRes.rows[0];
     if (d.type !== "facial" && d.type !== "centralizadora") {
       return res.status(400).json({ error: "Abertura de porta disponível apenas para faciais e controladoras." });
+    }
+    if (d.hide_open_door) {
+      return res.status(400).json({ error: "Abertura de porta desabilitada para este equipamento." });
     }
     const doorNum = Math.min(8, Math.max(1, Number(req.body?.door) || 1));
     const rawSecBoxId = req.body?.secBoxId != null ? String(req.body.secBoxId).trim() : "";

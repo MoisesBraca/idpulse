@@ -902,9 +902,10 @@ export default function VoipCenter({
   const totalAnsweredBi = Math.max(1, Number(metrics.answered) || 0);
 
   if (compactMode) {
-    const primaryRingId = !activeCall && ringingCalls.length > 0 ? ringingCalls[0].callId : null;
+    const primaryRingId = !activeCall && aiHeldCalls.length === 0 && ringingCalls.length > 0 ? ringingCalls[0].callId : null;
+    const primaryAiId = !activeCall && aiHeldCalls.length > 0 ? aiHeldCalls[0].callId : null;
     const otherQueue = [
-      ...aiHeldCalls.map((c) => ({ ...c, _qType: 'ai' })),
+      ...aiHeldCalls.filter((c) => c.callId !== primaryAiId).map((c) => ({ ...c, _qType: 'ai' })),
       ...ringingCalls
         .filter((c) => c.callId !== activeCall?.callId && c.callId !== primaryRingId)
         .map((c) => ({ ...c, _qType: 'ringing' })),
@@ -1015,6 +1016,20 @@ export default function VoipCenter({
                   </div>
                 </div>
 
+                {activeCall.aiSummary && (
+                  <div className="voip-compact-aisummary">
+                    <div className="voip-ai-chips">
+                      <span className="voip-ai-badge" style={{ padding: '1px 6px', fontSize: '0.64rem' }}>🤖 IA</span>
+                      {activeCall.aiSummary.intent && <span className="voip-ai-chip is-intent">{activeCall.aiSummary.intent}</span>}
+                      {activeCall.aiSummary.bloco && <span className="voip-ai-chip">Bl. {activeCall.aiSummary.bloco}</span>}
+                      {activeCall.aiSummary.apto && <span className="voip-ai-chip">Ap. {activeCall.aiSummary.apto}</span>}
+                    </div>
+                    {activeCall.aiSummary.transcript && (
+                      <div style={{ fontStyle: 'italic' }}>“{activeCall.aiSummary.transcript}”</div>
+                    )}
+                  </div>
+                )}
+
                 {instructionLines.length > 0 && (
                   <div className="voip-compact-note">
                     {instructionLines.slice(0, 2).join(' • ')}
@@ -1043,7 +1058,7 @@ export default function VoipCenter({
                   )
                 )}
 
-                {activeCall.deviceId && canOpenDoor && (
+                {activeCall.deviceId && canOpenDoor && !activeCall.hideOpenDoor && (
                   <button
                     type="button"
                     disabled={doorOpening}
@@ -1188,6 +1203,66 @@ export default function VoipCenter({
                 ))}
               </div>
             </>
+          ) : aiHeldCalls.length > 0 ? (
+            (() => {
+              const ac = aiHeldCalls[0];
+              const phaseInfo = getAiPhaseDisplay(ac.aiPhase);
+              const chat = Array.isArray(ac.aiChat) ? ac.aiChat : [];
+              const summary = ac.aiSummary || null;
+              return (
+                <div className="voip-ai-card">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <span className="voip-ai-badge">🤖 Atendida pela IA</span>
+                    <span style={{ fontFamily: 'monospace', fontSize: '0.72rem', fontWeight: 700, color: '#ddd6fe' }}>
+                      {fmtDuration((nowMs - (ac.waitStartMs || nowMs)) / 1000)}
+                    </span>
+                  </div>
+                  <div>
+                    <div className="voip-compact-condo" style={{ fontSize: '0.96rem' }}>{ac.condoName || 'Chamada SIP'}</div>
+                    <div className="voip-compact-sub">{ac.deviceName || 'Ramal'} • R.{ac.callerId}</div>
+                  </div>
+                  <div className={`voip-ai-phase ${phaseInfo.cls}`}>
+                    <span>{phaseInfo.text}</span>
+                  </div>
+                  {summary && (
+                    <div className="voip-ai-chips">
+                      {summary.intent && <span className="voip-ai-chip is-intent">{summary.intent}</span>}
+                      {summary.bloco && <span className="voip-ai-chip">Bl. {summary.bloco}</span>}
+                      {summary.apto && <span className="voip-ai-chip">Ap. {summary.apto}</span>}
+                      {summary.visitorName && <span className="voip-ai-chip">{summary.visitorName}</span>}
+                    </div>
+                  )}
+                  {chat.length > 0 && (
+                    <div className="voip-ai-chat" style={{ maxHeight: 120 }}>
+                      {chat.map((msg, idx) => (
+                        <div
+                          key={`${ac.callId}-cchat-${idx}`}
+                          className={`voip-ai-bubble ${msg.role === 'visitor' ? 'is-visitor' : msg.role === 'system' ? 'is-system' : 'is-ai'}`}
+                        >
+                          <strong>{msg.role === 'visitor' ? '👤 ' : msg.role === 'system' ? 'ℹ️ ' : '🤖 '}</strong>
+                          <span>{msg.text}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button type="button" className="voip-assume-btn" style={{ flex: 1 }} onClick={() => handleAssumeAi(ac.callId)}>
+                      <Headphones size={13} /> Assumir (F2)
+                    </button>
+                    {ac.deviceId && canOpenDoor && !ac.hideOpenDoor && (
+                      <button
+                        type="button"
+                        className="voip-compact-btn-sec"
+                        style={{ padding: '0.4rem 0.6rem', whiteSpace: 'nowrap' }}
+                        onClick={() => handleOpenDoorForCall(ac)}
+                      >
+                        <DoorOpen size={13} /> Abrir
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()
           ) : ringingCalls.length > 0 ? (
             (() => {
               const rc = ringingCalls[0];
@@ -1350,7 +1425,9 @@ export default function VoipCenter({
                       <span className="voip-compact-qname truncate">{q.condoName || 'Chamada'}</span>
                     </div>
                     <div className="voip-compact-sub">
-                      {q.deviceName || `R.${q.callerId}`} • {fmtDuration((nowMs - (q.waitStartMs || nowMs)) / 1000)}
+                      {q._qType === 'ai' && q.aiSummary
+                        ? `${q.aiSummary.intent || 'IA'}${q.aiSummary.bloco ? ` • Bl. ${q.aiSummary.bloco}` : ''}${q.aiSummary.apto ? ` Ap. ${q.aiSummary.apto}` : ''}`
+                        : `${q.deviceName || `R.${q.callerId}`} • ${fmtDuration((nowMs - (q.waitStartMs || nowMs)) / 1000)}`}
                     </div>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
@@ -1664,7 +1741,7 @@ export default function VoipCenter({
                           <button type="button" className="voip-assume-btn" style={{ flex: 1 }} onClick={() => handleAssumeAi(c.callId)}>
                             <Headphones size={13} /> Assumir Atendimento
                           </button>
-                          {c.deviceId && canOpenDoor && (
+                          {c.deviceId && canOpenDoor && !c.hideOpenDoor && (
                             <button
                               type="button"
                               className="secondary-btn"
@@ -2278,15 +2355,14 @@ export default function VoipCenter({
                 <label>Origem do Áudio</label>
                 <select
                   className="voip-select"
-                  value={currentAiDraft.audioSource}
+                  value={currentAiDraft.audioSource === 'custom_wav' ? 'custom_wav' : 'neural'}
                   onChange={(e) => setAiDraft({ ...currentAiDraft, audioSource: e.target.value })}
                 >
                   <option value="neural">Voz Neural Natural PT-BR (Grátis)</option>
-                  <option value="windows">Voz Local do Windows (Offline)</option>
                   <option value="custom_wav">Áudio .WAV personalizado</option>
                 </select>
               </div>
-              {currentAiDraft.audioSource === 'neural' && (
+              {currentAiDraft.audioSource !== 'custom_wav' && (
                 <div className="form-group" style={{ marginBottom: 0, gridColumn: '1 / -1' }}>
                   <label>Voz Neural PT-BR</label>
                   <select
@@ -2562,6 +2638,12 @@ export default function VoipCenter({
                 </>
               )}
             </div>
+
+            {(aiDraft || aiGroqKeyInput.trim()) && (
+              <div className="voip-unsaved-badge">
+                ● Alterações não salvas — clique em Salvar para aplicar
+              </div>
+            )}
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
               <button type="submit" className="primary-btn" disabled={savingAi} style={{ fontSize: '0.78rem' }}>
@@ -2914,7 +2996,7 @@ export default function VoipCenter({
                   <div className="filter-chips" style={{ margin: 0 }}>
                     {[
                       { id: 'all', label: 'Todas' },
-                      { id: 'via_ai', label: 'Via IA' },
+                      { id: 'via_ai', label: `🤖 Só IA${metrics.viaAiCount ? ` (${metrics.viaAiCount})` : ''}` },
                       { id: 'missed', label: 'Perdidas' },
                       { id: 'sla_miss', label: 'SLA > 15s' },
                     ].map((f) => (
