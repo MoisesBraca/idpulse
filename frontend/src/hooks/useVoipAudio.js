@@ -47,6 +47,10 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
   const playGainRef = useRef(null);
   const speakerVolRef = useRef(speakerVolume);
   const micGainRef = useRef(micGain);
+  const speakerIdRef = useRef(speakerId);
+  const audioOwnedHereRef = useRef(true);
+  const activeSourcesRef = useRef(new Set());
+  const idleCloseTimerRef = useRef(null);
   const nextPlayTimeRef = useRef(0);
   const micCtxRef = useRef(null);
   const micStreamRef = useRef(null);
@@ -89,12 +93,58 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
   const audioOwnedHere = isStandalone || !standaloneActiveElsewhere;
 
   useEffect(() => {
+    speakerIdRef.current = speakerId;
+  }, [speakerId]);
+
+  useEffect(() => {
+    audioOwnedHereRef.current = audioOwnedHere;
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify({ type: 'audio_role', wantAudio: audioOwnedHere }));
+      } catch { /* ignora */ }
+    }
+  }, [audioOwnedHere]);
+
+  const clearQueuedPlayback = useCallback(() => {
+    for (const src of activeSourcesRef.current) {
+      try {
+        src.onended = null;
+        src.stop();
+        src.disconnect();
+      } catch { /* ignora */ }
+    }
+    activeSourcesRef.current.clear();
+    nextPlayTimeRef.current = 0;
+  }, []);
+
+  const closePlayContext = useCallback(() => {
+    clearQueuedPlayback();
+    if (playCtxRef.current) {
+      try { playCtxRef.current.close(); } catch { /* ignora */ }
+      playCtxRef.current = null;
+      playGainRef.current = null;
+    }
+  }, [clearQueuedPlayback]);
+
+  useEffect(() => {
     const prevId = activeCallRef.current?.callId;
     activeCallRef.current = activeCall;
     if (prevId !== activeCall?.callId) {
-      nextPlayTimeRef.current = 0;
+      clearQueuedPlayback();
     }
-  }, [activeCall]);
+    if (activeCall && activeCall.state === 'active') {
+      if (idleCloseTimerRef.current) {
+        clearTimeout(idleCloseTimerRef.current);
+        idleCloseTimerRef.current = null;
+      }
+    } else if (!idleCloseTimerRef.current && playCtxRef.current) {
+      idleCloseTimerRef.current = setTimeout(() => {
+        idleCloseTimerRef.current = null;
+        closePlayContext();
+      }, 3000);
+    }
+  }, [activeCall, clearQueuedPlayback, closePlayContext]);
 
   const refreshAudioDevices = useCallback(async () => {
     if (!navigator.mediaDevices?.enumerateDevices) return;
@@ -139,6 +189,7 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
 
   const updateSpeakerId = useCallback((id) => {
     setSpeakerId(id);
+    speakerIdRef.current = id;
     localStorage.setItem('voip_speaker_id', id);
     if (playCtxRef.current && typeof playCtxRef.current.setSinkId === 'function' && id) {
       playCtxRef.current.setSinkId(id).catch(() => {});
@@ -167,18 +218,23 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
     localStorage.setItem('voip_mic_gain', String(clamped));
   }, []);
 
-  // Reproduz frames PCM16 @ 8kHz recebidos do RTP via WebSocket
+  // Reproduz frames PCM16 @ 8kHz em baixa latência (interactive + taxa nativa + jitter rígido)
   const playPcm16Frame = useCallback((arrayBuf) => {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
+    if (idleCloseTimerRef.current) {
+      clearTimeout(idleCloseTimerRef.current);
+      idleCloseTimerRef.current = null;
+    }
     if (!playCtxRef.current) {
-      playCtxRef.current = new AudioCtx({ sampleRate: 8000 });
+      playCtxRef.current = new AudioCtx({ latencyHint: 'interactive' });
       const gainNode = playCtxRef.current.createGain();
       gainNode.gain.value = speakerVolRef.current;
       gainNode.connect(playCtxRef.current.destination);
       playGainRef.current = gainNode;
-      if (speakerId && typeof playCtxRef.current.setSinkId === 'function') {
-        playCtxRef.current.setSinkId(speakerId).catch(() => {});
+      const targetSink = speakerIdRef.current;
+      if (targetSink && typeof playCtxRef.current.setSinkId === 'function') {
+        playCtxRef.current.setSinkId(targetSink).catch(() => {});
       }
     }
     const ctx = playCtxRef.current;
@@ -192,17 +248,26 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
       channel[i] = int16[i] / 32768;
     }
 
+    const now = ctx.currentTime;
+    if (nextPlayTimeRef.current - now > 0.12) {
+      // Drift/acúmulo > 120ms: descarta buffers atrasados e ressincroniza em tempo real
+      clearQueuedPlayback();
+      nextPlayTimeRef.current = now + 0.025;
+    } else if (nextPlayTimeRef.current < now) {
+      nextPlayTimeRef.current = now + 0.025; // 25ms jitter buffer alvo
+    }
+
     const src = ctx.createBufferSource();
     src.buffer = buffer;
     src.connect(playGainRef.current || ctx.destination);
-
-    const now = ctx.currentTime;
-    if (nextPlayTimeRef.current < now || nextPlayTimeRef.current - now > 0.25) {
-      nextPlayTimeRef.current = now + 0.03; // 30ms jitter buffer
-    }
+    activeSourcesRef.current.add(src);
+    src.onended = () => {
+      activeSourcesRef.current.delete(src);
+      try { src.disconnect(); } catch { /* ignora */ }
+    };
     src.start(nextPlayTimeRef.current);
     nextPlayTimeRef.current += buffer.duration;
-  }, [speakerId]);
+  }, [clearQueuedPlayback]);
 
   // Conexão WebSocket /ws/voip com reconexão automática
   useEffect(() => {
@@ -221,6 +286,9 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
 
       ws.onopen = () => {
         setWsConnected(true);
+        try {
+          ws.send(JSON.stringify({ type: 'audio_role', wantAudio: audioOwnedHereRef.current }));
+        } catch { /* ignora */ }
         pingTimer = setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'ping' }));
@@ -236,7 +304,7 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
               setVoipState(msg.data);
             }
           } catch { /* ignora */ }
-        } else if (ev.data instanceof ArrayBuffer && audioOwnedHere) {
+        } else if (ev.data instanceof ArrayBuffer && audioOwnedHereRef.current) {
           playPcm16Frame(ev.data);
         }
       };
@@ -264,7 +332,7 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
         wsRef.current = null;
       }
     };
-  }, [enabled, token, playPcm16Frame, audioOwnedHere]);
+  }, [enabled, token, playPcm16Frame]);
 
   // Captura microfone do headset APENAS enquanto houver chamada ativa e não mutada
   const shouldCaptureMic = Boolean(enabled && audioOwnedHere && activeCall && activeCall.state === 'active' && !activeCall.muted);
@@ -294,10 +362,10 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
         refreshAudioDevices();
 
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        const ctx = new AudioCtx();
+        const ctx = new AudioCtx({ latencyHint: 'interactive' });
         micCtxRef.current = ctx;
         const source = ctx.createMediaStreamSource(stream);
-        const processor = ctx.createScriptProcessor(1024, 1, 1);
+        const processor = ctx.createScriptProcessor(512, 1, 1);
 
         processor.onaudioprocess = (ev) => {
           const ws = wsRef.current;
@@ -318,10 +386,14 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
           for (let i = 0; i < pcm16.length; i++) {
             pcmQueueRef.current.push(pcm16[i]);
           }
-          // Envia pacotes exatos de 160 amostras (20ms @ 8kHz = 320 bytes)
+          // Limita fila do microfone a no máximo 60ms (480 amostras @ 8kHz), descartando excesso antigo
+          if (pcmQueueRef.current.length > 480) {
+            pcmQueueRef.current.splice(0, pcmQueueRef.current.length - 320);
+          }
+          // Envia pacotes exatos de 160 amostras (20ms @ 8kHz = 320 bytes), teto rígido 3.2KB (~200ms)
           while (pcmQueueRef.current.length >= 160) {
             const chunk = new Int16Array(pcmQueueRef.current.splice(0, 160));
-            if (ws.bufferedAmount <= 65536) {
+            if (ws.bufferedAmount <= 3200) {
               ws.send(chunk.buffer);
             }
           }
@@ -443,14 +515,14 @@ export default function useVoipAudio({ enabled, token, isStandalone = false }) {
 
   useEffect(() => {
     return () => {
-      stopAllRingAudio();
-      if (playCtxRef.current) {
-        try { playCtxRef.current.close(); } catch { /* ignora */ }
-        playCtxRef.current = null;
-        playGainRef.current = null;
+      if (idleCloseTimerRef.current) {
+        clearTimeout(idleCloseTimerRef.current);
+        idleCloseTimerRef.current = null;
       }
+      stopAllRingAudio();
+      closePlayContext();
     };
-  }, [stopAllRingAudio]);
+  }, [stopAllRingAudio, closePlayContext]);
 
   const testRinger = useCallback(() => {
     playToneBurst(440, 480, 0.35, 0.14, ringerId || speakerId);

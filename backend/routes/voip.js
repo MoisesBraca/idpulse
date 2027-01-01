@@ -537,6 +537,7 @@ function attachVoipWebSocket(httpServer) {
   });
 
   wss.on("connection", (ws) => {
+    ws._wantAudio = true;
     wsClients.add(ws);
     voipEngine.audioClients.add(ws);
     const unregister = ws._idpulseUserId != null
@@ -556,6 +557,7 @@ function attachVoipWebSocket(httpServer) {
         try {
           const msg = JSON.parse(String(data));
           if (msg.type === "ping") ws.send(JSON.stringify({ type: "pong" }));
+          else if (msg.type === "audio_role") ws._wantAudio = Boolean(msg.wantAudio);
         } catch { /* ignora */ }
       }
     });

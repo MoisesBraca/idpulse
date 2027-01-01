@@ -349,7 +349,7 @@ const DEFAULT_RING_TIMEOUT_MS = 50 * 1000;
 const DEFAULT_RTP_INACTIVITY_MS = 35 * 1000;
 const DEFAULT_DIAL_TIMEOUT_MS = 45 * 1000;
 const DEFAULT_OK_RETRANSMIT_MS = [500, 1000, 2000, 4000];
-const WS_AUDIO_BACKPRESSURE_BYTES = 65536;
+const WS_AUDIO_BACKPRESSURE_BYTES = 4800;
 
 function normalizeCallerKey(val) {
   return String(val || "").replace(/[^0-9a-zA-Z]/g, "").toLowerCase();
@@ -1826,7 +1826,7 @@ class VoipEngine extends EventEmitter {
       if (this.activeCallId !== call.callId || call.state !== "active") return;
       const pcm = g711ToPcm16(payload, pt);
       for (const ws of this.audioClients) {
-        if (ws.readyState === 1 && (ws.bufferedAmount || 0) <= WS_AUDIO_BACKPRESSURE_BYTES) {
+        if (ws.readyState === 1 && ws._wantAudio !== false && (ws.bufferedAmount || 0) <= WS_AUDIO_BACKPRESSURE_BYTES) {
           try {
             ws.send(pcm);
           } catch { /* ignora */ }
