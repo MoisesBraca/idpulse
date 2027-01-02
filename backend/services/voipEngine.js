@@ -430,6 +430,15 @@ class VoipEngine extends EventEmitter {
     this.rtpInactivityMs = DEFAULT_RTP_INACTIVITY_MS;
     this.dialTimeoutMs = DEFAULT_DIAL_TIMEOUT_MS;
     this.okRetransmitDelaysMs = DEFAULT_OK_RETRANSMIT_MS;
+    this.ackTimeoutMs = 12000;
+    this.rtpInitialTimeoutMs = 18000;
+    this.rejectCooldownMs = 5000;
+    this.stormWindowMs = 45000;
+    this.stormThreshold = 4;
+    this.stormQuarantineMs = 60000;
+    this.callerCooldowns = new Map(); // callerKey -> untilMs
+    this.callerStormTracker = new Map(); // callerKey -> number[]
+    this.mutedCallers = new Map(); // callerKey -> { callerId, label, untilMs, reason, auto }
 
     // Automação: Pré-atendimento IA, Auto-Atender & Diretório Rápido
     this.aiConfig = {
@@ -644,6 +653,10 @@ class VoipEngine extends EventEmitter {
       clearTimeout(call.okRetransmitTimer);
       call.okRetransmitTimer = null;
     }
+    if (call.ackWatchdogTimer) {
+      clearTimeout(call.ackWatchdogTimer);
+      call.ackWatchdogTimer = null;
+    }
     if (call.dialTimeoutTimer) {
       clearTimeout(call.dialTimeoutTimer);
       call.dialTimeoutTimer = null;
@@ -662,16 +675,49 @@ class VoipEngine extends EventEmitter {
   }
 
   _start200OkRetransmit(rt, call, sdp) {
-    if (!rt || rt.cfg.transport === "TCP" || !call || !call.inviteMsg) return;
+    if (!call || !call.inviteMsg) return;
     if (call.okRetransmitTimer) {
       clearTimeout(call.okRetransmitTimer);
       call.okRetransmitTimer = null;
     }
+    if (call.ackWatchdogTimer) {
+      clearTimeout(call.ackWatchdogTimer);
+      call.ackWatchdogTimer = null;
+    }
     call.ackReceived = false;
+
+    const startAckWatchdog = () => {
+      if (this.ackTimeoutMs <= 0) return;
+      call.ackWatchdogTimer = setTimeout(() => {
+        call.ackWatchdogTimer = null;
+        if (
+          !this.calls.has(call.callId) ||
+          call.ackReceived ||
+          (call.state !== "active" && call.state !== "ai_held")
+        ) {
+          return;
+        }
+        const curRt = this.accounts.get(call.accountId);
+        if (curRt && !curRt.stopping && this._hasTransport(curRt)) {
+          this._sendInDialogRequest(curRt, call, "BYE");
+        }
+        this._finalizeCall(call, "missed", "Encerrada automaticamente (sem ACK do PABX)").catch(() => {});
+      }, this.ackTimeoutMs);
+      if (call.ackWatchdogTimer.unref) call.ackWatchdogTimer.unref();
+    };
+
+    if (!rt || rt.cfg.transport === "TCP") {
+      startAckWatchdog();
+      return;
+    }
+
     const delays = Array.isArray(this.okRetransmitDelaysMs) ? this.okRetransmitDelaysMs : DEFAULT_OK_RETRANSMIT_MS;
     let idx = 0;
     const scheduleNext = () => {
-      if (idx >= delays.length) return;
+      if (idx >= delays.length) {
+        startAckWatchdog();
+        return;
+      }
       const waitMs = delays[idx++];
       call.okRetransmitTimer = setTimeout(() => {
         call.okRetransmitTimer = null;
@@ -690,6 +736,52 @@ class VoipEngine extends EventEmitter {
       if (call.okRetransmitTimer.unref) call.okRetransmitTimer.unref();
     };
     scheduleNext();
+  }
+
+  _pruneCallerGuards(now = Date.now()) {
+    for (const [k, until] of this.callerCooldowns.entries()) {
+      if (now >= until) this.callerCooldowns.delete(k);
+    }
+    for (const [k, entry] of this.mutedCallers.entries()) {
+      if (now >= entry.untilMs) this.mutedCallers.delete(k);
+    }
+    const cutoff = now - Math.max(1000, this.stormWindowMs);
+    for (const [k, list] of this.callerStormTracker.entries()) {
+      const kept = list.filter((ts) => ts >= cutoff);
+      if (kept.length === 0) this.callerStormTracker.delete(k);
+      else this.callerStormTracker.set(k, kept);
+    }
+  }
+
+  muteCaller(callerId, minutes = 5, label = "") {
+    const key = normalizeCallerKey(callerId);
+    if (!key) throw new Error("Ramal inválido.");
+    const mins = Math.min(60, Math.max(1, Number(minutes) || 5));
+    const untilMs = Date.now() + mins * 60000;
+    this.mutedCallers.set(key, {
+      callerId: String(callerId || key).trim(),
+      label: String(label || "").trim().slice(0, 80),
+      untilMs,
+      reason: `Silenciado manualmente por ${mins} min`,
+      auto: false,
+    });
+    for (const other of Array.from(this.calls.values())) {
+      if (other.state === "ringing" && normalizeCallerKey(other.callerId) === key) {
+        this._dismissCallSilently(other, { sendStatusCode: 603, sendReason: "Decline" });
+      }
+    }
+    this._emitState();
+    return this.getSnapshot();
+  }
+
+  unmuteCaller(callerId) {
+    const key = normalizeCallerKey(callerId);
+    if (!key) return this.getSnapshot();
+    this.mutedCallers.delete(key);
+    this.callerCooldowns.delete(key);
+    this.callerStormTracker.delete(key);
+    this._emitState();
+    return this.getSnapshot();
   }
 
   _dismissCallSilently(call, { sendStatusCode = 0, sendReason = "" } = {}) {
@@ -714,15 +806,12 @@ class VoipEngine extends EventEmitter {
     this._emitState();
   }
 
-  _hasActiveSiblingCall(accountId, callerId, deviceId = null) {
-    const nowCheck = Date.now();
+  _hasActiveSiblingCall(_accountId, callerId, deviceId = null) {
     return Array.from(this.calls.values()).some(
       (c) =>
         c.direction === "inbound" &&
-        (c.state === "active" || c.state === "ai_held") &&
-        c.accountId !== accountId &&
-        isSameCaller(c.callerId, callerId, c.deviceId, deviceId) &&
-        nowCheck - (c.waitStartMs || 0) <= 30000
+        (c.state === "active" || c.state === "held" || c.state === "ai_held") &&
+        isSameCaller(c.callerId, callerId, c.deviceId, deviceId)
     );
   }
 
@@ -747,11 +836,26 @@ class VoipEngine extends EventEmitter {
       call.rtpWatchdogTimer = null;
     }
     call.rtpWatchdogTimer = setInterval(() => {
-      if (!this.calls.has(call.callId) || call.state !== "active") return;
+      if (!this.calls.has(call.callId) || (call.state !== "active" && call.state !== "ai_held")) return;
+      const nowMs = Date.now();
+      const baseStartMs = call.answerStartMs || call.aiStartMs || call.waitStartMs || nowMs;
+      const rxPackets = call.rtpRxPackets || 0;
+
+      if (rxPackets === 0 && this.rtpInitialTimeoutMs > 0 && nowMs - baseStartMs >= this.rtpInitialTimeoutMs) {
+        clearInterval(call.rtpWatchdogTimer);
+        call.rtpWatchdogTimer = null;
+        const rt = this.accounts.get(call.accountId);
+        if (this._hasTransport(rt)) {
+          this._sendInDialogRequest(rt, call, "BYE");
+        }
+        this._finalizeCall(call, "answered", "Encerrada automaticamente (sem áudio RTP inicial)").catch(() => {});
+        return;
+      }
+
       if (
-        (call.rtpRxPackets || 0) >= 25 &&
+        rxPackets >= 25 &&
         (call.rtpLastArrivalMs || 0) > 0 &&
-        Date.now() - call.rtpLastArrivalMs >= this.rtpInactivityMs
+        nowMs - call.rtpLastArrivalMs >= this.rtpInactivityMs
       ) {
         clearInterval(call.rtpWatchdogTimer);
         call.rtpWatchdogTimer = null;
@@ -1210,6 +1314,9 @@ class VoipEngine extends EventEmitter {
 
   async stopAll() {
     this.cancelledPendingInvites.clear();
+    this.callerCooldowns.clear();
+    this.callerStormTracker.clear();
+    this.mutedCallers.clear();
     for (const callId of Array.from(this.calls.keys())) {
       await this.hangupCall(callId).catch(() => {});
     }
@@ -1547,6 +1654,27 @@ class VoipEngine extends EventEmitter {
 
       const fromParsedTmp = parseNameAddr(msg.headers.from);
       const incomingCallerKey = normalizeCallerKey(fromParsedTmp.user);
+      const nowInviteMs = Date.now();
+      this._pruneCallerGuards(nowInviteMs);
+
+      // Bloqueio manual ou quarentena automática anti-flood (Storm Guard)
+      if (incomingCallerKey && this.mutedCallers.has(incomingCallerKey)) {
+        const entry = this.mutedCallers.get(incomingCallerKey);
+        if (entry && entry.untilMs > nowInviteMs) {
+          this._sendSimpleResponse(rt, msg, 603, "Decline");
+          return;
+        }
+      }
+
+      // Cooldown curto após Desviar para impedir o PABX de devolver imediatamente
+      if (incomingCallerKey && this.callerCooldowns.has(incomingCallerKey)) {
+        const until = this.callerCooldowns.get(incomingCallerKey);
+        if (until > nowInviteMs) {
+          this._sendSimpleResponse(rt, msg, 603, "Decline");
+          return;
+        }
+      }
+
       if (this._hasActiveSiblingCall(rt.cfg.id, fromParsedTmp.user)) {
         this._sendSimpleResponse(rt, msg, 486, "Busy Here");
         return;
@@ -1557,6 +1685,34 @@ class VoipEngine extends EventEmitter {
         this._sendSimpleResponse(rt, msg, 100, "Trying");
         return;
       }
+
+      // Anti-flood automático: 4+ chamadas distintas do mesmo ramal em < 45s -> quarentena 60s
+      if (incomingCallerKey && this.stormThreshold > 0) {
+        const cutoff = nowInviteMs - this.stormWindowMs;
+        const attempts = (this.callerStormTracker.get(incomingCallerKey) || []).filter((ts) => ts >= cutoff);
+        attempts.push(nowInviteMs);
+        this.callerStormTracker.set(incomingCallerKey, attempts);
+        if (attempts.length >= this.stormThreshold) {
+          this.mutedCallers.set(incomingCallerKey, {
+            callerId: fromParsedTmp.user || incomingCallerKey,
+            label: fromParsedTmp.displayName || "",
+            untilMs: nowInviteMs + this.stormQuarantineMs,
+            reason: "Loop/rajada automática detectada",
+            auto: true,
+          });
+          this.callerStormTracker.delete(incomingCallerKey);
+          for (const other of Array.from(this.calls.values())) {
+            if (other.state === "ringing" && normalizeCallerKey(other.callerId) === incomingCallerKey) {
+              this._dismissCallSilently(other, { sendStatusCode: 603, sendReason: "Decline" });
+            }
+          }
+          console.warn(`[VoIP StormGuard] Ramal ${fromParsedTmp.user} colocado em quarentena por ${Math.round(this.stormQuarantineMs / 1000)}s`);
+          this._sendSimpleResponse(rt, msg, 603, "Decline");
+          this._emitState();
+          return;
+        }
+      }
+
       this.pendingInvites.add(msg.callId);
       // Responde 100 Trying imediatamente ANTES de qualquer await para parar retransmissões do PxTalk
       this._sendSimpleResponse(rt, msg, 100, "Trying");
@@ -1586,7 +1742,7 @@ class VoipEngine extends EventEmitter {
             stale.accountId === rt.cfg.id &&
             normalizeCallerKey(stale.callerId) === incomingCallerKey
           ) {
-            this._dismissCallSilently(stale);
+            this._dismissCallSilently(stale, { sendStatusCode: 486, sendReason: "Busy Here" });
           }
         }
       }
@@ -1647,6 +1803,7 @@ class VoipEngine extends EventEmitter {
         ringTimeoutTimer: null,
         rtpWatchdogTimer: null,
         okRetransmitTimer: null,
+        ackWatchdogTimer: null,
         dialTimeoutTimer: null,
         ackReceived: false,
         _answering: false,
@@ -1679,6 +1836,10 @@ class VoipEngine extends EventEmitter {
         if (call.okRetransmitTimer) {
           clearTimeout(call.okRetransmitTimer);
           call.okRetransmitTimer = null;
+        }
+        if (call.ackWatchdogTimer) {
+          clearTimeout(call.ackWatchdogTimer);
+          call.ackWatchdogTimer = null;
         }
       }
       return;
@@ -1958,6 +2119,7 @@ class VoipEngine extends EventEmitter {
     this._rolloverAiCounter();
     this.aiHeldTodayCount += 1;
     this._dismissSiblingRingingCalls(call);
+    this._startRtpWatchdog(call);
 
     // Pacer RTP 20ms independente do headset do operador
     let frameIdx = 0;
@@ -2208,6 +2370,11 @@ class VoipEngine extends EventEmitter {
     if (this._hasTransport(rt)) {
       this._sendSimpleResponse(rt, call.inviteMsg, 486, "Busy Here", "", call.localTag);
     }
+    const callerKey = normalizeCallerKey(call.callerId);
+    if (callerKey && this.rejectCooldownMs > 0) {
+      this.callerCooldowns.set(callerKey, Date.now() + this.rejectCooldownMs);
+    }
+    this._dismissSiblingRingingCalls(call);
     await this._finalizeCall(call, "rejected", "Desviada pelo operador");
     return this.getSnapshot();
   }
@@ -2942,6 +3109,16 @@ class VoipEngine extends EventEmitter {
       answerStartMs: c.answerStartMs,
     }));
 
+    this._pruneCallerGuards();
+    const mutedCallers = Array.from(this.mutedCallers.entries()).map(([callerKey, entry]) => ({
+      callerKey,
+      callerId: entry.callerId,
+      label: entry.label || "",
+      untilMs: entry.untilMs,
+      reason: entry.reason || "",
+      auto: Boolean(entry.auto),
+    }));
+
     return {
       operatorStatus: this.operatorStatus,
       activeCallId: this.activeCallId,
@@ -2955,6 +3132,7 @@ class VoipEngine extends EventEmitter {
       aiVoiceFallback: Boolean(this.aiVoiceFallback),
       aiHeldTodayCount: this.aiHeldTodayCount,
       quickDirectory: this.quickDirectory,
+      mutedCallers,
       accounts,
       calls,
     };

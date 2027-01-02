@@ -5,7 +5,7 @@ import api from '../api/client';
 export default function SettingsModal({ onClose, onSaved, updateState, license, onLicenseUpdated }) {
   const hasFeat = (key) => {
     if (!license || !license.enforced || !license.features) return true;
-    return Boolean(license.features[key]);
+    return license.features[key] !== false;
   };
   const [tab, setTab] = useState('monitoring');
   const [loading, setLoading] = useState(true);

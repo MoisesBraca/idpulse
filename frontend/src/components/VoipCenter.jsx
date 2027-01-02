@@ -198,6 +198,7 @@ export default function VoipCenter({
   const availableCondos = condos.length > 0 ? condos : localCondos;
   const autoAnswer = Boolean(voipState?.autoAnswer);
   const quickDirectory = voipState?.quickDirectory || [];
+  const mutedCallers = voipState?.mutedCallers || [];
   const currentAiDraft = aiDraft || aiConfig;
   const currentDirDraft = dirDraft || quickDirectory;
 
@@ -433,6 +434,19 @@ export default function VoipCenter({
 
   const handleReject = useCallback((callId) => {
     callAction(`/voip/calls/${encodeURIComponent(callId)}/reject`, {}, 'Chamada desviada');
+  }, [callAction]);
+
+  const handleMuteCaller = useCallback((call) => {
+    if (!call?.callerId) return;
+    callAction(
+      '/voip/callers/mute',
+      { callerId: call.callerId, minutes: 5, label: call.condoName || call.deviceName || '' },
+      `Ramal ${call.callerId} silenciado por 5 minutos.`
+    );
+  }, [callAction]);
+
+  const handleUnmuteCaller = useCallback((callerId) => {
+    callAction('/voip/callers/unmute', { callerId }, `Ramal ${callerId} liberado!`);
   }, [callAction]);
 
   const handleHold = useCallback((callId) => {
@@ -1686,6 +1700,43 @@ export default function VoipCenter({
 
       {/* SUB-ABA 1: CONSOLE PRINCIPAL */}
       {subTab === 'live' && (
+        <>
+        {mutedCallers.length > 0 && (
+          <div style={{
+            display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
+            gap: '0.5rem', padding: '0.55rem 0.8rem', marginBottom: '0.65rem', borderRadius: 10,
+            background: 'rgba(245,158,11,0.12)', border: '1px solid rgba(245,158,11,0.45)',
+            fontSize: '0.76rem', color: '#fde68a',
+          }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.45rem' }}>
+              <strong>Ramais em quarentena (anti-loop):</strong>
+              {mutedCallers.map((m) => {
+                const leftSec = Math.max(0, Math.ceil(((m.untilMs || 0) - nowMs) / 1000));
+                const leftTxt = leftSec >= 60 ? `${Math.ceil(leftSec / 60)}m` : `${leftSec}s`;
+                return (
+                  <span key={m.callerKey} style={{
+                    display: 'inline-flex', alignItems: 'center', gap: 6, padding: '2px 8px',
+                    borderRadius: 999, background: 'rgba(15,23,42,0.7)', border: '1px solid rgba(245,158,11,0.4)',
+                  }}>
+                    <span className="mono">{m.callerId}</span>
+                    {m.label ? <span style={{ opacity: 0.8 }}>({m.label})</span> : null}
+                    <span style={{ opacity: 0.85 }}>{leftTxt}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleUnmuteCaller(m.callerId)}
+                      style={{
+                        border: 'none', borderRadius: 999, padding: '1px 7px', cursor: 'pointer',
+                        background: '#f59e0b', color: '#090d16', fontWeight: 700, fontSize: '0.68rem',
+                      }}
+                    >
+                      Liberar
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        )}
         <div className="voip-console-grid">
           {/* Coluna 1: IA Held + Fila com Semáforo SLA + Hold + Diretório Rápido */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
@@ -1825,6 +1876,15 @@ export default function VoipCenter({
                             onClick={() => handleReject(c.callId)}
                           >
                             Desviar
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary-btn"
+                            style={{ padding: '0.4rem 0.5rem', fontSize: '0.7rem', whiteSpace: 'nowrap' }}
+                            onClick={() => handleMuteCaller(c)}
+                            title="Bloquear temporariamente este ramal por 5 minutos se estiver em loop"
+                          >
+                            Silenciar 5m
                           </button>
                         </div>
                       </div>
@@ -2311,6 +2371,7 @@ export default function VoipCenter({
             )}
           </div>
         </div>
+        </>
       )}
 
       {/* SUB-ABA 2: IA & DIRETÓRIO RÁPIDO */}

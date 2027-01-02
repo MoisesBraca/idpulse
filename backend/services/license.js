@@ -271,6 +271,40 @@ let licenseState = {
   limits: { maxCondos: 0, maxUsers: 0 },
 };
 
+const licenseListeners = new Set();
+
+function snapshotForCompare(st) {
+  return {
+    active: Boolean(st?.active),
+    enforced: Boolean(st?.enforced),
+    features: { ...(st?.features || {}) },
+  };
+}
+
+function didAccessChange(prev, next) {
+  if (!prev || !next) return false;
+  if (prev.active !== next.active || prev.enforced !== next.enforced) return true;
+  for (const k of Object.keys(ALL_FEATURES)) {
+    if ((prev.features?.[k] !== false) !== (next.features?.[k] !== false)) return true;
+  }
+  return false;
+}
+
+function notifyLicenseListeners(prevState) {
+  if (licenseListeners.size === 0) return;
+  if (!didAccessChange(prevState, licenseState)) return;
+  const nextSnap = getLicenseState();
+  for (const fn of licenseListeners) {
+    try { fn({ prev: prevState, next: nextSnap }); } catch { /* ignora listener */ }
+  }
+}
+
+function onLicenseChange(fn) {
+  if (typeof fn !== "function") return () => {};
+  licenseListeners.add(fn);
+  return () => { licenseListeners.delete(fn); };
+}
+
 function maskKey(key) {
   const s = String(key || "").trim();
   if (s.length <= 8) return s ? "••••" : "";
@@ -356,6 +390,7 @@ function getAppVersionSafe() {
 }
 
 function applyPayloadToState(payload, { serverUrl, offlineMode = false, enforced = true }) {
+  const prevSnap = snapshotForCompare(licenseState);
   const st = String(payload?.status || "disabled");
   const isUsable = st === "active" || st === "warning";
   licenseState = {
@@ -374,6 +409,7 @@ function applyPayloadToState(payload, { serverUrl, offlineMode = false, enforced
     features: normalizeFeatures(payload?.features),
     limits: normalizeLimits(payload?.limits),
   };
+  notifyLicenseListeners(prevSnap);
   return getLicenseState();
 }
 
@@ -438,6 +474,7 @@ async function syncLicenseWithServer(db, opts = {}) {
   const enforced = envEnforced || Boolean(licenseKey);
 
   if (!licenseKey) {
+    const prevSnap = snapshotForCompare(licenseState);
     licenseState = {
       enforced: envEnforced,
       configured: false,
@@ -454,6 +491,7 @@ async function syncLicenseWithServer(db, opts = {}) {
       features: { ...ALL_FEATURES },
       limits: { maxCondos: 0, maxUsers: 0 },
     };
+    notifyLicenseListeners(prevSnap);
     return getLicenseState();
   }
 
@@ -481,7 +519,8 @@ async function syncLicenseWithServer(db, opts = {}) {
       { timeout: 8000, validateStatus: () => true }
     );
 
-    if (res.status === 404 || res.status === 400 || res.status === 403) {
+    if ((res.status === 404 || res.status === 400 || res.status === 403) && res.data && res.data.valid === false) {
+      const prevSnap = snapshotForCompare(licenseState);
       licenseState = {
         ...licenseState,
         enforced: true,
@@ -493,6 +532,7 @@ async function syncLicenseWithServer(db, opts = {}) {
         offlineMode: false,
         serverUrl,
       };
+      notifyLicenseListeners(prevSnap);
       return getLicenseState();
     }
 
@@ -551,6 +591,7 @@ async function syncLicenseWithServer(db, opts = {}) {
       return applyPayloadToState(cached.payload, { serverUrl, offlineMode: true, enforced });
     }
 
+    const prevSnap = snapshotForCompare(licenseState);
     licenseState = {
       ...licenseState,
       enforced: true,
@@ -562,6 +603,7 @@ async function syncLicenseWithServer(db, opts = {}) {
       offlineMode: true,
       serverUrl,
     };
+    notifyLicenseListeners(prevSnap);
     return getLicenseState();
   }
 }
@@ -673,5 +715,6 @@ module.exports = {
   getLimits,
   licenseGuardMiddleware,
   featureRequired,
+  onLicenseChange,
   resetLicenseStateForTests,
 };

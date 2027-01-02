@@ -13,6 +13,7 @@ const {
   getLimits,
   licenseGuardMiddleware,
   featureRequired,
+  onLicenseChange,
   resetLicenseStateForTests,
 } = require("../services/license");
 
@@ -318,6 +319,83 @@ test("Provisionamento remoto E2E: ADD_CONDO + ADD_DEVICE criptografado, ACK e in
     assert.equal(devCmd.payload.senha, "[redacted]");
   } finally {
     resetLicenseStateForTests();
+    await new Promise((r) => server.close(r));
+    licStore.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("License: HTTP 403 de proxy (sem valid:false) usa cache offline e onLicenseChange dispara ao mudar voip_center", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "idpulse-lic-proxy-"));
+  const { app, store: licStore } = await createLicenseServer({
+    dataDir: tmpDir,
+    adminUser: "admin",
+    adminPass: "proxypass123",
+    graceDays: 3,
+  });
+
+  const server = await new Promise((resolve) => {
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const db = createMockDb();
+
+  const events = [];
+  const unsub = onLicenseChange((ev) => events.push(ev));
+
+  let proxyServer = null;
+  try {
+    const { token } = await (await fetch(`${base}/api/admin/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: "proxypass123" }),
+    })).json();
+
+    const { license } = await (await fetch(`${base}/api/admin/licenses`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        clientName: "Cliente Proxy",
+        features: { voip_center: false },
+      }),
+    })).json();
+
+    // 1. Ativa com voip_center=false -> dispara listener
+    await activateLicenseKey(db, license.licenseKey, `${base}/api/license`);
+    assert.equal(hasFeature("voip_center"), false);
+    assert.ok(events.length >= 1, "onLicenseChange deve disparar na ativacao");
+
+    // 2. Libera voip_center=true no Admin -> sync dispara listener novamente
+    events.length = 0;
+    await fetch(`${base}/api/admin/licenses/${license.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ features: { voip_center: true } }),
+    });
+    await syncLicenseWithServer(db);
+    assert.equal(hasFeature("voip_center"), true);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].prev.features.voip_center, false);
+    assert.equal(events[0].next.features.voip_center, true);
+
+    // 3. Proxy retorna HTTP 403 genérico (sem valid:false) -> deve manter cache offline ativo!
+    const http = require("http");
+    proxyServer = http.createServer((_req, res) => {
+      res.writeHead(403, { "Content-Type": "text/html" });
+      res.end("<html>Tailscale proxy error</html>");
+    });
+    await new Promise((resolve) => proxyServer.listen(0, "127.0.0.1", resolve));
+    const proxyUrl = `http://127.0.0.1:${proxyServer.address().port}/api/license`;
+    db.store.set("license_server_url", proxyUrl);
+
+    const fallbackState = await syncLicenseWithServer(db);
+    assert.equal(fallbackState.active, true, "HTTP 403 de proxy nao deve derrubar licenca");
+    assert.equal(fallbackState.offlineMode, true);
+    assert.equal(hasFeature("voip_center"), true);
+  } finally {
+    unsub();
+    resetLicenseStateForTests();
+    if (proxyServer) await new Promise((r) => proxyServer.close(r));
     await new Promise((r) => server.close(r));
     licStore.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

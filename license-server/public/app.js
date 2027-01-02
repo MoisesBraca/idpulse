@@ -48,6 +48,7 @@
   let remoteClientId = null;
   let selAuditId = null;
   let inspTab = "features";
+  let drawerFeatsDirty = false;
   let legacyRelayNoiseCount = 0;
   let cmdkActiveIdx = 0;
   let cmdkItems = [];
@@ -267,7 +268,9 @@
       $("syncErrorBanner").classList.add("hidden");
       $("tab-cockpit").classList.remove("is-loading");
       renderAll();
-      if (drawerOpen) renderClientDrawer();
+      if (drawerOpen && !(silent && inspTab === "features" && drawerFeatsDirty)) {
+        renderClientDrawer();
+      }
     } catch (err) {
       initialLoaded = true;
       syncErrorMsg = err?.message || "Erro ao consultar o servidor.";
@@ -765,6 +768,7 @@
   function openClientDrawer(clientId, tabName = null) {
     selClientId = Number(clientId);
     if (tabName) inspTab = tabName;
+    drawerFeatsDirty = false;
     drawerOpen = true;
     $("clientDrawerOverlay").classList.remove("hidden");
     renderClientDrawer();
@@ -775,6 +779,7 @@
 
   function closeClientDrawer() {
     drawerOpen = false;
+    drawerFeatsDirty = false;
     $("clientDrawerOverlay").classList.add("hidden");
     renderClients();
   }
@@ -1112,7 +1117,7 @@
       { label: "Ir para Metas & Planos", sub: "Comercial", run: () => switchNav("plans") },
       { label: "Ir para Auditoria Zero-Noise", sub: "Governança", run: () => switchNav("audit") },
       { label: "Ir para Ed25519 & Backups", sub: "Infraestrutura", run: () => switchNav("infra") },
-      { label: "Nova Licença", sub: "Ação rápida", run: () => openLicModal(null, "pro") },
+      { label: "Nova Licença", sub: "Ação rápida", run: () => openLicModal(null, "enterprise") },
       { label: "Alternar Tema Visual", sub: theme === "obsidian" ? "Mudar para Claro" : "Mudar para Obsidian", run: () => { applyTheme(theme === "obsidian" ? "enterprise" : "obsidian"); renderAll(); } },
     ];
   }
@@ -1141,12 +1146,13 @@
     $("fId").value = lic ? lic.id : "";
     $("licModalTitle").textContent = lic ? `Editar: ${lic.clientName}` : "Nova Licença";
     $("licModalSub").textContent = lic ? `Chave: ${lic.licenseKey}` : "Uma chave única Ed25519 será gerada automaticamente";
-    const p = presetKey ? PLANS[presetKey] : null;
+    const resolvedPreset = lic ? null : (presetKey && PLANS[presetKey] ? presetKey : "enterprise");
+    const p = resolvedPreset ? PLANS[resolvedPreset] : null;
     $("fClient").value = lic ? lic.clientName : "";
     $("fProduct").value = lic ? lic.product : "idpulse";
     $("fContact").value = lic ? lic.contact : "";
-    $("fPlanName").value = lic ? (lic.planName || "") : (p ? p.name : "Pro");
-    $("fPrice").value = lic ? (lic.monthlyPrice || 0) : (p ? p.price : 290);
+    $("fPlanName").value = lic ? (lic.planName || "") : (p ? p.name : "Enterprise");
+    $("fPrice").value = lic ? (lic.monthlyPrice || 0) : (p ? p.price : 490);
     $("fStatus").value = lic ? lic.status : "active";
     $("fExpires").value = lic ? (lic.expiresAt || "") : "";
     $("fLocked").value = lic ? String(lic.machineLocked) : "true";
@@ -1154,7 +1160,20 @@
     $("fMaxUsers").value = lic ? (lic.limits?.maxUsers || 0) : (p ? p.maxUsers : 0);
     $("fMsg").value = lic ? lic.message : "";
     $("fNotes").value = lic ? lic.notes : "";
-    $("licForm").dataset.preset = presetKey || "";
+    const featsSrc = lic ? (lic.features || {}) : (p ? p.features : PLANS.enterprise.features);
+    $("licModalFeats").innerHTML = FEATURES.map((f) => {
+      const on = featsSrc[f.key] !== false;
+      return `
+        <label class="toggle-row">
+          <div class="truncate"><strong>${esc(f.label)}</strong><small>${esc(f.group)}</small></div>
+          <span class="switch">
+            <input type="checkbox" data-modal-feat="${esc(f.key)}" ${on ? "checked" : ""} />
+            <span class="slider"></span>
+          </span>
+        </label>
+      `;
+    }).join("");
+    $("licForm").dataset.preset = resolvedPreset || "";
     $("licModal").classList.remove("hidden");
     $("fClient").focus();
   }
@@ -1238,7 +1257,7 @@
   $("btnDashViewAudit").onclick = () => switchNav("audit");
   $("btnTogglePw").onclick = () => { $("lPass").type = $("lPass").type === "password" ? "text" : "password"; };
   $("btnHeroAddDev").onclick = () => { switchNav("remote"); openDevModal(); };
-  $("btnHeroNewLic").onclick = () => openLicModal(null, "pro");
+  $("btnHeroNewLic").onclick = () => openLicModal(null, "enterprise");
   $("btnNewRemoteDev").onclick = () => openDevModal();
   $("btnNewRemoteCondo").onclick = () => {
     if (!remoteClientId) return toast("Cadastre um cliente primeiro.", "warn");
@@ -1247,7 +1266,7 @@
   };
   $("btnRefreshRemote").onclick = async () => { await loadRemoteDetail(remoteClientId); renderRemote(); toast("Fila atualizada."); };
   $("remoteClientSel").onchange = async (e) => { remoteClientId = Number(e.target.value); await loadRemoteDetail(remoteClientId); renderRemote(); };
-  $("btnNewClient").onclick = () => openLicModal(null, "pro");
+  $("btnNewClient").onclick = () => openLicModal(null, "enterprise");
   $("btnExportCsv").onclick = () => downloadWithAuth("/api/admin/licenses/export.csv", "licencas.csv");
   $("btnExportAuditCsv").onclick = () => {
     const q = encodeURIComponent(($("auditSearch").value || "").trim());
@@ -1362,6 +1381,13 @@
     }
   });
 
+  // Delegação de mudança nos switches de privilégios para evitar reset pelo auto-refresh
+  $("clientInspector").addEventListener("change", (e) => {
+    if (e.target.matches("[data-feat-toggle]")) {
+      drawerFeatsDirty = true;
+    }
+  });
+
   // Delegação global para botões dinâmicos
   document.body.addEventListener("click", async (e) => {
     if (e.target.closest("#btnCloseDrawer")) { closeClientDrawer(); return; }
@@ -1401,7 +1427,7 @@
     const selAud = e.target.closest("[data-sel-audit]");
     if (selAud) { selAuditId = Number(selAud.dataset.selAudit); renderAudit(); return; }
     const it = e.target.closest("[data-it]");
-    if (it) { inspTab = it.dataset.it; renderClientDrawer(); return; }
+    if (it) { inspTab = it.dataset.it; drawerFeatsDirty = false; renderClientDrawer(); return; }
     const addIn = e.target.closest("[data-add-in-condo]");
     if (addIn) { openDevModal(addIn.dataset.addInCondo); return; }
     const newPlan = e.target.closest("[data-new-plan]");
@@ -1434,6 +1460,7 @@
         const features = {};
         $("clientInspector").querySelectorAll("[data-feat-toggle]").forEach((cb) => { features[cb.dataset.featToggle] = cb.checked; });
         await api(`/api/admin/licenses/${c.id}`, { method: "PUT", body: JSON.stringify({ features }) });
+        drawerFeatsDirty = false;
         toast("Privilégios salvos!");
         await loadAll();
         return;
@@ -1441,12 +1468,12 @@
       const presetBtn = e.target.closest("[data-apply-preset]");
       if (presetBtn && c) {
         const p = PLANS[presetBtn.dataset.applyPreset];
-        await api(`/api/admin/licenses/${c.id}`, {
-          method: "PUT",
-          body: JSON.stringify({ features: p.features, planName: p.name, monthlyPrice: p.price, limits: { maxCondos: p.maxCondos, maxUsers: p.maxUsers } }),
+        if (!p) return;
+        $("clientInspector").querySelectorAll("[data-feat-toggle]").forEach((cb) => {
+          cb.checked = Boolean(p.features[cb.dataset.featToggle]);
         });
-        toast(`Plano ${p.name} aplicado!`);
-        await loadAll();
+        drawerFeatsDirty = true;
+        toast(`Preset ${p.name} selecionado — clique em Salvar Privilégios para aplicar.`, "warn");
         return;
       }
       const qs = e.target.closest("[data-quick-status]");
@@ -1569,7 +1596,13 @@
       message: $("fMsg").value.trim(),
       notes: $("fNotes").value.trim(),
     };
-    if (!id && presetKey && PLANS[presetKey]) {
+    const modalFeats = {};
+    $("licModalFeats").querySelectorAll("[data-modal-feat]").forEach((cb) => {
+      modalFeats[cb.dataset.modalFeat] = cb.checked;
+    });
+    if (Object.keys(modalFeats).length > 0) {
+      body.features = modalFeats;
+    } else if (!id && presetKey && PLANS[presetKey]) {
       body.features = PLANS[presetKey].features;
     }
     try {

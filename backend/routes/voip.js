@@ -33,6 +33,24 @@ router.post("/operator-status", authRequired("operator"), (req, res) => {
   res.json(snap);
 });
 
+router.post("/callers/mute", authRequired("operator"), (req, res) => {
+  try {
+    const callerId = String(req.body?.callerId || "").trim();
+    const minutes = Math.min(60, Math.max(1, Number(req.body?.minutes) || 5));
+    const label = String(req.body?.label || "").trim().slice(0, 80);
+    if (!callerId) return res.status(400).json({ error: "Informe o ramal para silenciar." });
+    res.json(voipEngine.muteCaller(callerId, minutes, label));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post("/callers/unmute", authRequired("operator"), (req, res) => {
+  const callerId = String(req.body?.callerId || "").trim();
+  if (!callerId) return res.status(400).json({ error: "Informe o ramal para liberar." });
+  res.json(voipEngine.unmuteCaller(callerId));
+});
+
 // CRUD Contas SIP (sempre sem expor senha em texto puro)
 router.get("/accounts", authRequired("operator"), async (_req, res) => {
   try {

@@ -159,9 +159,9 @@ export default function App() {
           setLicenseInfo(lic);
           if (lic.enforced) {
             const f = lic.features || {};
-            if (f.sip_calls === false) setViewMode((v) => (v === 'calls' ? 'condos' : v));
+            if (f.sip_calls === false) setViewMode((v) => (v === 'calls' ? 'monitor' : v));
             if (f.voip_center === false) setViewMode((v) => (v === 'voip' ? 'monitor' : v));
-            if (f.agents === false) setViewMode((v) => (v === 'agents' ? 'condos' : v));
+            if (f.agents === false) setViewMode((v) => (v === 'agents' ? 'monitor' : v));
             if (f.tv_mode === false) setTvMode(false);
             if (f.partner_reports === false) setShowPartnerReportModal(false);
             if (f.handover === false) setShowHandoverModal(false);

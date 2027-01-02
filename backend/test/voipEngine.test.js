@@ -483,7 +483,7 @@ test("VoipEngine: IA pre-atende 2a chamada ocupada, assume sem cair, tabula e re
     assert.equal(c1.voipContacts.length, 1);
 
     // Chamada #2 chega enquanto operador está ocupado -> IA atende automaticamente!
-    sendInvite("ai-c2", "111");
+    sendInvite("ai-c2", "112");
     await new Promise((r) => setTimeout(r, 460));
     snap = engine.getSnapshot();
     const c2 = snap.calls.find((c) => c.callId === "ai-c2");
@@ -508,7 +508,7 @@ test("VoipEngine: IA pre-atende 2a chamada ocupada, assume sem cair, tabula e re
 
     // Retoma ai-c1 (operador volta a ficar ocupado) -> Chamada #3 entra em ai_held e chamador desliga (BYE) -> missed + via_ai=true
     await engine.resumeCall("ai-c1");
-    sendInvite("ai-c3", "111");
+    sendInvite("ai-c3", "113");
     await new Promise((r) => setTimeout(r, 420));
     assert.equal(engine.getSnapshot().calls.find((c) => c.callId === "ai-c3").state, "ai_held");
     const bye = [
@@ -1336,6 +1336,120 @@ test("VoipEngine: IA conversacional ouve visitante via RTP VAD, gera chat/resumo
   } finally {
     await engine.stopAll();
     rtpListener.close();
+    pabx.close();
+  }
+});
+
+test("VoipEngine anti-loop: bloqueia duplicata na mesma conta >30s, responde 486 ao substituir toque, Storm Guard 603, mute/unmute e watchdog ACK", async () => {
+  const pabx = dgram.createSocket("udp4");
+  const sent = [];
+  await new Promise((resolve) => pabx.bind(0, "127.0.0.1", resolve));
+  const pabxPort = pabx.address().port;
+
+  pabx.on("message", (buf, rinfo) => {
+    const raw = buf.toString("utf8");
+    const msg = parseSipMessage(raw);
+    if (!msg) return;
+    sent.push(msg);
+    if (!msg.isResponse && msg.method === "REGISTER") {
+      pabx.send(Buffer.from([
+        "SIP/2.0 200 OK",
+        `Via: ${msg.headers.via}`,
+        `From: ${msg.headers.from}`,
+        `To: ${msg.headers.to};tag=reg1`,
+        `Call-ID: ${msg.callId}`,
+        `CSeq: ${msg.headers.cseq}`,
+        "Content-Length: 0",
+        "",
+        "",
+      ].join("\r\n")), rinfo.port, rinfo.address);
+    }
+  });
+
+  const makeInvite = (callId, user, branch) => parseSipMessage([
+    "INVITE sip:6439449417@127.0.0.1 SIP/2.0",
+    `Via: SIP/2.0/UDP 127.0.0.1:${pabxPort};branch=${branch}`,
+    "Max-Forwards: 70",
+    `From: "Portaria" <sip:${user}@127.0.0.1>;tag=t-${callId}`,
+    "To: <sip:6439449417@127.0.0.1>",
+    `Call-ID: ${callId}`,
+    "CSeq: 1 INVITE",
+    `Contact: <sip:${user}@127.0.0.1:${pabxPort}>`,
+    "Content-Length: 0",
+    "",
+    "",
+  ].join("\r\n"));
+
+  const db = createMockVoipDb([
+    {
+      id: 1,
+      label: "Conta Principal",
+      server: "127.0.0.1",
+      port: pabxPort,
+      transport: "UDP",
+      username: "6439449417",
+      password: "pw",
+      enabled: true,
+    },
+  ]);
+
+  const engine = new VoipEngine();
+  engine.okRetransmitDelaysMs = [40];
+  engine.ackTimeoutMs = 120;
+  engine.rtpInitialTimeoutMs = 2000;
+  engine.stormThreshold = 4;
+  engine.stormWindowMs = 30000;
+  engine.stormQuarantineMs = 60000;
+  engine.rejectCooldownMs = 3000;
+
+  try {
+    await engine.init(db);
+    await new Promise((r) => setTimeout(r, 120));
+    const rt = engine.accounts.get(1);
+
+    // 1. Substituição de chamada ringing antiga do mesmo ramal envia 486 Busy Here
+    await engine._handleSipRequest(rt, makeInvite("loop-1", "114", "z9hG4bKl1"));
+    await engine._handleSipRequest(rt, makeInvite("loop-2", "114", "z9hG4bKl2"));
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(sent.some((m) => m.isResponse && m.callId === "loop-1" && m.statusCode === 486), "stale ringing deve receber 486");
+    assert.equal(engine.calls.has("loop-1"), false);
+    assert.equal(engine.calls.has("loop-2"), true);
+
+    // 2. Bloqueia duplicata na MESMA conta mesmo após >30s em atendimento ativo
+    await engine.answerCall("loop-2");
+    const activeObj = engine.calls.get("loop-2");
+    activeObj.waitStartMs = Date.now() - 120000; // simula 2 min de chamada
+    await engine._handleSipRequest(rt, makeInvite("loop-dup", "114", "z9hG4bKldup"));
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(sent.some((m) => m.isResponse && m.callId === "loop-dup" && m.statusCode === 486), "duplicata na mesma conta deve receber 486");
+    assert.equal(engine.calls.has("loop-dup"), false);
+
+    // 3. Watchdog de ACK encerra chamada zumbi que não recebeu ACK do PABX
+    await new Promise((r) => setTimeout(r, 260));
+    assert.equal(engine.calls.has("loop-2"), false, "chamada sem ACK deve ser limpa pelo watchdog");
+    assert.ok(sent.some((m) => !m.isResponse && m.method === "BYE" && m.callId === "loop-2"), "BYE deve ser enviado ao expirar ACK");
+
+    // 4. Storm Guard coloca ramal em quarentena automática no 4º INVITE rápido (603 Decline)
+    for (let i = 1; i <= 4; i++) {
+      await engine._handleSipRequest(rt, makeInvite(`storm-${i}`, "222", `z9hG4bKs${i}`));
+    }
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(sent.some((m) => m.isResponse && m.callId === "storm-4" && m.statusCode === 603), "4a rajada deve responder 603 Decline");
+    assert.equal(engine.getSnapshot().mutedCallers.length, 1);
+    assert.equal(engine.getSnapshot().mutedCallers[0].callerId, "222");
+    assert.equal(engine.getSnapshot().mutedCallers[0].auto, true);
+
+    // 5. unmuteCaller libera ramal e muteCaller manual bloqueia por 5m
+    engine.unmuteCaller("222");
+    assert.equal(engine.getSnapshot().mutedCallers.length, 0);
+    await engine._handleSipRequest(rt, makeInvite("manual-1", "333", "z9hG4bKm1"));
+    assert.equal(engine.calls.has("manual-1"), true);
+    engine.muteCaller("333", 5, "Portaria Teste");
+    assert.equal(engine.calls.has("manual-1"), false);
+    assert.equal(engine.getSnapshot().mutedCallers[0].callerId, "333");
+    assert.equal(engine.getSnapshot().mutedCallers[0].auto, false);
+  } finally {
+    await engine.stopAll();
     pabx.close();
   }
 });

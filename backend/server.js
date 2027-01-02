@@ -33,6 +33,7 @@ const {
   featureRequired,
   isLicenseActive,
   hasFeature,
+  onLicenseChange,
 } = require("./services/license");
 const { stopRtspBridge } = require("./services/rtspBridge");
 const { closeVoipSocket } = require("./services/monitor");
@@ -252,6 +253,7 @@ let prunerTimer = null;
 let backupTimer = null;
 let localBackupTimer = null;
 let licenseTimer = null;
+let unsubLicenseChange = null;
 let stoppingPromise = null;
 
 /**
@@ -334,6 +336,15 @@ async function startServer(customPort) {
     voipRoutes.attachVoipWebSocket(serverInstance);
   }
   voipEngine.init(db).catch((err) => console.warn("[VoIP] Aviso inicial:", err.message));
+  if (unsubLicenseChange) unsubLicenseChange();
+  unsubLicenseChange = onLicenseChange(({ prev, next }) => {
+    const prevVoip = Boolean(prev?.active && prev?.features?.voip_center !== false);
+    const nextVoip = Boolean(next?.active && next?.features?.voip_center !== false);
+    if (prevVoip !== nextVoip) {
+      console.log(`[License] Central VoIP ${nextVoip ? "LIBERADA" : "DESATIVADA"} em tempo real — sincronizando contas SIP...`);
+      voipEngine.reloadAccountsFromDb().catch((err) => console.warn("[VoIP] Erro ao sincronizar licença:", err.message));
+    }
+  });
   startCloudRelay({ db, localPort: PORT });
 
   const applyDynamicTimers = (cfg) => {
@@ -412,6 +423,10 @@ async function stopServer() {
     if (licenseTimer) {
       clearInterval(licenseTimer);
       licenseTimer = null;
+    }
+    if (unsubLicenseChange) {
+      unsubLicenseChange();
+      unsubLicenseChange = null;
     }
     stopTelegramBot();
     stopCloudRelay();
